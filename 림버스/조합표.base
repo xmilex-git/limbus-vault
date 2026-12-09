@@ -1,0 +1,59 @@
+filters:
+  and:
+    - file.inFolder("림버스/에고기프트")
+formulas:
+  아이콘이미지: image(note["아이콘"])
+properties:
+  note.키워드:
+    displayName: 키워드
+  note.등급:
+    displayName: 등급
+  note.조합재료:
+    displayName: 재료
+  note.조합방식:
+    displayName: 방식
+  note.한정테마팩:
+    displayName: 한정 팩
+  formula.아이콘이미지:
+    displayName: 아이콘
+views:
+  - type: table
+    name: 조합표
+    filters:
+      and:
+        - '!note["조합재료"].isEmpty()'
+    groupBy:
+      property: 키워드
+      direction: ASC
+    order:
+      - formula.아이콘이미지
+      - file.name
+      - 등급
+      - 조합재료
+      - 한정테마팩
+      - 조합방식
+    sort:
+      - property: 등급
+        direction: DESC
+  - type: table
+    name: 전체 기프트
+    groupBy:
+      property: 키워드
+      direction: ASC
+    order:
+      - formula.아이콘이미지
+      - file.name
+      - 등급
+      - 하드전용
+      - 익스트림전용
+      - 관측가능
+      - 한정테마팩
+    sort:
+      - property: 등급
+        direction: ASC
+  - type: cards
+    name: 카드
+    order:
+      - file.name
+      - 키워드
+      - 등급
