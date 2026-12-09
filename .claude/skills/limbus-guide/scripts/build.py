@@ -47,7 +47,7 @@ for n,x in G.items():
        '조합재료':[L(r,ALL) for r in x['recipe']],'조합방식':x['combo'] or '','아이콘':f'[[{n}.webp]]',
        '시즌':SEASON,'확인일':TODAY,'출처':PAGES[x['page']],'tags':['림버스/기프트']}
     badge=' · '.join([f"{x['kw']} {ROMAN[x['grade']]}"]+tags)
-    body=[fm(d),'',f'# {n}','',f'![[{n}.webp|96]]','',f'> [!info] {badge}']
+    body=[fm(d),'',f'# {n}','',f'![[{n}.webp|64]]','',f'> [!info] {badge}']
     if x['packs']: body.append('> 한정 테마팩: '+', '.join(L(p,ALL) for p in x['packs']))
     body+=['','## 효과 요약','',x['eff'],'','> [!note] 기본(강화 전) 효과 기준 요약이에요. 강화 단계별 수치는 나무위키를 보세요.','','## 획득','']
     how=[]
@@ -91,7 +91,7 @@ for n,(sinner,aff,kw,al,icon) in I.items():
     d={'aliases':al,'수감자':sinner,'소속':aff,'키워드':kw,'아이콘':f'[[{n}.webp]]' if has else '','시즌':SEASON,'확인일':TODAY,
        '출처':'https://namu.wiki/w/%EC%83%88%EB%B2%BD%20%EC%82%AC%EB%AC%B4%EC%86%8C' if aff=='새벽 사무소' else 'https://gall.dcinside.com/mgallery/board/view/?id=limbuscompany&no=373568','tags':['림버스/인격']}
     body=[fm(d),'',f'# {n}','']
-    body+= [f'![[{n}.webp|96]]',''] if has else ['> [!warning] 미확인: 인격 아이콘을 아직 받지 못했어요.','']
+    body+= [f'![[{n}.webp|64]]',''] if has else ['> [!warning] 미확인: 인격 아이콘을 아직 받지 못했어요.','']
     body+=[f'> [!info] {sinner} · {aff} · {kw}','','## 관련 기프트','']
     rel=[g for g,x in G.items() if aff in x['eff'] or n in x['eff']]
     body+=[f'- [[{g}]]' for g in rel] or ['- (아직 없음)']
@@ -108,3 +108,6 @@ for n,(al,opts) in E.items():
     body+=['','> [!tip] 덱마다 고를 번호는 각 공략 노트의 선택지 정답표에 적어요.','']
     open(f'{V}/이벤트/{n}.md','w').write('\n'.join(body))
 print('gifts',len(G),'packs',len(P),'ids',len(I),'events',len(E))
+# GitHub·Obsidian 공용 문법으로 변환
+import importlib.util as _u
+_s=_u.spec_from_file_location('g', os.path.join(D,'obsidian_to_gfm.py')); _m=_u.module_from_spec(_s); _s.loader.exec_module(_m); _m.main()
