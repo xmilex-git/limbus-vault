@@ -89,7 +89,7 @@ for n,(sinner,aff,kw,al,icon) in I.items():
     has=False
     if icon: has=fetch('https://i.namu.wiki/i/'+icon, f'{V}/_첨부/인격/{n}.webp')
     d={'aliases':al,'수감자':sinner,'소속':aff,'키워드':kw,'아이콘':f'[[{n}.webp]]' if has else '','시즌':SEASON,'확인일':TODAY,
-       '출처':'https://namu.wiki/w/%EC%83%88%EB%B2%BD%20%EC%82%AC%EB%AC%B4%EC%86%8C' if aff=='새벽 사무소' else 'https://gall.dcinside.com/mgallery/board/view/?id=limbuscompany&no=373568','tags':['림버스/인격']}
+       '출처':'https://namu.wiki/w/%EC%83%88%EB%B2%BD%20%EC%82%AC%EB%AC%B4%EC%86%8C' if aff=='새벽 사무소' else ('https://namu.wiki/w/Limbus%20Company/%EC%9D%B8%EA%B2%A9%20%26%20E.G.O' if aff in ('중지','르누아르') else 'https://gall.dcinside.com/mgallery/board/view/?id=limbuscompany&no=373568'),'tags':['림버스/인격']}
     body=[fm(d),'',f'# {n}','']
     body+= [f'![[{n}.webp|64]]',''] if has else ['> [!warning] 미확인: 인격 아이콘을 아직 받지 못했어요.','']
     body+=[f'> [!info] {sinner} · {aff} · {kw}','','## 관련 기프트','']
