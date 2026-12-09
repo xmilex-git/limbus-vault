@@ -35,5 +35,5 @@ Obsidian 보관함. 림버스 컴퍼니 거울 던전 덱 공략을 한글로 �
 - **조회**: 나무위키·아카라이브는 WebFetch가 막혀 있으니 내장 브라우저를 쓴다.
 - **아이콘 다운로드**는 상시 허용 (나무위키 이미지, `Referer: https://namu.wiki/` 헤더 필요).
 - **공개 대비**: 게임 이미지 저작권·나무위키 라이선스(CC BY-NC-SA 2.0 KR)·원글 처리 방침은 [NOTICE.md](NOTICE.md). 공략글 이미지는 저장하지 않고, 노트마다 `출처`를 남긴다.
-- **보관**: 이 볼트는 GitHub private repo(`xmilex-git/limbus-vault`)다. 고친 뒤 커밋·push는 사용자가 요청할 때만. Notion에는 올리지도 동기화하지도 않는다.
+- **보관**: 이 볼트는 GitHub public repo(`xmilex-git/limbus-vault`, 2026-12-09 public 전환)다. 고친 뒤 커밋·push는 사용자가 요청할 때만. Notion에는 올리지도 동기화하지도 않는다.
 - 문체: 노트 본문은 짧은 해요체. 표·콜아웃 위주.
