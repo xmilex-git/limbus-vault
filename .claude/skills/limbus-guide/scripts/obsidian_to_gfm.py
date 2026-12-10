@@ -33,7 +33,7 @@ def enc(path):
     return path.replace('%', '%25').replace(' ', '%20').replace('(', '%28').replace(')', '%29')
 
 def rel(target, src):
-    return enc(os.path.relpath(target, os.path.dirname(src)))
+    return enc(os.path.relpath(target, os.path.dirname(src)).replace(os.sep, "/"))
 
 def convert_body(body, src, idx):
     def img(m):
