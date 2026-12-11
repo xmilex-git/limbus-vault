@@ -23,7 +23,7 @@ KW = {'화상': '#e8622c', '출혈': '#c81e36', '진동': '#d9a900', '파열': '
 SW, SH = 1280, 720          # 슬라이드 CSS 크기. 1.5배로 찍어 1920x1080.
 OCT = 'polygon(25% 0,75% 0,100% 25%,100% 75%,75% 100%,25% 100%,0 75%,0 25%)'
 # 높이 계산용 고정 크기 (CSS와 같은 값)
-TAG_H, CARD_W, BIG_H, SMALL_H, COMBO_H, ANY_H, GAP = 18, 100, 84, 70, 82, 62, 6
+TAG_H, CARD_W, BIG_H, SMALL_H, COMBO_H, ANY_H, GAP = 18, 100, 84, 70, 82, 76, 6
 CARD_H = round(CARD_W * 600 / 325)
 
 CSS = '''
@@ -75,13 +75,14 @@ body{width:1280px;height:720px;background:#fff;font-family:"Malgun Gothic","Appl
 .combo.opt{border-style:dashed}
 .mats{display:flex;gap:3px;justify-content:center}
 .res{display:flex;align-items:center;gap:3px} .res .nm{text-align:left;max-width:54px;font-size:9.5px} .arr{font-size:8px;color:#7d44b8}
+.any .mats{flex-wrap:wrap;max-width:110px}
 .any{width:100%%;height:%(ANY_H)dpx;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px}
 
 /* 3: 익스트림 */
 .ext{display:flex;justify-content:center;gap:44px;margin-top:4px}
 .ecol{display:flex;flex-direction:column;align-items:center;width:150px}
 .ecol .tag{background:#3b1557}
-.ecol .items{gap:8px;margin-top:12px}
+.ecol .items{gap:8px;margin-top:12px} .ecol .items.sub{margin-top:28px}
 .ecol .g.big{height:auto} .ecol .nm{font-size:11.5px}
 .erow{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
 
@@ -96,7 +97,8 @@ body{width:1280px;height:720px;background:#fff;font-family:"Malgun Gothic","Appl
 .pc .ps{height:32px;font-size:18px;font-weight:900;display:flex;align-items:center;justify-content:center;border-top:1px solid #bbb;letter-spacing:1px}
 .pc .pe{height:26px;font-size:11px;font-weight:700;color:#555;display:flex;align-items:center;justify-content:center;border-top:1px solid #bbb;text-align:center;padding:0 4px}
 .below{display:flex;gap:28px;margin-top:22px;align-items:flex-start}
-.start{display:flex;gap:14px} .start .g{width:112px;height:auto} .start .nm{font-size:12.5px}
+.sgs{display:flex;gap:22px}
+.start{display:flex;gap:10px} .start .g{width:112px;height:auto} .start .nm{font-size:12px}
 .lbl{font-size:12px;font-weight:900;color:#555;margin-bottom:6px}
 .notes{flex:1;font-size:14px;font-weight:700;line-height:1.6;color:#222;padding-left:18px;border-left:4px solid #161616}
 .notes li{margin-left:16px}
@@ -143,6 +145,7 @@ def gift(it, cls, size):
     return f'<div class="g {cls}{o}">{frame(it["g"], size)}<div class="nm">{esc(it["g"])}</div></div>'
 
 def pack(name, width, ext=False, sub=''):
+    # ext=True: 익스트림 팩 카드 (이름띠 위치가 다름). 익스트림 층의 하드 팩은 명세 칸에 "hard": true
     src = asset('테마팩', name)
     fs = max(10, round(width * 0.115))
     subh = f'<div class="sub">{esc(sub)}</div>' if sub else ''
@@ -191,7 +194,7 @@ LEGEND = ('<div class="lg">왼쪽 위 = 등급 · 오른쪽 아래 점 = 키워�
           '<i class="bx" style="background:#ccc"></i>흐림 = 챙길 수 있으면</div>')
 
 def page(spec, body, ncol=10, legend=True):
-    css = CSS % dict(OCT=OCT, NCOL=ncol, NTEAM=max(len(spec.get('team', [])), 6), TAG_H=TAG_H, GAP=GAP,
+    css = CSS % dict(OCT=OCT, NCOL=ncol, NTEAM=max(len(spec.get('team', [])), 1), TAG_H=TAG_H, GAP=GAP,
                      BIG_H=BIG_H, SMALL_H=SMALL_H, COMBO_H=COMBO_H, ANY_H=ANY_H)
     return (f'<!DOCTYPE html><html><head><meta charset="utf-8"><style>{css}</style></head><body>{body}'
             f'{LEGEND if legend else ""}<div class="src">{esc(spec.get("source", ""))}</div></body></html>')
@@ -200,17 +203,22 @@ def slide_team(spec):
     cells = ''
     for i, p in enumerate(spec['team'], 1):
         src = asset('인격', p['name'])
-        kws = (front('인격', p['name'], '키워드') or '').split('·')
+        kws = [re.sub(r'\s*\(.*?\)', '', k).strip() for k in (front('인격', p['name'], '키워드') or '').split('·')]
         ego = f'<div class="pe">{esc(p["ego"])}</div>' if any(q.get('ego') for q in spec['team']) and p.get('ego') is not None else \
               ('<div class="pe"></div>' if any(q.get('ego') for q in spec['team']) else '')
         cells += (f'<div class="pc"><div class="no">{i}번</div><div class="art">{f"<img src={chr(34)}{src}{chr(34)}>" if src else ""}'
                   f'<div class="kws">{chips([k for k in kws if k])}</div></div><div class="pn">{esc(p["short"])}</div>'
                   f'<div class="ps">{esc(p.get("skill", ""))}</div>{ego}</div>')
-    start = ''.join(gift({'g': g}, 'big', 100) for g in spec.get('start', []))
+    # 시작 기프트: start + start_label (한 묶음) 또는 start_groups [{label, gifts}] (여러 묶음)
+    groups = spec.get('start_groups') or [{'label': f'시작 기프트 ({spec.get("start_label", "")})', 'gifts': spec.get('start', [])}]
+    n = sum(len(g['gifts']) for g in groups)
+    size = 100 if n <= 4 else 76 if n <= 6 else 62
+    start = ''.join(f'<div><div class="lbl">{esc(g["label"])}</div><div class="start">'
+                    + ''.join(f'<div class="g" style="width:{size + 22}px">{frame(x, size)}<div class="nm">{esc(x)}</div></div>' for x in g['gifts'])
+                    + '</div></div>' for g in groups)
     notes = ''.join(f'<li>{esc(n)}</li>' for n in spec.get('notes', []))
     body = (head(spec, '편성 / 교체 스킬 / 시작 기프트', spec.get('team_memo', ''))
-            + f'<div class="team">{cells}</div><div class="below"><div><div class="lbl">시작 기프트 ({esc(spec.get("start_label", ""))})</div>'
-              f'<div class="start">{start}</div></div><ul class="notes">{notes}</ul></div>')
+            + f'<div class="team">{cells}</div><div class="below"><div class="sgs">{start}</div><ul class="notes">{notes}</ul></div>')
     return page(spec, body, legend=False)
 
 def slide_route(spec):
@@ -231,7 +239,7 @@ def slide_ext(spec):
     out = []
     for c in cols:
         gs = ''.join(gift(i, 'big', 66) for i in c.get('items', []) if 'g' in i)
-        out.append(f'<div class="ecol"><div class="tag">{esc(c["floor"])}</div>{pack(c["pack"], 150, ext=True, sub=c.get("sub", ""))}'
+        out.append(f'<div class="ecol"><div class="tag">{esc(c["floor"])}</div>{pack(c["pack"], 150, ext=not c.get("hard"), sub=c.get("sub", ""))}'
                    f'<div class="items{" sub" if c.get("sub") else ""}"><div class="erow">{gs}</div></div></div>')
     return page(spec, head(spec, '익스트림 등반 루트', spec.get('ext_memo', '')) + f'<div class="ext">{"".join(out)}</div>')
 
