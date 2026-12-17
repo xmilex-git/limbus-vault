@@ -24,6 +24,7 @@ SW, SH = 1280, 720          # 슬라이드 CSS 크기. 1.5배로 찍어 1920x108
 OCT = 'polygon(25% 0,75% 0,100% 25%,100% 75%,75% 100%,25% 100%,0 75%,0 25%)'
 # 높이 계산용 고정 크기 (CSS와 같은 값)
 TAG_H, CARD_W, BIG_H, SMALL_H, COMBO_H, ANY_H, GAP = 18, 100, 84, 70, 82, 76, 6
+TINY_H = 50                  # 칸에 "compact": true 면 이름 없이 작은 아이콘 2열 (기프트가 많은 칸)
 CARD_H = round(CARD_W * 600 / 325)
 
 CSS = '''
@@ -68,7 +69,7 @@ body{width:1280px;height:720px;background:#fff;font-family:"Malgun Gothic","Appl
 .items{width:100%%;display:flex;flex-direction:column;align-items:center;gap:%(GAP)dpx;margin-top:8px}
 .items.sub{margin-top:22px}
 .g{display:flex;flex-direction:column;align-items:center;gap:3px}
-.g.big{height:%(BIG_H)dpx} .g.small{height:%(SMALL_H)dpx;width:50%%}
+.g.big{height:%(BIG_H)dpx} .g.small{height:%(SMALL_H)dpx;width:50%%} .g.tiny{height:%(TINY_H)dpx;width:50%%} .g.tiny .nm{display:none}
 .pair{display:flex;width:100%%;justify-content:center}
 .opt{opacity:.45}
 .combo{width:100%%;height:%(COMBO_H)dpx;border:1.5px solid #7d44b8;border-radius:6px;background:#f6effc;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px}
@@ -155,15 +156,17 @@ def pack(name, width, ext=False, sub=''):
     return (f'<div class="pack{" ext" if ext else ""}" style="width:{width}px"><img src="{src}">'
             f'<div class="ko" style="font-size:{fs}px">{esc(name)}</div>{subh}</div>')
 
-def route_items(items):
-    """등반 루트 칸의 기프트들. 낱개가 3개 이하면 큰 아이콘 한 줄씩, 넘으면 작은 아이콘 2열."""
+def route_items(items, compact=False):
+    """등반 루트 칸의 기프트들. 낱개가 3개 이하면 큰 아이콘 한 줄씩, 넘으면 작은 아이콘 2열.
+    compact=True (명세 칸의 "compact": true): 이름 없이 작은 아이콘 2열. 기프트가 많아 넘칠 때 쓴다."""
     singles = [i for i in items if 'g' in i]
-    small = len(singles) > 3
+    small = len(singles) > 3 or compact
+    row_h = TINY_H if compact else SMALL_H
     out, h, n, buf = [], 0, 0, []
     def flush():
         nonlocal h, n
         if buf:
-            out.append(f'<div class="pair">{"".join(buf)}</div>'); h += SMALL_H; n += 1; buf.clear()
+            out.append(f'<div class="pair">{"".join(buf)}</div>'); h += row_h; n += 1; buf.clear()
     for it in items:
         o = ' opt' if it.get('opt') else ''
         if 'combo' in it:
@@ -176,7 +179,7 @@ def route_items(items):
             ics = ''.join(frame(m, 24) for m in it['any'])
             out.append(f'<div class="any{o}"><div class="mats">{ics}</div><div class="nm">{esc(it.get("label", ""))}</div></div>'); h += ANY_H; n += 1
         elif small:
-            buf.append(gift(it, 'small', 44))
+            buf.append(gift(it, 'tiny' if compact else 'small', 44))
             if len(buf) == 2: flush()
         else:
             out.append(gift(it, 'big', 58)); h += BIG_H; n += 1
@@ -195,7 +198,7 @@ LEGEND = ('<div class="lg">왼쪽 위 = 등급 · 오른쪽 아래 점 = 키워�
 
 def page(spec, body, ncol=10, legend=True):
     css = CSS % dict(OCT=OCT, NCOL=ncol, NTEAM=max(len(spec.get('team', [])), 1), TAG_H=TAG_H, GAP=GAP,
-                     BIG_H=BIG_H, SMALL_H=SMALL_H, COMBO_H=COMBO_H, ANY_H=ANY_H)
+                     BIG_H=BIG_H, SMALL_H=SMALL_H, TINY_H=TINY_H, COMBO_H=COMBO_H, ANY_H=ANY_H)
     return (f'<!DOCTYPE html><html><head><meta charset="utf-8"><style>{css}</style></head><body>{body}'
             f'{LEGEND if legend else ""}<div class="src">{esc(spec.get("source", ""))}</div></body></html>')
 
@@ -225,7 +228,7 @@ def slide_route(spec):
     cols = [c for s in spec['sections'] if not s.get('extreme') for c in s['cols']]
     out, hmax = [], 0
     for c in cols:
-        items, h = route_items(c.get('items', []))
+        items, h = route_items(c.get('items', []), c.get('compact', False))
         sub = c.get('sub', '')
         out.append(f'<div class="col"><div class="tag">{esc(c["floor"])}</div>{pack(c["pack"], CARD_W, sub=sub)}'
                    f'<div class="items{" sub" if sub else ""}">{items}</div></div>')
