@@ -5,6 +5,7 @@
 # 슬라이드 3장:
 #   1 편성/교체 스킬/시작 기프트 : 세로 인격 일러스트 표 + 시작 기프트 + 메모
 #   2 등반 루트 (1~10층)        : 층 칸 10개. 층 꼬리표 → 팩 카드 그림 → 기프트 아이콘
+#      칸에 "alt": {pack, label, items} 를 주면 같은 층의 다른 팩을 작은 카드로 아래에 붙인다
 #   3 익스트림 등반 루트 (11~15층): 팩 카드를 가운데 크게, 아래에 기프트
 # 그림 재료는 cache/ (git에 안 올림. 큰 그림) 를 먼저 쓰고, 없으면 보관함의 64px 아이콘을 쓴다.
 #   cache/테마팩/<공식명>.webp  팩 카드 (없으면 글자 카드)
@@ -233,6 +234,11 @@ def slide_route(spec):
     for c in cols:
         items, h = route_items(c.get('items', []), c.get('compact', False))
         sub = c.get('sub', '')
+        if c.get('alt'):      # 같은 층의 다른 선택지: 작은 카드 + 기프트
+            ai, ah = route_items(c['alt'].get('items', []))
+            items += (f'<div style="text-align:center;font-size:11px;font-weight:800;color:#555;line-height:16px">{esc(c["alt"].get("label", "또는"))}</div>'
+                      f'<div style="display:flex;justify-content:center">{pack(c["alt"]["pack"], 74)}</div>{ai}')
+            h += 16 + round(74 * 600 / 325) + ah + GAP * 3
         out.append(f'<div class="col"><div class="tag">{esc(c["floor"])}</div>{pack(c["pack"], CARD_W, sub=sub)}'
                    f'<div class="items{" sub" if sub else ""}">{items}</div></div>')
         hmax = max(hmax, TAG_H + 6 + CARD_H + (22 if sub else 8) + h)
