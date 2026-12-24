@@ -1,12 +1,14 @@
 # 공략표 PNG 만들기 (아카 190572001 공략표와 같은 구성).
 # 쓰기: python3 -I route_png.py <명세.json>
 #   명세: scripts/routes/<덱> - <난이도>.json
-#   출력: 림버스/_첨부/공략/<덱> - <난이도> 1 편성.png · 2 등반 루트.png · 3 익스트림.png  (각 1920x1080)
-# 슬라이드 3장:
+#   출력: 림버스/_첨부/공략/<덱> - <난이도> 1 편성.png · 2 등반 루트.png · 3 익스트림.png · 4 속성별 기프트.png  (각 1920x1080)
+# 슬라이드 3~4장:
 #   1 편성/교체 스킬/시작 기프트 : 세로 인격 일러스트 표 + 시작 기프트 + 메모
 #   2 등반 루트 (1~10층)        : 층 칸 10개. 층 꼬리표 → 팩 카드 그림 → 기프트 아이콘
 #      칸에 "alt": {pack, label, items} 를 주면 같은 층의 다른 팩을 작은 카드로 아래에 붙인다
 #   3 익스트림 등반 루트 (11~15층): 팩 카드를 가운데 크게, 아래에 기프트
+#   4 속성별 기프트 (명세에 by_keyword가 있을 때만): 먹을 기프트 전부를 속성별로 작은 아이콘 + 이름
+#      by_keyword: [{label, items: [{g, at: 얻는 곳 꼬리표(예: 8층·합성), opt}]}]
 # 그림 재료는 cache/ (git에 안 올림. 큰 그림) 를 먼저 쓰고, 없으면 보관함의 64px 아이콘을 쓴다.
 #   cache/테마팩/<공식명>.webp  팩 카드 (없으면 글자 카드)
 #   cache/인격/<공식명>.webp    세로 일러스트
@@ -26,6 +28,7 @@ OCT = 'polygon(25% 0,75% 0,100% 25%,100% 75%,75% 100%,25% 100%,0 75%,0 25%)'
 # 높이 계산용 고정 크기 (CSS와 같은 값)
 TAG_H, CARD_W, BIG_H, SMALL_H, COMBO_H, ANY_H, GAP = 18, 100, 84, 70, 82, 76, 6
 TINY_H = 50                  # 칸에 "compact": true 면 이름 없이 작은 아이콘 2열 (기프트가 많은 칸)
+KG_N, KG_H, KG_GAP = 10, 58, 4   # 속성별 기프트: 한 줄 개수, 줄 높이, 묶음 사이
 CARD_H = round(CARD_W * 600 / 325)
 
 CSS = '''
@@ -104,6 +107,14 @@ body{width:1280px;height:720px;background:#fff;font-family:"Malgun Gothic","Appl
 .lbl{font-size:12px;font-weight:900;color:#555;margin-bottom:6px}
 .notes{flex:1;font-size:14px;font-weight:700;line-height:1.6;color:#222;padding-left:18px;border-left:4px solid #161616}
 .notes li{margin-left:16px}
+
+/* 4: 속성별 기프트 */
+.kwcols{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:-6px}
+.kwg{display:flex;border:1px solid #ccc;border-radius:5px;overflow:hidden;margin-bottom:%(KG_GAP)dpx}
+.kwl{width:22px;flex:none;color:#fff;font-size:12px;font-weight:900;line-height:1.15;display:flex;align-items:center;justify-content:center;text-align:center}
+.kwi{flex:1;display:grid;grid-template-columns:repeat(%(KG_N)d,minmax(0,1fr));grid-auto-rows:%(KG_H)dpx;padding-top:3px}
+.kwi .g{position:relative;gap:1px} .kwi .nm{font-size:8.5px;line-height:1.1;letter-spacing:-.4px;width:100%%;overflow-wrap:anywhere}
+.at{position:absolute;top:0;right:1px;background:#161616;color:#fff;font-size:8px;font-weight:800;line-height:11px;padding:0 3px;border-radius:3px;z-index:1}
 '''
 
 def b64(path):
@@ -199,7 +210,8 @@ LEGEND = ('<div class="lg">왼쪽 위 = 등급 · 오른쪽 아래 점 = 키워�
 
 def page(spec, body, ncol=10, legend=True):
     css = CSS % dict(OCT=OCT, NCOL=ncol, NTEAM=max(len(spec.get('team', [])), 1), TAG_H=TAG_H, GAP=GAP,
-                     BIG_H=BIG_H, SMALL_H=SMALL_H, TINY_H=TINY_H, COMBO_H=COMBO_H, ANY_H=ANY_H)
+                     BIG_H=BIG_H, SMALL_H=SMALL_H, TINY_H=TINY_H, COMBO_H=COMBO_H, ANY_H=ANY_H,
+                     KG_N=KG_N, KG_H=KG_H, KG_GAP=KG_GAP)
     return (f'<!DOCTYPE html><html><head><meta charset="utf-8"><style>{css}</style></head><body>{body}'
             f'{LEGEND if legend else ""}<div class="src">{esc(spec.get("source", ""))}</div></body></html>')
 
@@ -255,6 +267,29 @@ def slide_ext(spec):
                    f'<div class="items{" sub" if c.get("sub") else ""}"><div class="erow">{gs}</div></div></div>')
     return page(spec, head(spec, '익스트림 등반 루트', spec.get('ext_memo', '')) + f'<div class="ext">{"".join(out)}</div>')
 
+def slide_keyword(spec):
+    groups = spec['by_keyword']
+    wide = lambda i: len(i['g']) > 14      # 이름이 아주 길면 두 칸
+    hs = [-(-sum(1 + wide(i) for i in g['items']) // KG_N) * KG_H + 5 + KG_GAP for g in groups]
+    cut = min(range(1, len(groups) + 1), key=lambda i: max(sum(hs[:i]), sum(hs[i:])))   # 순서는 그대로 두 단으로
+    over = 26 + 84 - 6 + max(sum(hs[:cut]), sum(hs[cut:])) + 26 - SH
+    if over > 0: print(f'!! 속성별 기프트가 {over}px 넘쳐요.')
+    def group(g):
+        cells = ''
+        for i in g['items']:
+            at = f'<span class="at">{esc(i["at"])}</span>' if i.get('at') else ''
+            cells += (f'<div class="g{" opt" if i.get("opt") else ""}"{" style='grid-column:span 2'" if wide(i) else ""}>{at}{frame(i["g"], 38)}'
+                      f'<div class="nm">{esc(i["g"])}</div></div>')
+        parts = g['label'].split('·')
+        label = '<br>'.join('<br>'.join(esc(p)) if len(parts) == 1 else esc(p) for p in parts)
+        fs = '' if len(parts) == 1 else ';font-size:10px;letter-spacing:-1px;line-height:1.7'
+        return (f'<div class="kwg"><div class="kwl" style="background:{KW.get(parts[0], "#444")}{fs}"><span>{label}</span></div>'
+                f'<div class="kwi">{cells}</div></div>')
+    cols = ''.join(f'<div>{"".join(group(g) for g in gs)}</div>' for gs in (groups[:cut], groups[cut:]))
+    legend = ('<div class="lg">왼쪽 위 = 등급 · 오른쪽 위 꼬리표 = 얻는 곳 (층은 그 층 팩, 관측 · 합성 · 재료 · 축복 · 히든)'
+              '<i class="bx" style="background:#ccc"></i>흐림 = 우선순위 낮음</div>')
+    return page(spec, head(spec, '속성별 먹을 기프트', spec.get('kw_memo', '')) + f'<div class="kwcols">{cols}</div>' + legend, legend=False)
+
 def browser():
     # 목록에 없는 곳(예: Linux의 playwright Chromium)이면 CHROME=<실행 파일 경로>로 알려 준다
     if os.environ.get('CHROME') and os.path.exists(os.environ['CHROME']): return os.environ['CHROME']
@@ -279,6 +314,7 @@ def main():
     out_dir = os.path.join(V, '_첨부', '공략'); os.makedirs(out_dir, exist_ok=True)
     slides = [('1 편성', slide_team), ('2 등반 루트', slide_route)]
     if any(s.get('extreme') for s in spec['sections']): slides.append(('3 익스트림', slide_ext))
+    if spec.get('by_keyword'): slides.append(('4 속성별 기프트', slide_keyword))
     for suffix, fn in slides:
         shoot(fn(spec), os.path.join(out_dir, f'{name} {suffix}.png'))
         print('만듦:', f'{name} {suffix}.png')
