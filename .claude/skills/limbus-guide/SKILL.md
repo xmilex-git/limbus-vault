@@ -24,6 +24,7 @@ description: 림버스 컴퍼니 거울 던전 덱 공략을 이 Obsidian 보관
    - 아니면 현재 시즌 글 중 덱·난이도가 가장 비슷한 글을 찾는다: 아카라이브 림버스 채널, 디시 림버스 마이너갤, 게임플 기사. 검색어 예: `<덱 약칭> 15층`, `<덱 약칭> 거던 8`.
    - 다른 글은 **대안 공략글**로 차이만 콜아웃으로 적는다.
 3. **글 읽기.** 나무위키·아카라이브는 WebFetch가 403이라 **내장 브라우저**(`mcp__Claude_Browser__*`)로 연다. 이미지만 있는 글이 많으니 스크린샷·이미지도 읽는다 (`computer` screenshot/zoom).
+   - 내장 브라우저가 없을 때 (Linux CLI): 아카 본문·이미지 목록은 앱 API `https://arca.live/api/app/view/article/<채널>/<글번호>` (UA `net.umanle.arca.android.playstore/0.9.75`)로 받는다. 댓글·나무위키·wiki.gg는 `~/.cache/ms-playwright`의 Chromium을 playwright-core로 헤드리스로 열면 Cloudflare를 통과한다 (MCP playwright의 헤드리스 셸은 막힘). wiki.gg 팩 카드는 그 페이지 안에서 `fetch('/images/<영문명>_Theme_Pack.png')` → canvas로 폭 325 webp로 줄여 받는다 (2026-12-19 르루주덱).
 4. **나무위키로 검증.** 공식명·등급·키워드·조합식·하드전용·등장 층을 대조한다.
    - 기프트: 「E.G.O 기프트/기본 7키워드 기프트」, 「기본 7키워드 외 기프트」, 「특정 테마팩 전용 기프트」. 각 페이지에서 [scripts/namu-gift-parser.js](scripts/namu-gift-parser.js)의 `NEED`를 바꿔 `javascript_tool`로 실행하면 이름·등급·키워드·조합식·효과·아이콘 URL이 JSON으로 나온다. (CSP 때문에 localhost로 POST 불가. 결과는 도구 반환값으로 받는다.)
    - 테마팩: 「거울 던전 8」 문서의 테마팩 절 (하드 등장 층, 전용 기프트, 익스트림 클리어 보상).
@@ -56,7 +57,7 @@ description: 림버스 컴퍼니 거울 던전 덱 공략을 이 Obsidian 보관
      - **그림 재료가 많으면 `aside exec`에 맡긴다** (사용자 선호). 팩 카드(wiki.gg)·인격 일러스트(나무위키 「Limbus Company/인격 & E.G.O」)를 각각 작업 지시서(TASK.md: 출처, 받을 크기, 파일명 = 한글 공식명, 영문↔한글 추정표)로 써서 `aside exec --agent claude-code --json "$(cat TASK.md)"`를 백그라운드로 동시에 띄운다. Aside는 받은 파일을 `C:/Users/ilhan/.aside/u/0`에 두니, 캐시로 옮기고 거기서 지운다. 팩 카드는 `ffmpeg -vf scale=325:600`으로 기존 카드와 크기를 맞춘다. 영문↔한글 대응은 Aside 답의 근거(장별 팩 순서)를 보고 확인한다 (예: 오픈런 = Storefront Campout, 교본 = Textbook, 보존의 신념 = Creed of Preservation, 호박색 어스름의 시련 = The Dusk of Amber). 기프트 128px 아이콘은 나무위키 기프트 문서 두 쪽에서 JS로 한 번에 모으는 게 더 빠르다.
      - `cache/인격/<공식명>.webp`: 세로 일러스트 (332×512). 나무위키 「Limbus Company/인격 & E.G.O」 문서의 `img[alt*=약칭]` 원본을 `Referer: https://namu.wiki/`로 받는다.
      - `cache/기프트/<공식명>.webp`: 128px 아이콘. 나무위키 기프트 문서 3개에서 `img[alt]` → URL을 뽑아 받는다 (보관함 `_첨부/기프트/`의 64px는 그대로 둔다).
-   - `python3 -I .claude/skills/limbus-guide/scripts/route_png.py <명세.json>` → `림버스/_첨부/공략/<덱> - <난이도> 1 편성.png` · `2 등반 루트.png` · `3 익스트림.png`. 등급·키워드는 노트에서 읽으니 **노트를 다 만든 뒤** 돌린다.
+   - `python3 -I .claude/skills/limbus-guide/scripts/route_png.py <명세.json>` → `림버스/_첨부/공략/<덱> - <난이도> 1 편성.png` · `2 등반 루트.png` · `3 익스트림.png`. 등급·키워드는 노트에서 읽으니 **노트를 다 만든 뒤** 돌린다. 브라우저가 목록에 없으면 앞에 `CHROME=<실행 파일>`을 붙인다 (예: Linux의 playwright Chromium).
    - 세 장 모두 Read로 직접 보고 확인한다: 원본과 같은 구성인지, 넘침 경고(`!! … 넘쳐요`)·겹침·빈 아이콘(`?`)·그림 없는 팩이 없는지, 인격 일러스트에 박힌 이름 글자가 보이지 않는지.
    - 공략에는 세 장을 차례로 넣고 `> [!TIP]` 읽는 법 콜아웃을 단다 ([templates/공략.md](templates/공략.md)). 루트를 고치면 명세를 고치고 다시 돌린다.
 9. **GitHub 문법 변환·링크 점검.** `python3 -I .claude/skills/limbus-guide/scripts/obsidian_to_gfm.py`를 돌린다. 본문의 `[[ ]]`·`![[ ]]`·Obsidian 콜아웃을 GitHub와 Obsidian 공용 문법으로 바꾸고, 노트가 없는 이름은 평문으로 두고, 깨진 링크를 보고한다 (`link problems: 0`이어야 함). frontmatter는 그대로.

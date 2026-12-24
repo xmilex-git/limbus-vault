@@ -250,6 +250,8 @@ def slide_ext(spec):
     return page(spec, head(spec, '익스트림 등반 루트', spec.get('ext_memo', '')) + f'<div class="ext">{"".join(out)}</div>')
 
 def browser():
+    # 목록에 없는 곳(예: Linux의 playwright Chromium)이면 CHROME=<실행 파일 경로>로 알려 준다
+    if os.environ.get('CHROME') and os.path.exists(os.environ['CHROME']): return os.environ['CHROME']
     for p in [r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe', r'C:\Program Files\Microsoft\Edge\Application\msedge.exe',
               r'C:\Program Files\Google\Chrome\Application\chrome.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
               '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/usr/bin/google-chrome', '/usr/bin/chromium']:
@@ -259,9 +261,10 @@ def browser():
 def shoot(html, out):
     tmp = tempfile.mkdtemp()
     hp = os.path.join(tmp, 'slide.html'); open(hp, 'w', encoding='utf-8').write(html)
-    subprocess.run([browser(), '--headless=new', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=1.5',
+    extra = ['--no-sandbox'] if sys.platform.startswith('linux') else []
+    subprocess.run([browser(), '--headless=new', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=1.5', *extra,
                     f'--user-data-dir={tmp}', f'--window-size={SW},{SH}', f'--screenshot={out}', 'file:///' + hp.replace('\\', '/')],
-                   check=True, capture_output=True, timeout=120)
+                   check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
 
 def main():
     spec_path = sys.argv[1]
