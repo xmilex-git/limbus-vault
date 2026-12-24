@@ -220,7 +220,10 @@ def slide_team(spec):
                     + ''.join(f'<div class="g" style="width:{size + 22}px">{frame(x, size)}<div class="nm">{esc(x)}</div></div>' for x in g['gifts'])
                     + '</div></div>' for g in groups)
     notes = ''.join(f'<li>{esc(n)}</li>' for n in spec.get('notes', []))
-    body = (head(spec, '편성 / 교체 스킬 / 시작 기프트', spec.get('team_memo', ''))
+    # 12명(대기 포함)처럼 칸이 좁으면 일러스트 아래쪽 이름 글자가 보이지 않게 낮게 자르고 키워드 칩을 줄인다
+    narrow = ('<style>.pc .art{height:106px} .pc .kws{left:3px;bottom:4px;gap:2px} .pc .kws *{white-space:nowrap;font-size:8px;padding:1px 4px}'
+              '.pc .pn{font-size:14px} .pc .ps{font-size:15px}</style>') if len(spec['team']) > 8 else ''
+    body = (narrow + head(spec, '편성 / 교체 스킬 / 시작 기프트', spec.get('team_memo', ''))
             + f'<div class="team">{cells}</div><div class="below"><div class="sgs">{start}</div><ul class="notes">{notes}</ul></div>')
     return page(spec, body, legend=False)
 
