@@ -1,6 +1,20 @@
+# 운영체제가 만드는 파일
 .DS_Store
+Thumbs.db
+desktop.ini
+
+# Obsidian: 창 배치 같은 개인 설정. 보관함 뿌리는 저장소 뿌리 하나뿐이다
 .trash/
-.obsidian/workspace.json
-.obsidian/workspace-mobile.json
+**/.obsidian/workspace*.json
+/림버스/.obsidian/
+
+# 스크립트
 __pycache__/
+.claude/settings.local.json
 .claude/skills/limbus-guide/cache/
+
+# 오버레이 앱: 빌드 결과(overlay/.gitignore)와 실행 파일. 앱이 받아 가는 overlay/pack/은 올린다
+*.exe
+*.pdb
+# 모은 게임 화면은 올리지 않는다
+limbus-captures/

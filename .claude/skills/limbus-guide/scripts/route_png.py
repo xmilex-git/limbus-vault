@@ -98,7 +98,8 @@ body{width:1280px;height:720px;background:#fff;font-family:"Malgun Gothic","Appl
 .pc .art{height:212px;position:relative;background:#eee;overflow:hidden}
 .pc .art img{width:100%%;height:100%%;object-fit:cover;object-position:50%% 0;display:block}
 .pc .kws{position:absolute;left:6px;bottom:6px;display:flex;gap:4px}
-.pc .pn{height:32px;font-size:17px;font-weight:900;display:flex;align-items:center;justify-content:center;border-top:1px solid #bbb}
+.pc .pn{height:56px;font-size:15px;font-weight:900;line-height:1.2;padding:0 4px;text-align:center;word-break:keep-all;display:flex;flex-direction:column;align-items:center;justify-content:center;border-top:1px solid #bbb}
+.pc .pn small{font-size:11px;font-weight:700;color:#444;text-wrap:balance}
 .pc .ps{height:32px;font-size:18px;font-weight:900;display:flex;align-items:center;justify-content:center;border-top:1px solid #bbb;letter-spacing:1px}
 .pc .pe{height:26px;font-size:11px;font-weight:700;color:#555;display:flex;align-items:center;justify-content:center;border-top:1px solid #bbb;text-align:center;padding:0 4px}
 .below{display:flex;gap:28px;margin-top:22px;align-items:flex-start}
@@ -138,7 +139,7 @@ def front(folder, name, key):
     m = re.search(rf'^{key}:\s*(.+)$', open(p, encoding='utf-8').read(), re.M)
     return m.group(1).strip().strip('"') if m else None
 
-def esc(s): return s.replace('&', '&amp;').replace('<', '&lt;')
+def esc(s): return s.replace('：：', '::').replace('&', '&amp;').replace('<', '&lt;')
 
 def chips(kws):
     return ''.join(f'<span class="chip" style="background:{KW.get(k, "#777")}">{esc(k)}</span>' for k in kws)
@@ -215,6 +216,11 @@ def page(spec, body, ncol=10, legend=True):
     return (f'<!DOCTYPE html><html><head><meta charset="utf-8"><style>{css}</style></head><body>{body}'
             f'{LEGEND if legend else ""}<div class="src">{esc(spec.get("source", ""))}</div></body></html>')
 
+def full(name):
+    # 공식명 그대로 두 줄로: 인격 이름 / 수감자
+    title, sinner = name.rsplit(' ', 1)
+    return f'<small>{esc(title)}</small>{esc(sinner)}'
+
 def slide_team(spec):
     cells = ''
     for i, p in enumerate(spec['team'], 1):
@@ -223,7 +229,7 @@ def slide_team(spec):
         ego = f'<div class="pe">{esc(p["ego"])}</div>' if any(q.get('ego') for q in spec['team']) and p.get('ego') is not None else \
               ('<div class="pe"></div>' if any(q.get('ego') for q in spec['team']) else '')
         cells += (f'<div class="pc"><div class="no">{i}번</div><div class="art">{f"<img src={chr(34)}{src}{chr(34)}>" if src else ""}'
-                  f'<div class="kws">{chips([k for k in kws if k])}</div></div><div class="pn">{esc(p["short"])}</div>'
+                  f'<div class="kws">{chips([k for k in kws if k])}</div></div><div class="pn">{full(p["name"])}</div>'
                   f'<div class="ps">{esc(p.get("skill", ""))}</div>{ego}</div>')
     # 시작 기프트: start + start_label (한 묶음) 또는 start_groups [{label, gifts}] (여러 묶음)
     groups = spec.get('start_groups') or [{'label': f'시작 기프트 ({spec.get("start_label", "")})', 'gifts': spec.get('start', [])}]
@@ -235,7 +241,7 @@ def slide_team(spec):
     notes = ''.join(f'<li>{esc(n)}</li>' for n in spec.get('notes', []))
     # 12명(대기 포함)처럼 칸이 좁으면 일러스트 아래쪽 이름 글자가 보이지 않게 낮게 자르고 키워드 칩을 줄인다
     narrow = ('<style>.pc .art{height:106px} .pc .kws{left:3px;bottom:4px;gap:2px} .pc .kws *{white-space:nowrap;font-size:8px;padding:1px 4px}'
-              '.pc .pn{font-size:14px} .pc .ps{font-size:15px}</style>') if len(spec['team']) > 8 else ''
+              '.pc .pn{font-size:12px;height:62px;padding:0 2px} .pc .pn small{font-size:9.5px;letter-spacing:-.3px} .pc .ps{font-size:15px}</style>') if len(spec['team']) > 8 else ''
     body = (narrow + head(spec, '편성 / 교체 스킬 / 시작 기프트', spec.get('team_memo', ''))
             + f'<div class="team">{cells}</div><div class="below"><div class="sgs">{start}</div><ul class="notes">{notes}</ul></div>')
     return page(spec, body, legend=False)
