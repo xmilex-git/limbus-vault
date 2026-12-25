@@ -130,6 +130,11 @@ pub fn packs(even: bool) -> impl Iterator<Item = Slot> {
     })
 }
 
+/// 테마팩 이름 줄의 가운데 높이.
+pub fn pack_middle(pack: &Slot) -> i32 {
+    pack.name.y + 53
+}
+
 /// 테마팩 이름 한 줄. 위의 영문 장식을 뺀 자리다.
 pub fn pack_line(pack: &Slot) -> Area {
     Area::new(pack.name.x, pack.name.y + 22, pack.name.width, 64)
@@ -227,6 +232,9 @@ pub const OBSERVE_PACK: Area = Area::new(245, 52, 264, 82);
 pub const RAIL_X: i32 = 1405;
 /// 팩이 보이는 위아래 끝.
 pub const RAIL_ROOM: (i32, i32) = (354, 1016);
+
+/// 관측 창의 팩은 고르는 화면의 팩을 이만큼 줄인 것이다.
+pub const HUNG: f32 = 0.525;
 
 /// 선반 위 끝이 `rail`일 때 거기 걸린 팩 다섯.
 pub fn hung_packs(rail: i32) -> impl Iterator<Item = Slot> {

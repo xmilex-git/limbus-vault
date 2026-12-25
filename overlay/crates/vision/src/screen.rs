@@ -1013,7 +1013,57 @@ impl Look<'_> {
         found
     }
 
-    /// 영문 꼬리 「BokGak」은 한글과 같이 읽으면 자주 빠진다. 짝이 있는 이름이면 꼬리만 다시 읽어
+    /// 이름 끝에 「BokGak」이 붙은 카드면 그 앞의 한글만 남긴 자리. `slot`의 이름 줄은 가운데가 `y`이고,
+    /// 카드는 고르는 화면의 `size`배다.
+    fn before_bokgak(&self, slot: &Slot, y: i32, size: f32) -> Option<Area> {
+        let long = |n: i32| (n as f32 * size).round() as i32;
+        let middle = slot.name.x + slot.name.width / 2;
+        let (width, height) = crate::tail::SIZE;
+        let place = Area::new(
+            middle - long(crate::tail::BEFORE),
+            y - long(height / 2),
+            long(width),
+            long(height),
+        );
+        let zoom = 1.0 / (size * self.layout.scale);
+        let start = crate::tail::find(&self.frame.crop(self.layout.area(place), zoom))?;
+        let left = middle - long(168);
+        let width = middle + long(start - 3) - left;
+        Some(Area::new(left, y - long(25), width, long(48)))
+    }
+
+    /// 「BokGak」이 붙은 카드는 꼬리를 떼고 읽어 짝이 있는 이름 중에서만 찾는다.
+    /// 영문 꼬리와 같이 읽으면 한글까지 흐려진다.
+    fn pack_names(
+        &mut self,
+        mut slots: Vec<Slot>,
+        views: &[(f32, Ink)],
+        y: impl Fn(&Slot) -> i32,
+        size: f32,
+    ) -> Vec<Option<(Match, String)>> {
+        let seer = self.seer;
+        let mut tailed = vec![false; slots.len()];
+        for (slot, tailed) in slots.iter_mut().zip(&mut tailed) {
+            if let Some(head) = self.before_bokgak(slot, y(slot), size) {
+                slot.name = head;
+                *tailed = true;
+            }
+        }
+        let twin = |id: u16| seer.bokgak[usize::from(id)];
+        let find = |i: usize, t: &str| match tailed[i] {
+            false => seer.packs.find(t),
+            true => {
+                let m = seer.packs.find_in(t, |id| twin(id).is_some())?;
+                Some(Match {
+                    id: twin(m.id)?,
+                    ..m
+                })
+            }
+        };
+        self.names(&slots, views, find)
+    }
+
+    /// 지도에서는 영문 꼬리 「BokGak」이 자주 빠진다. 짝이 있는 이름이면 꼬리만 다시 읽어
     /// 어느 쪽인지 가린다. `area`는 창 픽셀로 잰 이름 자리.
     fn full_pack(&mut self, id: PackId, read: &str, area: Area) -> PackId {
         let Some(long) = self.seer.bokgak[usize::from(id)] else {
@@ -1040,8 +1090,8 @@ impl Look<'_> {
         let mut best: Vec<Item> = Vec::new();
         for even in [false, true] {
             let slots: Vec<Slot> = layout::packs(even).collect();
-            let mut found = self.names(
-                &slots,
+            let mut found = self.pack_names(
+                slots.clone(),
                 &[
                     (1.5, Ink::Plain),
                     (2.1, Ink::Plain),
@@ -1055,7 +1105,8 @@ impl Look<'_> {
                     (1.5, Ink::Yellow),
                     (1.0, Ink::Yellow),
                 ],
-                |_, t| seer.packs.find(t),
+                layout::pack_middle,
+                1.0,
             );
             // 이름 위의 영문 장식까지 읽혀 흐려진 것은 이름 줄만 좁혀서 다시 읽는다.
             for (slot, hit) in slots.iter().zip(&mut found) {
@@ -1069,10 +1120,6 @@ impl Look<'_> {
                     if let Some(m) = seer.packs.find(&text).filter(|m| m.score > old.score) {
                         *hit = Some((m, text));
                     }
-                }
-                if let Some((m, read)) = hit.as_mut().filter(|(m, _)| m.plausible()) {
-                    let area = self.layout.area(line[0]);
-                    m.id = self.full_pack(m.id, read, area);
                 }
             }
             let items: Vec<Item> = slots
@@ -1120,9 +1167,9 @@ impl Look<'_> {
             .flat_map(layout::hung_packs)
             .filter(|s| s.name.y >= top && s.name.y + s.name.height <= bottom)
             .collect();
-        let seer = self.seer;
         let views = [(2.0, Ink::Plain), (2.6, Ink::Plain), (2.0, Ink::Bright)];
-        let found = self.names(&slots, &views, |_, t| seer.packs.find(t));
+        let y = |s: &Slot| s.name.y + s.name.height / 2;
+        let found = self.pack_names(slots.clone(), &views, y, layout::HUNG);
         let mut items = Vec::new();
         for (slot, hit) in slots.iter().zip(found) {
             let Some((m, read)) = hit.filter(|(m, _)| m.sure()) else {
@@ -1132,11 +1179,10 @@ impl Look<'_> {
             let end = frame.y + frame.height;
             frame.y = frame.y.max(top);
             frame.height = end.min(bottom) - frame.y;
-            let name = self.layout.area(slot.name);
             items.push(Item {
                 area: self.layout.area(frame),
                 what: What::Pack {
-                    id: self.full_pack(m.id, &read, name),
+                    id: m.id,
                     bonus: Vec::new(),
                 },
                 sure: true,

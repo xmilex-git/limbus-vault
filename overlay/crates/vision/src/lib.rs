@@ -6,4 +6,5 @@ pub mod frame;
 pub mod icon;
 pub mod layout;
 pub mod screen;
+mod tail;
 pub mod title;
