@@ -689,7 +689,7 @@ fn a_finished_pack_is_still_the_pack_we_are_in() {
     let rest = mine
         .filter_map(|s| s.pack)
         .filter(|p| ![faith, last].contains(p));
-    progress.visited = rest.map(|p| (5, p)).collect();
+    progress.visited = rest.map(|p| (8, p)).collect();
     progress.floor = 9;
     let see = |progress: &Progress| {
         let a = Advisor {
@@ -701,6 +701,10 @@ fn a_finished_pack_is_still_the_pack_we_are_in() {
         (a.here(), a.must_draw(), local)
     };
     assert_eq!(see(&progress), (Some(faith), vec![], false));
+    // 두 층 내리 못 봤으면 다 먹은 팩은 앞 층이고, 지금은 남은 팩이다.
+    let mut lost = progress.clone();
+    lost.floor = 10;
+    assert_eq!(see(&lost).0, Some(last));
     // 그 층을 적어 두었으면 다음 층에서는 남은 팩에 있다고 본다.
     progress.visited.push((9, faith));
     progress.floor = 10;

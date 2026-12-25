@@ -249,6 +249,8 @@ impl State {
             for i in &mut screen.items {
                 if let What::Pack { id, .. } = &mut i.what {
                     *id = self.chosen(*id);
+                    // 흐린 글씨라 조금 틀리게 읽혀도, 방금 고르는 화면에 있던 팩이면 맞다.
+                    i.sure |= self.bonuses.iter().any(|(p, _)| p == id);
                 }
             }
         }

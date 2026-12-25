@@ -101,8 +101,13 @@ impl Advisor<'_> {
             _ => None,
         };
         let last = self.progress.owned.iter().rev().find_map(only)?;
-        let new = !self.progress.has_visited(last);
-        (new && self.data.pack(last).comes(self.progress.floor)).then_some(last)
+        let floor = self.progress.floor;
+        let comes = |f: u8| self.data.pack(last).comes(f);
+        // 바로 앞 층도 어디였는지 모르면 거기서 얻은 것일 수 있다. 먹을 것이 안 남은 팩이면 그렇게 본다.
+        let blank = floor > 1 && self.progress.visited.iter().all(|v| v.0 != floor - 1);
+        let mut stops = self.guide.stops.iter().filter(|s| s.pack == Some(last));
+        let old = blank && comes(floor - 1) && stops.any(|s| self.is_done(s));
+        (!old && !self.progress.has_visited(last) && comes(floor)).then_some(last)
     }
 
     /// 지금 있는 테마팩. 들어가는 것을 못 봤으면 얻은 기프트로 알아내고, 그것도 없으면 이 층에 꼭 가야 할 팩이 하나뿐일 때 거기로 갔다고 본다.
