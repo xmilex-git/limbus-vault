@@ -138,6 +138,14 @@ pub fn keywords() -> impl Iterator<Item = Slot> {
     })
 }
 
+/// 상점 키워드 새로고침의 열 칸. 화면에 적힌 차례([`KEYWORDS`](crate::screen::KEYWORDS))는 늘 같다.
+pub fn refresh_keywords() -> impl Iterator<Item = Area> {
+    (0..10).map(|i| Area::new(557 + (i % 5) * 3073 / 10, 430 + i / 5 * 278, 222, 264))
+}
+
+/// 키워드 새로고침 창에서 "새로고침" 단추 오른쪽의 빈자리.
+pub const REFRESH_SPARE: Area = Area::new(1828, 1036, 300, 108);
+
 /// 지도 왼쪽 위의 테마팩 이름. 창 맨 위에 붙는 자리다.
 pub const MAP_PACK: Area = Area::new(76, 238, 640, 52);
 
@@ -193,6 +201,29 @@ pub const START_COUNT: Area = Area::new(2040, 1096, 300, 84);
 
 /// 테마팩 화면의 "새로고침 4/5" 단추.
 pub const REFRESH: Area = Area::new(2000, 54, 330, 87);
+
+/// 상점 오른쪽 위의 "새로고침"과 "키워드 새로고침" 단추.
+pub const SHOP_REFRESH: Area = Area::new(1866, 164, 258, 84);
+pub const SHOP_KEYWORD: Area = Area::new(2152, 164, 260, 84);
+
+/// 테마팩 화면 왼쪽 위의 "테마팩 관측" 단추.
+pub const OBSERVE_PACK: Area = Area::new(245, 52, 264, 82);
+
+/// 테마팩 관측 창에서 팩이 걸린 파란 선반의 색을 볼 세로줄. 팩과 팩 사이다.
+pub const RAIL_X: i32 = 1405;
+/// 팩이 보이는 위아래 끝.
+pub const RAIL_ROOM: (i32, i32) = (354, 1016);
+
+/// 선반 위 끝이 `rail`일 때 거기 걸린 팩 다섯.
+pub fn hung_packs(rail: i32) -> impl Iterator<Item = Slot> {
+    (0..5).map(move |i| {
+        let cx = 1288 + i * 2346 / 10;
+        Slot {
+            name: Area::new(cx - 108, rail + 310, 216, 50),
+            frame: Area::new(cx - 97, rail + 42, 194, 362),
+        }
+    })
+}
 
 /// 편성 화면 오른쪽 아래의 "별빛 보너스". 던전에 들어가기 전에만 있다.
 pub const STARLIGHT: Area = Area::new(2160, 1008, 130, 66);

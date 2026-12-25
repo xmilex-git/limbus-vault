@@ -3,6 +3,8 @@
 //! 이 층 테마팩에서만 나오는 기프트가 먼저다. 그것을 다 얻었거나 없는 층이면 덱 키워드 기프트를
 //! 모으고, 그중에서도 4단계의 재료를 앞에 둔다.
 
+use std::cmp::Reverse;
+
 use crate::advise::{Advice, Advisor, KEY, KEY_GOAL, PART_GOAL, Rank};
 use crate::data::{GiftId, PackId};
 
@@ -29,6 +31,32 @@ impl Goal {
     /// 재료가 다 모였다.
     pub fn ready(&self) -> bool {
         !self.parts.is_empty() && self.have() == self.parts.len()
+    }
+}
+
+/// 상점을 그 키워드로 새로고침할 까닭.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Reroll {
+    pub keyword: String,
+    /// 이 층 테마팩에서만 나오는데 아직 없는 것.
+    pub local: Vec<GiftId>,
+    /// 이 키워드 재료가 모자라 못 만든 4단계.
+    pub fuse: Vec<GiftId>,
+    /// 그 모자란 재료.
+    pub parts: Vec<GiftId>,
+    /// 합성 없이 바로 살 수 있는, 없는 4단계.
+    pub whole: Vec<GiftId>,
+    /// 그 밖에 살 것.
+    pub rest: Vec<GiftId>,
+}
+
+impl Reroll {
+    /// 새로고침해서 찾을 기프트. 급한 까닭 하나만 본다.
+    pub fn seek(&self) -> &[GiftId] {
+        [&self.local, &self.parts, &self.whole, &self.rest]
+            .into_iter()
+            .find(|v| !v.is_empty())
+            .map_or(&[], Vec::as_slice)
     }
 }
 
@@ -108,7 +136,7 @@ impl Advisor<'_> {
     }
 
     /// 이미 만든 것의 재료로 쓰였다.
-    fn spent(&self, id: GiftId) -> bool {
+    pub(crate) fn spent(&self, id: GiftId) -> bool {
         let made = |g: &GiftId| self.data.gift(*g).recipe.contains(&id);
         self.progress.owned.iter().any(made) && self.part_of(id).is_none()
     }
@@ -214,8 +242,79 @@ impl Advisor<'_> {
                 && g.packs.contains(&pack)
                 && self.gift(*id).is_some_and(|a| a.rank == Rank::Pick)
                 && !self.spent(*id)
+                // 층을 깨면 받는다. 상점에서 찾을 까닭이 없다.
+                && !(self.is_must(*id) && self.progress.bonus.contains(id))
         };
         (0..self.data.gifts.len() as GiftId).filter(left).collect()
+    }
+
+    fn is_must(&self, id: GiftId) -> bool {
+        self.guide.wants.iter().any(|w| w.must && w.gift == id)
+    }
+
+    /// 이 층 테마팩에서만 나오는 필수 기프트 중, 클리어 보너스에도 없어서 상점에서 뽑아야 하는 것.
+    pub fn must_draw(&self) -> Vec<GiftId> {
+        let mut out = self.local_left();
+        out.retain(|id| self.is_must(*id));
+        out
+    }
+
+    /// 어느 키워드로 새로고침할지. 나은 것부터. 이 층에서만 나오는 것이 남았으면 그것이 많은 키워드,
+    /// 다 얻었으면 못 만든 4단계가 많은 키워드다. `shelf`는 지금 진열돼 있어 새로고침할 까닭이 안 되는 것.
+    pub fn rerolls(&self, shelf: &[GiftId]) -> Vec<Reroll> {
+        let here = self.here();
+        let comes = |id: &GiftId| {
+            let g = self.data.gift(*id);
+            g.sold
+                && !self.has(*id)
+                && !shelf.contains(id)
+                && (g.packs.is_empty() || here.is_some_and(|p| g.packs.contains(&p)))
+                && (!g.extreme || self.progress.floor > 10)
+        };
+        let goals = self.goals();
+        let mut out: Vec<Reroll> = Vec::new();
+        for id in (0..self.data.gifts.len() as GiftId).filter(comes) {
+            let g = self.data.gift(id);
+            let part = goals.iter().any(|goal| goal.parts.contains(&(id, false)));
+            let wanted = goals.iter().any(|goal| goal.gift == id)
+                || self.gift(id).is_some_and(|a| a.rank == Rank::Pick) && !self.spent(id);
+            if !part && !wanted {
+                continue;
+            }
+            let known = out.iter().position(|r| r.keyword == g.keyword);
+            let i = known.unwrap_or_else(|| {
+                out.push(Reroll {
+                    keyword: g.keyword.clone(),
+                    ..Reroll::default()
+                });
+                out.len() - 1
+            });
+            let r = &mut out[i];
+            let kind = match (g.packs.is_empty(), part, g.grade) {
+                (false, ..) => &mut r.local,
+                (true, true, _) => &mut r.parts,
+                (true, false, 4) => &mut r.whole,
+                (true, false, _) => &mut r.rest,
+            };
+            kind.push(id);
+        }
+        for r in &mut out {
+            let short = |goal: &&Goal| r.parts.iter().any(|p| goal.parts.contains(&(*p, false)));
+            r.fuse = goals.iter().filter(short).map(|goal| goal.gift).collect();
+        }
+        let must = |id: &GiftId| self.is_must(*id);
+        out.sort_by_key(|r| {
+            Reverse((
+                r.local.iter().any(must),
+                r.local.len(),
+                r.fuse.len(),
+                // 같으면 재료가 덜 남은 쪽.
+                Reverse(r.parts.len()),
+                r.whole.len(),
+                r.rest.len(),
+            ))
+        });
+        out
     }
 
     /// 진열된 기프트마다의 의견. 살 만한 것은 전부 말한다.

@@ -55,9 +55,18 @@ const WANT: i32 = 400;
 /// 덱 키워드이기만 한 것.
 pub(crate) const KEY: i32 = 300;
 
+/// 이 층에서 꼭 떠야 하는 것.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Quarry {
+    /// 이 중 하나로 가야 한다. 비어 있으면 어느 팩이든 `gifts` 중 하나가 클리어 보너스에 있으면 된다.
+    pub packs: Vec<PackId>,
+    pub gifts: Vec<GiftId>,
+}
+
 /// 꼭 떠야 하는 기프트를 찾는 층에서 지금 할 일.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Hunt {
+    /// 떴다. 클리어 보너스에서 본 것들이고, 정해진 팩만 떴으면 비어 있다.
     Found(Vec<GiftId>),
     Refresh,
     /// 새로고침을 다 썼다. 던전을 나갔다 다시 들어온다.
@@ -242,41 +251,120 @@ impl Advisor<'_> {
             .filter(|s| s.pack.is_none_or(|p| !self.progress.has_visited(p)))
     }
 
-    /// 이 층에서 하나는 떠야 하는 기프트들. 이미 얻었으면 비어 있다.
-    pub fn needed(&self, floor: u8) -> &[GiftId] {
-        let owned = &self.progress.owned;
-        self.guide
-            .stops
+    /// 이 층에서 꼭 떠야 하는 것. 이미 얻었거나 그런 층이 아니면 `None`.
+    pub fn quarry(&self, floor: u8) -> Option<Quarry> {
+        let has = |g: &GiftId| self.progress.owned.contains(g);
+        let plan = self.progress.plan.unwrap_or(0);
+        let stops = || {
+            let mine = move |s: &&Stop| s.plan.is_none_or(|p| p == plan);
+            self.guide.stops.iter().filter(mine)
+        };
+        let here = |s: &&Stop| s.floors.contains(&floor);
+        if let Some(s) = stops()
+            .filter(here)
+            .find(|s| !s.need.is_empty() && !s.need.iter().any(has))
+        {
+            return Some(Quarry {
+                packs: Vec::new(),
+                gifts: s.need.clone(),
+            });
+        }
+        // 다른 팩 칸에도 재료로 적혀 있을 수 있다. 정말 그 팩에서 나와야 한다.
+        let drops = |s: &Stop, g: GiftId| {
+            let from = &self.data.gift(g).packs;
+            s.gifts.contains(&g) && s.pack.is_some_and(|p| from.contains(&p))
+        };
+        // 테마팩에서만 나오는 필수 기프트인데 공략에서 이 층이 마지막 기회다.
+        let last = |g: &GiftId| {
+            let later = |s: &Stop| drops(s, *g) && s.floors.iter().any(|f| *f > floor);
+            self.guide.wants.iter().any(|w| w.must && w.gift == *g)
+                && !self.data.gift(*g).packs.is_empty()
+                && !has(g)
+                && !self.spent(*g)
+                && !stops().any(later)
+        };
+        let mut found = Quarry::default();
+        for s in stops().filter(here).filter(|s| !s.spare) {
+            let Some(pack) = s.pack.filter(|p| !self.progress.has_visited(*p)) else {
+                continue;
+            };
+            let gifts: Vec<GiftId> = s
+                .gifts
+                .iter()
+                .filter(|g| drops(s, **g) && last(g))
+                .copied()
+                .collect();
+            if !gifts.is_empty() {
+                found.packs.push(pack);
+                found.gifts.extend(gifts);
+            }
+        }
+        (!found.packs.is_empty()).then_some(found)
+    }
+
+    /// 꼭 떠야 하는 것의 이름. 팩이면 "낙화 (생강꽃 가지)".
+    pub fn quarry_name(&self, q: &Quarry) -> String {
+        if q.packs.is_empty() {
+            return self.names(&q.gifts);
+        }
+        let packs: Vec<&str> = q
+            .packs
             .iter()
-            .filter(|s| s.floors.contains(&floor) && self.plan_ok(s.plan))
-            .map(|s| s.need.as_slice())
-            .find(|n| !n.is_empty() && !n.iter().any(|g| owned.contains(g)))
-            .unwrap_or_default()
+            .map(|p| self.data.pack(*p).name.as_str())
+            .collect();
+        format!("{} ({})", packs.join("·"), self.names(&q.gifts))
     }
 
     /// 보이는 팩을 다 봤을 때 무엇을 할지. `left`는 남은 새로고침이고 모르면 `None`.
     pub fn hunt(&self, floor: u8, seen: &[(PackId, &[GiftId])], left: Option<u8>) -> Option<Hunt> {
-        let needed = self.needed(floor);
-        let found: Vec<GiftId> = needed
+        let quarry = self.quarry(floor)?;
+        // 팩이 정해져 있으면 다른 팩의 보너스에 있어도 소용없다.
+        let packs = seen
             .iter()
-            .filter(|g| seen.iter().any(|(_, bonus)| bonus.contains(g)))
+            .filter(|(p, _)| quarry.packs.is_empty() || quarry.packs.contains(p));
+        let bonus: Vec<GiftId> = packs.clone().flat_map(|(_, b)| b.iter().copied()).collect();
+        let found: Vec<GiftId> = quarry
+            .gifts
+            .iter()
+            .filter(|g| bonus.contains(g))
             .copied()
             .collect();
-        match (needed, found.is_empty(), left) {
-            ([], ..) => None,
-            (_, false, _) => Some(Hunt::Found(found)),
-            (_, _, Some(0)) => Some(Hunt::Reset),
-            _ => Some(Hunt::Refresh),
-        }
+        let there = !quarry.packs.is_empty() && packs.count() > 0;
+        Some(match left {
+            _ if there || !found.is_empty() => Hunt::Found(found),
+            Some(0) => Hunt::Reset,
+            _ => Hunt::Refresh,
+        })
     }
 
     /// 꼭 떠야 하는 것을 찾는 중의 팩 하나. 나머지 코스트 기프트는 차선일 뿐이다.
-    fn hunted(&self, floor: u8, bonus: &[GiftId]) -> Option<Advice> {
+    fn hunted(&self, q: &Quarry, id: PackId, floor: u8, bonus: &[GiftId]) -> Option<Advice> {
+        if !q.packs.is_empty() {
+            let only = &self.data.pack(id).gifts;
+            let gifts: Vec<GiftId> = q
+                .gifts
+                .iter()
+                .filter(|g| only.contains(g))
+                .copied()
+                .collect();
+            let sure = gifts.iter().any(|g| bonus.contains(g));
+            let need = self.names(&gifts);
+            return q.packs.contains(&id).then(|| Advice {
+                rank: Rank::Pick,
+                score: MUST + 100,
+                why: if sure {
+                    format!("{need} 필수. 클리어 보너스에 있음")
+                } else {
+                    format!("{need} 필수. 클리어 보너스엔 없음, 상점에서")
+                },
+                gifts,
+            });
+        }
         let pick = |list: &[GiftId]| -> Vec<GiftId> {
             let here = |g: &&GiftId| bonus.contains(g);
             list.iter().filter(here).copied().collect()
         };
-        let hits = pick(self.needed(floor));
+        let hits = pick(&q.gifts);
         if !hits.is_empty() {
             return Some(Advice {
                 rank: Rank::Pick,
@@ -309,8 +397,8 @@ impl Advisor<'_> {
         {
             return Some(avoid(&a.why));
         }
-        if !self.needed(floor).is_empty() {
-            return self.hunted(floor, bonus);
+        if let Some(q) = self.quarry(floor) {
+            return self.hunted(&q, id, floor, bonus);
         }
         let mut good: Vec<(i32, GiftId)> = bonus
             .iter()
@@ -387,7 +475,7 @@ impl Advisor<'_> {
             .iter()
             .map(|(p, bonus)| self.pack(*p, floor, bonus))
             .collect();
-        let hunting = !self.needed(floor).is_empty();
+        let hunting = self.quarry(floor).is_some();
         if !hunting && !out.iter().flatten().any(|a| a.rank == Rank::Pick) {
             let wanted = |p: PackId| {
                 self.data

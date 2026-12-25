@@ -1,7 +1,7 @@
 //! 실제 묶음(`pack/data.db`)으로 추천이 공략 노트와 같은 답을 내는지 본다.
 
 use guide::advise::{Advisor, Hunt, Rank, suggest};
-use guide::data::{Choice, Data, GiftId, LoadError};
+use guide::data::{Choice, Data, GiftId, LoadError, PackId};
 use guide::odds::{Case, Safety, Team};
 use guide::progress::Progress;
 use guide::shop::swaps;
@@ -221,7 +221,7 @@ fn the_first_floor_hunts_for_a_cost_gift() {
     assert_eq!(a.hunt(1, &without, Some(2)), Some(Hunt::Refresh));
     assert_eq!(a.hunt(1, &without, None), Some(Hunt::Refresh));
     assert_eq!(a.hunt(1, &without, Some(0)), Some(Hunt::Reset));
-    assert_eq!(a.hunt(2, &without, Some(0)), None);
+    assert_eq!(a.hunt(3, &without, Some(0)), None);
     let ranks = |seen| {
         let all = a.packs(1, seen);
         all.into_iter()
@@ -238,6 +238,62 @@ fn the_first_floor_hunts_for_a_cost_gift() {
         progress: &progress,
     };
     assert_eq!(a.hunt(1, &without, Some(0)), None);
+}
+
+/// 2층은 생강꽃 가지 때문에 낙화가 떠야 한다. 다른 팩은 권하지 않는다.
+#[test]
+fn the_second_floor_hunts_for_a_pack() {
+    let data = data();
+    let branch = gift(&data, "생강꽃 가지");
+    let [fall, chicken] = ["낙화", "헬스 치킨"].map(|n| data.pack_id(n).unwrap());
+    let good = [gift(&data, "순찰용 손전등")];
+    for deck in ["르누아르 진동·충전덱", "네오 흑수 호흡·파열덱"] {
+        let mut progress = Progress {
+            floor: 2,
+            ..Progress::default()
+        };
+        let g = &data.guides[guide(&data, deck)];
+        let see = |progress: &Progress, pack, left| {
+            let a = Advisor {
+                data: &data,
+                guide: g,
+                progress,
+            };
+            let seen: [(PackId, &[GiftId]); 1] = [(pack, &good)];
+            let rank = a.packs(2, &seen)[0].as_ref().map(|a| a.rank);
+            (rank, a.hunt(2, &seen, left))
+        };
+        assert_eq!(
+            see(&progress, chicken, Some(4)),
+            (None, Some(Hunt::Refresh))
+        );
+        assert_eq!(see(&progress, chicken, Some(0)), (None, Some(Hunt::Reset)));
+        let found = (Some(Rank::Pick), Some(Hunt::Found(Vec::new())));
+        assert_eq!(see(&progress, fall, Some(0)), found);
+        // 관측으로 이미 얻었으면 낙화를 찾지 않는다.
+        progress.has(branch);
+        assert_eq!(see(&progress, chicken, Some(0)).1, None);
+    }
+}
+
+/// 필수 기프트가 나오는 팩은 공략에서 마지막으로 들를 수 있는 층에서만 꼭 찾는다.
+#[test]
+fn a_must_pack_is_hunted_on_its_last_floor() {
+    let data = data();
+    let progress = Progress::default();
+    let names = |deck: &str, floor: u8| -> Vec<&str> {
+        let a = Advisor {
+            data: &data,
+            guide: &data.guides[guide(&data, deck)],
+            progress: &progress,
+        };
+        let packs = a.quarry(floor).map_or(Vec::new(), |q| q.packs);
+        packs.iter().map(|p| data.pack(*p).name.as_str()).collect()
+    };
+    assert_eq!(names("르누아르 진동·충전덱", 9), [""; 0]);
+    assert_eq!(names("르누아르 진동·충전덱", 10), ["2호선"]);
+    assert_eq!(names("르루주 출혈·충전덱", 2), ["헬스 치킨"]);
+    assert_eq!(names("중지덱", 5), ["심야청소 BokGak"]);
 }
 
 #[test]
@@ -430,6 +486,43 @@ fn a_shop_recommends_everything_the_deck_can_use() {
     assert!(!left.is_empty());
     progress.owned.extend(left);
     assert_eq!(see(&progress)[1].as_ref().unwrap().0, Rank::Pick);
+}
+
+/// 이 층 한정이 남았으면 그 키워드, 다 얻었으면 못 만든 4단계가 많은 키워드로 새로고침한다.
+#[test]
+fn a_keyword_refresh_looks_for_this_floor_first() {
+    let data = data();
+    let pack = "워프특급 살인사건 BokGak";
+    let (g, mut progress) = shopper(&data, "르누아르 진동·충전덱", pack, &[]);
+    let see = |progress: &Progress, shelf: &[GiftId]| {
+        let a = Advisor {
+            data: &data,
+            guide: &data.guides[g],
+            progress,
+        };
+        a.rerolls(shelf)
+    };
+    let first = see(&progress, &[]).remove(0);
+    assert!(!first.local.is_empty());
+    assert_eq!(first.seek(), first.local);
+    // 이미 진열된 것을 찾으러 새로고침하지는 않는다.
+    let next = see(&progress, &first.local);
+    assert!(
+        next.iter()
+            .all(|r| r.local.iter().all(|g| !first.local.contains(g)))
+    );
+
+    for r in see(&progress, &[]) {
+        progress.owned.extend(r.local);
+    }
+    let all = see(&progress, &[]);
+    assert!(all.iter().all(|r| r.local.is_empty()));
+    assert!(
+        all[0].fuse.len() >= 2 && !all[0].parts.is_empty(),
+        "{all:?}"
+    );
+    assert!(all.windows(2).all(|r| r[0].fuse.len() >= r[1].fuse.len()));
+    assert!(data.guides[g].keywords.contains(&all[0].keyword), "{all:?}");
 }
 
 #[test]

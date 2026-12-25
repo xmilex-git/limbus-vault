@@ -59,12 +59,17 @@ fn main() {
     if screen.kind == vision::screen::Kind::Shop {
         progress.owned.extend(&screen.picked);
     }
-    println!("{:?} {:?} {:?}", screen.picked, screen.skills, screen.swap);
+    println!("{:?} {:?} {:?}", screen.picked, screen.skills, screen.swaps);
+    for g in std::env::var("BONUS").iter().flat_map(|b| b.split(';')) {
+        progress.bonus.extend(data.gift_id(g));
+    }
     let mut offered = Vec::new();
+    let mut shelf = Vec::new();
     for item in &screen.items {
         match item.what {
             What::Identity(id) => progress.lineup.push(id),
             What::Pack { id, .. } if item.sure => offered.push(id),
+            What::Gift(g) if item.sure && !screen.picked.contains(&g) => shelf.push(g),
             _ => {}
         }
     }
@@ -81,7 +86,12 @@ fn main() {
             progress: &progress,
         };
         let left = std::env::var("LEFT").ok().and_then(|n| n.parse().ok());
-        marks::Tips::read(&screen, &advisor, left.or(screen.refresh.map(|r| r.0)))
+        marks::Tips::read(
+            &screen,
+            &advisor,
+            left.or(screen.refresh.map(|r| r.0)),
+            &shelf,
+        )
     });
     println!("{:?} {:?}", screen.kind, screen.floor);
     println!("{:?}", tips.as_ref().and_then(|t| t.say.as_ref()));

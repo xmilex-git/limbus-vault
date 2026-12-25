@@ -139,8 +139,14 @@ fn summary(v: &View, a: &Advisor) -> (String, Vec<GiftId>) {
                     .filter_map(|t| v.data.gift_id(&t.name))
                     .collect()
             }
-            Kind::SkillSwap => Vec::new(),
-            _ => a.needed(floor.max(1)).to_vec(),
+            Kind::Keyword => v
+                .tips
+                .and_then(|t| t.seek.as_ref())
+                .map_or(Vec::new(), |s| s.gifts.clone()),
+            Kind::Packs | Kind::PackObserve => {
+                a.quarry(floor.max(1)).map_or(Vec::new(), |q| q.gifts)
+            }
+            _ => Vec::new(),
         };
         return (say, gifts);
     }
@@ -479,7 +485,10 @@ fn now(ui: &mut Ui, v: &View, a: &Advisor, area: &mut Rect) {
     }
     let choosing = matches!(v.kind, Kind::Packs | Kind::PackObserve);
     let floor = v.progress.floor + u8::from(!choosing);
-    let stops: Vec<&Stop> = a.stops(floor).collect();
+    // 꼭 가야 할 팩이 있으면 다른 팩은 늘어놓지 않는다.
+    let must = a.quarry(floor).map_or(Vec::new(), |q| q.packs);
+    let fits = |s: &&Stop| must.is_empty() || s.pack.is_some_and(|p| must.contains(&p));
+    let stops: Vec<&Stop> = a.stops(floor).filter(fits).collect();
     if (1..=15).contains(&floor) && !stops.is_empty() {
         head(ui, area, &format!("{floor}층에서 갈 만한 팩"));
         for s in stops.iter().take(4) {

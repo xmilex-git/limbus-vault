@@ -110,7 +110,7 @@ pub struct Screen {
     /// 스킬 교체 화면의 수감자와 가진 스킬 개수.
     pub skills: Option<(Option<u8>, Option<[u8; 3]>)>,
     /// 상점에 나온 스킬 교체: 누구 것이고 어디 있는지. 산 것은 뺀다.
-    pub swap: Option<(u8, Area)>,
+    pub swaps: Vec<(u8, Area)>,
     /// 읽은 그림의 크기.
     pub size: (u32, u32),
 }
@@ -178,6 +178,8 @@ enum Ink {
     Red,
     /// 노란 정도만 남긴다. 그림 위의 샛노란 글자.
     Yellow,
+    /// 진한 빨간 글자에 가까운 것만 남긴다. 불꽃과 영문 로고가 겹친 헬스 치킨.
+    Ruby,
     /// 인격 이름의 글자색에 가까운 것만 남기고, 넓적한 글꼴이라 세로로 이만큼(%) 늘린다.
     Name(u16),
 }
@@ -444,9 +446,19 @@ impl Seer {
         let items = match kind {
             Kind::Formation => look.formation(),
             Kind::Packs => look.packs(),
+            Kind::PackObserve => look.hung_packs(),
             Kind::Cards => look.cards(),
             Kind::Map => look.here(),
             Kind::StartKeyword => look.keywords(),
+            Kind::Keyword => (0..)
+                .zip(layout::refresh_keywords())
+                .map(|(k, area)| Item {
+                    area: look.layout.area(area),
+                    what: What::Keyword(k),
+                    sure: true,
+                    read: String::new(),
+                })
+                .collect(),
             Kind::Shop => look.gifts(layout::shop().collect(), 2.0),
             Kind::Acquired => look.acquired(),
             Kind::Event => look.event(),
@@ -462,7 +474,10 @@ impl Seer {
             Kind::Shop => look.bought(&items),
             _ => Vec::new(),
         };
-        let swap = (kind == Kind::Shop).then(|| look.swap(&items)).flatten();
+        let swaps = match kind {
+            Kind::Shop => look.swaps(&items),
+            _ => Vec::new(),
+        };
         Screen {
             kind,
             floor,
@@ -475,7 +490,7 @@ impl Seer {
                 _ => [None; 12],
             },
             skills: (kind == Kind::SkillSwap).then(|| look.skills()),
-            swap,
+            swaps,
             size: (frame.width, frame.height),
         }
     }
@@ -490,7 +505,7 @@ impl Screen {
             && self.picked == other.picked
             && self.sanity == other.sanity
             && self.skills == other.skills
-            && self.swap.map(|s| s.0) == other.swap.map(|s| s.0)
+            && self.swaps == other.swaps
             && self.refresh.map(|r| r.0) == other.refresh.map(|r| r.0)
             && self.items.len() == other.items.len()
             && self
@@ -511,7 +526,7 @@ impl Screen {
             + self.skills.map_or(0, |s| {
                 usize::from(s.0.is_some()) + usize::from(s.1.is_some())
             })
-            + usize::from(self.swap.is_some())
+            + self.swaps.len()
     }
 }
 
@@ -582,7 +597,15 @@ impl Look<'_> {
         let places: Vec<&Place> = places_of(kind).collect();
         let cells: Vec<(Area, f32)> = places.iter().map(|p| (self.spot(p), p.zoom)).collect();
         let texts = self.read_sheet(&cells, |i| places[i].ink);
-        (kind, texts.iter().find_map(|t| floor_of(t)))
+        let mut floor = texts.iter().find_map(|t| floor_of(t));
+        if kind == Kind::Map && floor.is_none() {
+            // 지도 글자는 비쳐 보여서 뒤 그림에 따라 읽히는 크기가 다르다.
+            floor = [1.3, 2.0, 0.6].into_iter().find_map(|zoom| {
+                let cells = [(self.spot(places[0]), zoom)];
+                floor_of(&self.read_sheet(&cells, |_| Ink::Red)[0])
+            });
+        }
+        (kind, floor)
     }
 
     /// 제목 무늬만으로 본 화면 종류.
@@ -852,19 +875,31 @@ impl Look<'_> {
             .collect()
     }
 
-    /// 첫 칸의 "히스클리프 스킬 교체".
-    fn swap(&mut self, items: &[Item]) -> Option<(u8, Area)> {
-        let slot = layout::shop().next()?;
-        let area = self.layout.area(slot.frame);
-        if items.iter().any(|i| i.sure && i.area == area) || self.is_sold(&slot) {
-            return None;
+    /// 윗줄의 "히스클리프 스킬 교체". 특별한 상점에는 둘씩 나온다.
+    fn swaps(&mut self, items: &[Item]) -> Vec<(u8, Area)> {
+        let mut out = Vec::new();
+        let mut left: Vec<Slot> = layout::shop()
+            .take(4)
+            .filter(|slot| {
+                let area = self.layout.area(slot.frame);
+                !items.iter().any(|i| i.sure && i.area == area) && !self.is_sold(slot)
+            })
+            .collect();
+        for (zoom, ink) in [(2.0, Ink::Plain), (1.6, Ink::Bright)] {
+            if left.is_empty() {
+                break;
+            }
+            let cells: Vec<Area> = left.iter().map(|s| s.name).collect();
+            let mut texts = self.read_cells(&cells, zoom, ink).into_iter();
+            left.retain(|slot| {
+                let text = texts.next().unwrap_or_default();
+                let sinner = is_skill_swap(&text).then(|| sinner_of(&text)).flatten();
+                out.extend(sinner.map(|s| (s, self.layout.area(slot.frame))));
+                sinner.is_none()
+            });
         }
-        let views = [(2.0, Ink::Plain), (1.6, Ink::Bright)];
-        let sinner = views.into_iter().find_map(|(zoom, ink)| {
-            let text = self.read_cells(&[slot.name], zoom, ink);
-            is_skill_swap(&text[0]).then(|| sinner_of(&text[0]))?
-        });
-        sinner.map(|s| (s, area))
+        out.sort_by_key(|(_, area)| area.x);
+        out
     }
 
     /// 누구의 스킬을 바꾸는지와 지금 개수. 못 읽은 쪽은 비운다.
@@ -896,7 +931,14 @@ impl Look<'_> {
             let slots: Vec<Slot> = layout::packs(even).collect();
             let found = self.names(
                 &slots,
-                &[(1.5, Ink::Plain), (2.1, Ink::Plain), (1.2, Ink::Bright)],
+                &[
+                    (1.5, Ink::Plain),
+                    (2.1, Ink::Plain),
+                    (1.2, Ink::Bright),
+                    (1.0, Ink::Plain),
+                    (1.5, Ink::Ruby),
+                    (1.0, Ink::Ruby),
+                ],
                 |_, t| seer.packs.find(t),
             );
             let items: Vec<Item> = slots
@@ -924,6 +966,49 @@ impl Look<'_> {
             }
         }
         best
+    }
+
+    /// 테마팩 관측 창에 걸린 팩들. 창을 내리면 선반도 따라 움직인다.
+    fn hung_packs(&mut self) -> Vec<Item> {
+        const PITCH: i32 = 427;
+        let (top, bottom) = layout::RAIL_ROOM;
+        let blue = |y: i32| {
+            let [b, _, r] = self.pixel(layout::RAIL_X, y).map(i32::from);
+            b > 70 && b - r > 40
+        };
+        // 선반의 두께만큼 이어지는 파란색의 위 끝.
+        let rail = (top..bottom - 24).find(|y| (1..24).step_by(3).all(|d| blue(y + d)));
+        let Some(rail) = rail else {
+            return Vec::new();
+        };
+        let slots: Vec<Slot> = [rail - PITCH, rail, rail + PITCH]
+            .into_iter()
+            .flat_map(layout::hung_packs)
+            .filter(|s| s.name.y >= top && s.name.y + s.name.height <= bottom)
+            .collect();
+        let seer = self.seer;
+        let views = [(2.0, Ink::Plain), (2.6, Ink::Plain), (2.0, Ink::Bright)];
+        let found = self.names(&slots, &views, |_, t| seer.packs.find(t));
+        let mut items = Vec::new();
+        for (slot, hit) in slots.iter().zip(found) {
+            let Some((m, read)) = hit.filter(|(m, _)| m.sure()) else {
+                continue;
+            };
+            let mut frame = slot.frame;
+            let end = frame.y + frame.height;
+            frame.y = frame.y.max(top);
+            frame.height = end.min(bottom) - frame.y;
+            items.push(Item {
+                area: self.layout.area(frame),
+                what: What::Pack {
+                    id: m.id,
+                    bonus: Vec::new(),
+                },
+                sure: true,
+                read,
+            });
+        }
+        items
     }
 
     fn bonus(&self, slot: &Slot) -> Vec<GiftId> {
@@ -1417,6 +1502,13 @@ fn apply(ink: Ink, piece: &mut Frame) {
                 .max(p[1].abs_diff(198))
                 .max(p[2].abs_diff(252));
             255u8.saturating_sub(off.saturating_mul(3))
+        }),
+        Ink::Ruby => Some(|p| {
+            let off = p[0]
+                .abs_diff(33)
+                .max(p[1].abs_diff(45))
+                .max(p[2].abs_diff(197));
+            255u8.saturating_sub(off.saturating_mul(4))
         }),
         Ink::Yellow => Some(|p| p[1].min(p[2]).saturating_sub(p[0]).saturating_sub(40)),
     };

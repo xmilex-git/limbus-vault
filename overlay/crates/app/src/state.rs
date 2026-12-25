@@ -53,6 +53,10 @@ pub struct State {
     before: Kind,
     /// 상점에서 마지막으로 본 스킬 교체가 누구 것인지. 교체 화면에서 이름을 못 읽으면 쓴다.
     offered: Option<u8>,
+    /// 상점에서 마지막으로 본, 안 산 기프트. 키워드 새로고침 창에서는 가려진다.
+    shelf: Vec<GiftId>,
+    /// 고를 때 본 팩마다의 클리어 보너스.
+    bonuses: Vec<(PackId, Vec<GiftId>)>,
     /// 이상한 층을 한 번 봤다. 또 보이면 믿는다.
     odd: Option<u8>,
     pub tips: Option<Tips>,
@@ -98,6 +102,8 @@ impl State {
             screen: None,
             before: Kind::Other,
             offered: None,
+            shelf: Vec::new(),
+            bonuses: Vec::new(),
             odd: None,
             tips: None,
             fits: Vec::new(),
@@ -199,6 +205,7 @@ impl State {
         self.recognise();
         self.coming = Default::default();
         self.rolled = Default::default();
+        self.bonuses.clear();
         self.say("새 등반 시작함");
     }
 
@@ -225,8 +232,19 @@ impl State {
 
     /// 화면을 읽었다. 믿기 어려운 층이라 한 번 더 봐야 하면 참을 돌려준다.
     pub fn seen(&mut self, mut screen: Screen) -> bool {
-        if let Some((sinner, _)) = screen.swap {
-            self.offered = Some(sinner);
+        if screen.kind == Kind::Shop && !screen.swaps.is_empty() {
+            // 둘이 나와 있으면 누구를 눌렀는지 모른다.
+            self.offered = match screen.swaps[..] {
+                [(sinner, _)] => Some(sinner),
+                _ => None,
+            };
+        }
+        if screen.kind == Kind::Shop {
+            let gift = |i: &vision::screen::Item| match i.what {
+                What::Gift(g) if i.sure && !screen.picked.contains(&g) => Some(g),
+                _ => None,
+            };
+            self.shelf = screen.items.iter().filter_map(gift).collect();
         }
         if let Some((who, _)) = &mut screen.skills {
             *who = who.or(self.offered);
@@ -246,15 +264,20 @@ impl State {
             Kind::Formation if screen.entry && self.progress.started() => Some(0),
             _ => screen.floor,
         };
+        let deduced = floor.is_none().then(|| self.deduce(&screen)).flatten();
+        let floor = floor.or(deduced.map(|d| d.0));
         let mut again = false;
         if let Some(f) = floor {
-            if f == 0 || self.progress.is_odd(f) {
+            if f == 0 || self.progress.is_odd(f) || deduced.is_some() {
                 if self.odd.take() == Some(f) {
                     if f == 0 || f == 1 && self.progress.floor > 1 {
                         self.start_over();
                     }
                     if f > 0 {
-                        self.progress.floor = f;
+                        self.progress.jump(f);
+                    }
+                    if let Some((_, pack)) = deduced {
+                        self.entered(pack);
                     }
                 } else {
                     self.odd = Some(f);
@@ -318,15 +341,18 @@ impl State {
             Kind::Map if !doubtful && self.progress.floor > 0 => {
                 for w in sure() {
                     if let What::Pack { id, .. } = w {
-                        self.progress.picked(*id);
+                        self.entered(*id);
                     }
                 }
             }
             Kind::Packs => {
-                self.packs.extend(sure().filter_map(|w| match w {
-                    What::Pack { id, .. } => Some(*id),
-                    _ => None,
-                }));
+                for w in sure() {
+                    if let What::Pack { id, bonus } = w {
+                        self.packs.push(*id);
+                        self.bonuses.retain(|(p, _)| p != id);
+                        self.bonuses.push((*id, bonus.clone()));
+                    }
+                }
                 self.roll();
             }
             Kind::Acquired | Kind::GiftList | Kind::Fuse | Kind::Upgrade | Kind::Sell => {
@@ -352,6 +378,46 @@ impl State {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// 층 번호를 못 읽었을 때, 지금 있는 테마팩으로 짐작한 층과 그 팩.
+    /// 지도에는 팩 이름이 적혀 있고, 상점에는 그 팩에서만 나오는 기프트가 있다.
+    fn deduce(&self, screen: &Screen) -> Option<(u8, PackId)> {
+        let p = &self.progress;
+        if p.floor == 0 {
+            return None;
+        }
+        let data = self.data();
+        let now = p.visited.iter().find(|(f, _)| *f == p.floor).map(|v| v.1);
+        let mut signs =
+            screen
+                .items
+                .iter()
+                .filter(|i| i.sure)
+                .filter_map(|i| match (screen.kind, &i.what) {
+                    (Kind::Map, What::Pack { id, .. }) => Some(*id),
+                    (Kind::Shop, What::Gift(g)) => match data.gift(*g).packs[..] {
+                        [only] => Some(only),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+        let new = |id: &PackId| p.visited.iter().all(|(_, v)| v != id);
+        // 지금 팩의 것이 하나라도 있으면 아직 그 층이다.
+        let first = signs.next()?;
+        if !new(&first) || !signs.all(|s| s == first) {
+            return None;
+        }
+        let floor = if now.is_none() { p.floor } else { p.floor + 1 };
+        data.pack(first).comes(floor).then_some((floor, first))
+    }
+
+    /// 지금 층의 팩을 알았다. 고를 때 본 클리어 보너스도 같이 적는다.
+    fn entered(&mut self, pack: PackId) {
+        self.progress.picked(pack);
+        if let Some((_, bonus)) = self.bonuses.iter().find(|(p, _)| *p == pack) {
+            self.progress.bonus.clone_from(bonus);
         }
     }
 
@@ -383,7 +449,7 @@ impl State {
             .screen
             .as_ref()
             .zip(self.advisor())
-            .map(|(screen, advisor)| Tips::read(screen, &advisor, left));
+            .map(|(screen, advisor)| Tips::read(screen, &advisor, left, &self.shelf));
         self.tips = tips;
     }
 
@@ -648,6 +714,71 @@ mod tests {
 
     fn gift(s: &State, name: &str) -> What {
         What::Gift(s.data().gift_id(name).unwrap())
+    }
+
+    /// 지도에서 층 번호를 못 읽어도 팩 이름이나 그 팩 한정 기프트로 층을 따라잡고,
+    /// 클리어 보너스에 필수 기프트가 없으면 상점에서 일반 새로고침부터 권한다.
+    #[test]
+    fn a_missed_floor_is_worked_out_from_the_pack() {
+        let begin = || {
+            let mut s = state();
+            s.act(Act::Choose(deck(&s, "르누아르 진동·충전덱")));
+            let id = |s: &State, name: &str| s.data().pack_id(name).unwrap();
+            let [first, fall] = ["둥지, 공방, 기술", "낙화"].map(|n| id(&s, n));
+            let pack = |id, bonus| What::Pack { id, bonus };
+            s.seen(screen(Kind::Map, Some(1), &[pack(first, Vec::new())]));
+            (s, first, fall)
+        };
+        let pack = |id, bonus| What::Pack { id, bonus };
+        let shop = |s: &State, name: &str| Screen {
+            size: (2560, 1440),
+            swaps: vec![(2, Area::new(1, 1, 9, 9)), (6, Area::new(20, 1, 9, 9))],
+            ..screen(Kind::Shop, None, &[gift(s, name)])
+        };
+
+        let (mut s, first, fall) = begin();
+        // 같은 팩이면 같은 층이다.
+        assert!(!s.seen(screen(Kind::Map, None, &[pack(first, Vec::new())])));
+        assert_eq!(s.progress.floor, 1);
+        let mirror = s.data().gift_id("만화경").unwrap();
+        s.bonuses.push((fall, vec![mirror]));
+        let map = screen(Kind::Map, None, &[pack(fall, Vec::new())]);
+        assert!(s.seen(map.clone()), "한 번 더 본다");
+        assert_eq!(s.progress.floor, 1);
+        s.seen(map);
+        assert_eq!((s.progress.floor, s.progress.visited.len()), (2, 2));
+        assert_eq!(s.progress.bonus, [mirror]);
+
+        s.seen(shop(&s, "모조발전기"));
+        let tips = s.tips.as_ref().unwrap();
+        let named = |name: &str| tips.list.iter().find(|t| t.name == name);
+        assert_eq!(
+            named("일반 새로고침 권장").unwrap().look,
+            crate::marks::Look::Press
+        );
+        assert!(named("돈키호테 스킬 교체").unwrap().look.pill().is_some());
+        assert!(named("히스클리프 스킬 교체").unwrap().look.pill().is_none());
+        let say = tips.say.as_ref().unwrap();
+        assert!(say.starts_with("생강꽃 가지 먼저"), "{say}");
+        // 진열돼 있으면 새로고침하지 않고 산다.
+        s.seen(shop(&s, "생강꽃 가지"));
+        let tips = s.tips.as_ref().unwrap();
+        assert!(!tips.list.iter().any(|t| t.name.contains("새로고침")));
+        assert_eq!(tips.best().unwrap().name, "생강꽃 가지");
+
+        // 지도를 못 봤어도 낙화 한정이 진열돼 있으면 안다.
+        let (mut s, _, fall) = begin();
+        let only = shop(&s, "만화경");
+        assert!(s.seen(only.clone()));
+        s.seen(only);
+        assert_eq!(s.progress.visited.last(), Some(&(2, fall)));
+        // 클리어 보너스로 받으면 뽑을 까닭이 없다.
+        s.progress.bonus = s.data().gift_id("생강꽃 가지").into_iter().collect();
+        s.seen(shop(&s, "모조발전기"));
+        let tips = s.tips.as_ref().unwrap();
+        assert!(!tips.list.iter().any(|t| t.name.contains("새로고침")));
+        let text = s.progress.to_text(s.data());
+        assert_eq!(Progress::from_text(&text, s.data()), s.progress);
     }
 
     #[test]
@@ -916,6 +1047,26 @@ mod tests {
         assert!(tips.say.as_ref().unwrap().starts_with("살 것 3개"));
         assert!(!tips.goals.is_empty());
         assert!(crate::marks::plan(tips, (2560, 1440)).is_some());
+
+        // 키워드 새로고침: 하나만 추천하고, 진열된 살 것을 먼저 사라고 한다.
+        s.act(Act::Choose(deck(&s, "르누아르 진동·충전덱")));
+        let shelf = gift(&s, "모조발전기");
+        s.seen(Screen {
+            size: (2560, 1440),
+            ..screen(Kind::Shop, None, &[shelf])
+        });
+        let keys: Vec<What> = (0..10).map(What::Keyword).collect();
+        s.seen(Screen {
+            size: (2560, 1440),
+            ..screen(Kind::Keyword, None, &keys)
+        });
+        let tips = s.tips.as_ref().unwrap();
+        let best = |t: &&crate::marks::Tip| t.look.pill().is_some_and(|p| p.0 == "추천");
+        assert_eq!(tips.list.iter().filter(best).count(), 1);
+        assert!(best(&&tips.list[0]) && tips.list.len() < 10);
+        assert!(!tips.seek.as_ref().unwrap().gifts.is_empty());
+        let say = tips.say.as_ref().unwrap();
+        assert!(say.starts_with("먼저 살 것 모조발전기"), "{say}");
 
         s.act(Act::Choose(deck(&s, "중지덱")));
         s.seen(Screen {

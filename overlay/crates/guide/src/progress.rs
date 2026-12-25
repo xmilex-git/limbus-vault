@@ -16,6 +16,8 @@ pub struct Progress {
     pub floor: u8,
     /// 층마다 고른 팩.
     pub visited: Vec<(u8, PackId)>,
+    /// 지금 층의 팩을 고를 때 본 클리어 보너스. 못 봤으면 비어 있다.
+    pub bonus: Vec<GiftId>,
     pub owned: Vec<GiftId>,
     /// 편성에서 읽은 인격.
     pub lineup: Vec<u16>,
@@ -40,7 +42,7 @@ impl Progress {
     /// 화면에서 층 번호를 봤다. 한 층 넘게 건너뛰거나 되돌아가는 것은 대개 잘못 읽은 것이라 무시한다.
     pub fn at_floor(&mut self, floor: u8) {
         if !self.is_odd(floor) {
-            self.floor = floor;
+            self.go(floor);
         }
     }
 
@@ -53,6 +55,13 @@ impl Progress {
     pub fn jump(&mut self, floor: u8) {
         if floor == 1 && self.floor > 1 {
             self.restart();
+        }
+        self.go(floor);
+    }
+
+    fn go(&mut self, floor: u8) {
+        if floor != self.floor {
+            self.bonus.clear();
         }
         self.floor = floor;
     }
@@ -115,6 +124,9 @@ impl Progress {
         for (floor, pack) in &self.visited {
             let _ = writeln!(out, "팩\t{floor}\t{}", data.pack(*pack).name);
         }
+        for gift in &self.bonus {
+            let _ = writeln!(out, "보너스\t{}", data.gift(*gift).name);
+        }
         for gift in &self.owned {
             let _ = writeln!(out, "기프트\t{}", data.gift(*gift).name);
         }
@@ -151,6 +163,7 @@ impl Progress {
                         p.visited.push((f, id));
                     }
                 }
+                ["보너스", name] => p.bonus.extend(data.gift_id(name)),
                 ["기프트", name] => p.owned.extend(data.gift_id(name)),
                 ["인격", title, sinner] => p.lineup.extend(
                     data.identities

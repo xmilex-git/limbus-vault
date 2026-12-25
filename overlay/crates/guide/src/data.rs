@@ -37,6 +37,17 @@ pub struct Pack {
     pub gifts: Vec<GiftId>,
 }
 
+impl Pack {
+    /// 이 층에 나올 수 있는지. 6층부터는 하드 팩이 다 섞여 나온다.
+    pub fn comes(&self, floor: u8) -> bool {
+        match floor {
+            0..=5 => self.floors.contains(&floor),
+            6..=10 => self.kind != PackKind::Extreme,
+            _ => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PackKind {
     Normal,
