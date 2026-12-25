@@ -62,8 +62,11 @@ pub fn of(data: &Data, g: &Guide) -> Vec<String> {
 
     // 공략이 다 만들라고 하지 않으면, 덱 키워드 4단계마다 만들지 말지를 적어 둬야 한다.
     if !g.fuse_all {
+        // 만들라고 한 것의 중간 재료도 말한 셈이다.
+        let within = |to: GiftId, id| data.gift(to).recipe.contains(&id);
         let known = |id: GiftId| {
-            g.crafts.iter().chain(&g.avoid_crafts).any(|c| c.to == id)
+            g.crafts.iter().any(|c| within(c.to, id))
+                || g.crafts.iter().chain(&g.avoid_crafts).any(|c| c.to == id)
                 || g.wants.iter().any(|w| w.gift == id)
                 || g.avoid_gifts.iter().any(|a| a.0 == id)
         };

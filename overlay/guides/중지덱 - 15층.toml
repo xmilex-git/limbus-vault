@@ -8,7 +8,7 @@ keywords = ["출혈", "화상", "타격"]
 fuse = "listed"
 buy = "all"
 start_keyword = "출혈"
-start_gifts = []
+start_gifts = ["상처붙이", "작고 나쁠 인형", "경외심"]
 notes = [
   "중지 6인이라 출혈 5인 조건은 켜짐. 화상 5인 조건은 안 켜짐",
   "14층은 덱에 맞는 팩 아무거나",
@@ -36,7 +36,7 @@ skill = "0-4-2"
 
 [[member]]
 name = "중지 작은 아우 뫼르소"
-skill = ""
+skill = "0-5-1"
 
 [[member]]
 name = "남부 리우 협회 3과 이상"
@@ -65,84 +65,84 @@ floors = [2]
 best = 2
 names = ["헬스 치킨"]
 gifts = ["날카로운 실과 바늘", "탱고 닭양념장", "뜨거운 육즙 다리살", "오염된 실과 바늘"]
-why = ""
+why = "양념장·실과 바늘. 합과 출혈"
 
 [[pack]]
 floors = [3]
 best = 3
 names = ["낙화"]
 gifts = ["생강꽃 가지", "만화경"]
-why = ""
+why = "생강꽃 가지·만화경"
 
 [[pack]]
 floors = [4]
 best = 4
 names = ["탄환이 찍은 마침표"]
 gifts = ["묵시적 계약 갱신", "흑염 파이프", "톱니 파편"]
-why = ""
+why = "1번 공격 위력·크리티컬"
 
 [[pack]]
 floors = [5]
 best = 5
 names = ["심야청소 BokGak"]
 gifts = ["강화 문신 - 중지", "의리 사슬", "등장 전용 붐박스", "찰랑이는 연료통", "굳게 쥔 상"]
-why = ""
+why = "중지 전용. 의리 사슬·문신·붐박스 먼저"
 
 [[pack]]
 floors = [6, 7, 8, 9, 10]
 best = 6
 names = ["2호선"]
 gifts = ["굴레", "메트로놈"]
-why = ""
+why = "굴레. 최대 체력 증가"
 
 [[pack]]
 floors = [6, 7, 8, 9, 10]
 best = 7
 names = ["20번구의 기적 BokGak"]
 gifts = ["슬픈 봉제인형", "털방울 모자", "거대한 선물 보따리"]
-why = ""
+why = "기쁜 봉제인형 완성"
 
 [[pack]]
 floors = [6, 7, 8, 9, 10]
 best = 8
 names = ["LCB 정기검진 BokGak"]
 gifts = ["잔불", "재점화 플러그", "점화 장갑", "시험 추출 ： 홍염살", "통상 작전용 장비", "작전 승인 카드"]
-why = ""
+why = "고위험 작전용 장비 완성"
 
 [[pack]]
 floors = [6, 7, 8, 9, 10]
 best = 9
 names = ["교본"]
 gifts = ["붉은색 넥타이"]
-why = ""
+why = "붉은색 넥타이"
 
 [[pack]]
 floors = [6, 7, 8, 9, 10]
 best = 10
 names = ["검과 작품"]
 gifts = ["거미줄", "새하얀 캔버스", "누군가의 푸른 검"]
-why = ""
+why = "거미줄. 반격과 궁합"
 
 [[pack]]
 floors = [11, 12, 13]
 best = 11
 names = ["즉결처형의 시간"]
 gifts = ["중지의 규율"]
-why = ""
+why = "중지의 규율. 타격 Ⅳ"
 
 [[pack]]
 floors = [11, 12, 13]
 best = 11
 names = ["무게를 진 자들"]
 gifts = ["불타는 운명"]
-why = ""
+why = "클리어하면 불타는 운명"
 
 [[pack]]
 floors = [11, 12, 13]
 best = 11
 names = ["라만차랜드의 주인"]
 gifts = ["가족의 원망"]
-why = ""
+why = "가족의 원망. 출혈 피해로 회복"
 
 [[pack]]
 floors = [14]
@@ -159,6 +159,61 @@ names = ["영겁의 굴레"]
 gifts = []
 why = "원글 추천: 그나마 쉬움"
 
+[[pack]]
+floors = [3, 4]
+best = 3
+names = ["자색 정오의 시련"]
+spare = true
+gifts = ["치사랑"]
+why = "대안 공략글의 4층"
+
+[[pack]]
+floors = [6, 7, 8, 9, 10]
+best = 6
+names = ["타래 엮기"]
+spare = true
+gifts = ["중지식 너클"]
+why = "대안 공략글 루트. 중지식 너클"
+
+[[pack]]
+floors = [6, 7, 8, 9, 10]
+best = 6
+names = ["해방된 분노"]
+spare = true
+gifts = ["인연 얽힘", "달궈진 놋쇠"]
+why = "대안 공략글 루트. 화상 피해량"
+
+[[pack]]
+floors = [6, 7, 8, 9, 10]
+best = 6
+names = ["변하지 않는"]
+spare = true
+gifts = ["해진 우산", "깨진 안경", "생강꽃 가지"]
+why = "대안 공략글 루트. 생강꽃 편지 재료"
+
+[[pack]]
+floors = [11, 12, 13, 14]
+best = 11
+names = ["3호선"]
+spare = true
+gifts = ["부화하지 않은 불씨"]
+why = "부화하지 않은 불씨. 1회 부활"
+
+[[pack]]
+floors = [13, 14]
+best = 13
+names = ["한 봄 밤의 꿈 2"]
+spare = true
+gifts = ["꼬미의 작은 선물"]
+why = "대안 공략글의 13층"
+
+[[pack]]
+floors = [14, 15]
+best = 14
+names = ["페어리테일"]
+spare = true
+why = "대안 공략글의 14층. 15층에 영겁의 굴레 안 뜰 때도"
+
 [[avoid_pack]]
 name = "영겁의 굴레"
 floors = [11, 12, 13]
@@ -168,6 +223,26 @@ why = "15층용으로 아껴 둠"
 name = "코드 퍼플"
 floors = [13, 14, 15]
 why = "층이 오를수록 어려움. 낮은 층 권장"
+
+[[avoid_pack]]
+name = "녹빛 여명의 시련"
+floors = [13, 14, 15]
+why = "모든 적 보호막·반격. 13층부터 피함"
+
+[[avoid_pack]]
+name = "개화하는 녹림"
+floors = [13, 14, 15]
+why = "13층부터 어려움 (모든 덱 공통)"
+
+[[avoid_pack]]
+name = "끝도 없이 막힌 길"
+floors = [13, 14, 15]
+why = "13층부터 어려움 (모든 덱 공통)"
+
+[[avoid_pack]]
+name = "혈귀가 되지 못한 자들"
+floors = [13, 14, 15]
+why = "13층부터 어려움 (모든 덱 공통)"
 
 [[gift]]
 name = "의리 사슬"
@@ -263,6 +338,22 @@ why = "2·4번 사망 방지"
 name = "생강꽃 가지"
 why = "스킬 1·2·3 쓰면 신속·위력 쌓임"
 
+[[gift]]
+name = "달의 기억"
+why = "모든 적 내성 취약. 기억 3종 + 조각 2개로 합성"
+
+[[gift]]
+name = "인연 조각"
+why = "편성 인격 레벨 증가. 뜨면 획득"
+
+[[gift]]
+name = "잘려나간 기억"
+why = "달의 기억 재료. 코스트 남을 때"
+
+[[gift]]
+name = "구멍난 기억"
+why = "달의 기억 재료. 코스트 남을 때"
+
 [[craft]]
 to = "피안개"
 must = true
@@ -276,7 +367,7 @@ why = "합 승리마다 출혈 발동"
 [[craft]]
 to = "영속하는 인연 사슬"
 must = true
-why = "타격 Ⅳ"
+why = "의리 사슬 + 문신. 5층 상점에서 완성"
 
 [[craft]]
 to = "기쁜 봉제인형"
@@ -285,11 +376,12 @@ why = "정신력만큼 피해량 증가"
 
 [[craft]]
 to = "고위험 작전용 장비"
-why = "범용 Ⅳ"
+why = "8층 재료 둘로 완성"
 
 [[craft]]
 to = "작. 형. 등장"
-why = "타격 Ⅳ"
+must = true
+why = "중지 5인 이상이면 위력·피해량 크게 증가"
 
 [[craft]]
 to = "생강꽃, 안경 그리고 전해진 편지"
@@ -306,3 +398,105 @@ why = "화상 5인 조건이라 안 켜짐"
 [[avoid_craft]]
 to = "제식 복장 - 리우 협회"
 why = "화상 5인 조건이라 안 켜짐"
+
+[[avoid_craft]]
+to = "미니어처 대관람차"
+why = "혈귀 전용"
+
+[[avoid_craft]]
+to = "완전함"
+why = "N사 광신도 전용"
+
+[[avoid_craft]]
+to = "절경"
+why = "흑운회 3인 조건"
+
+[[avoid_craft]]
+to = "수작"
+why = "약지 전용. 새하얀 캔버스는 낱개로"
+
+[[avoid_craft]]
+to = "수작 ： 박제된 야성"
+why = "약지 전용"
+
+[[avoid_craft]]
+to = "수작 ： 진화하는 약동"
+why = "약지 전용"
+
+[[event]]
+name = "가슴살 vs 닭다리살"
+step = 1
+pick = "모두 같은 치킨이다."
+why = "다리살·가슴살 둘 다 받음"
+
+[[event]]
+name = "탱고"
+step = 1
+pick = "모른 척 한다."
+why = "탱고 닭양념장 확정"
+
+[[event]]
+name = "마탄의 사수"
+step = 1
+pick = "직접 쏘고 싶다고 말한다."
+why = "성공하면 흑염 파이프"
+
+[[event]]
+name = "톱니교단"
+step = 1
+pick = "의자에 앉아본다."
+why = "성공·실패 모두 톱니 파편. 실패하면 고른 인격 사망"
+
+[[event]]
+name = "중지"
+step = 1
+pick = "본 적 있는 것 같다고 말한다."
+why = "성공하면 의리 사슬, 실패하면 강화 문신. 중지 +8"
+
+[[event]]
+name = "어디선가 본 붐박스"
+step = 1
+pick = "붐박스를 가져간다."
+why = "등장 전용 붐박스. 실패해도 전투 이기면 받음"
+
+[[event]]
+name = "청소부"
+step = 1
+pick = "가까운 거처로 숨는다."
+why = "찰랑이는 연료통. 실패해도 전투 이기면 받음"
+
+[[event]]
+name = "던전 입장 (LCB 정기검진)"
+step = 1
+pick = "이글거리는 장갑을 가져간다."
+why = "점화 장갑 확정"
+
+[[event]]
+name = "감정과 불꽃"
+step = 1
+pick = "우리가 그 표본이다"
+why = "실패해도 재점화 플러그 받음"
+
+[[event]]
+name = "홍염나방 (LCB 정기검진)"
+step = 1
+pick = "지옥나비의 꿈"
+why = "잔불 확정"
+
+[[event]]
+name = "홍염나방 탈출"
+step = 1
+pick = "제압에 협력한다."
+why = "시험 추출 ： 홍염살. 실패해도 전투 이기면 받음"
+
+[[event]]
+name = "복도 조사"
+step = 1
+pick = "조사를 승낙한다."
+why = "성공하면 통상 작전용 장비. 체력도 회복"
+
+[[event]]
+name = "글귀"
+step = 1
+pick = "주변을 좀 더 둘러본다."
+why = "성공하면 작전 승인 카드. 체력도 회복"

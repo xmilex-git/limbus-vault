@@ -435,7 +435,13 @@ fn a_shop_recommends_everything_the_deck_can_use() {
 
 #[test]
 fn missing_grade_four_gifts_skip_other_floors() {
-    let data = data();
+    let mut data = data();
+    // 만들지 말라고 적힌 것은 전부 합성하라고 해도 안 나온다. 여기서는 그것이 없을 때를 본다.
+    let shy = data
+        .guides
+        .iter_mut()
+        .find(|g| g.deck.starts_with("거미집"));
+    shy.unwrap().avoid_crafts.clear();
     let names = |deck: &str, pack: &str, owned: &[&str], all: Option<bool>| -> Vec<String> {
         let (g, mut progress) = shopper(&data, deck, pack, owned);
         progress.fuse_all = all;
@@ -492,7 +498,8 @@ fn skills_move_towards_the_guide() {
     assert_eq!(swaps([0, 1, 5], [0, 1, 5]), [0, 0, 0]);
     let data = data();
     let (g, mut progress) = shopper(&data, "중지덱", "", &[]);
-    let goal = |progress: &Progress, sinner| {
+    let (alone, _) = shopper(&data, "거미집의 검 료슈 1인클", "", &[]);
+    let goal_in = |g: usize, progress: &Progress, sinner| {
         let a = Advisor {
             data: &data,
             guide: &data.guides[g],
@@ -500,8 +507,10 @@ fn skills_move_towards_the_guide() {
         };
         a.skill_goal(sinner)
     };
+    let goal = |progress: &Progress, sinner| goal_in(g, progress, sinner);
     assert_eq!(goal(&progress, 6), Some([0, 1, 5]));
-    assert_eq!(goal(&progress, 4), None, "공략에 구성이 없다");
+    assert_eq!(goal(&progress, 4), Some([0, 5, 1]));
+    assert_eq!(goal_in(alone, &progress, 6), None, "공략에 구성이 없다");
     // 같은 수감자의 다른 인격을 쓰고 있으면 말하지 않는다.
     let other = data.identities.iter().position(|i| i.sinner == 6).unwrap();
     progress.lineup = vec![other as u16];
