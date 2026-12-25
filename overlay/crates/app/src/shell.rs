@@ -414,6 +414,18 @@ impl App {
                 }
             }
             News::Gone => self.gone = true,
+            News::Pressed(x, y) => {
+                // 우리 패널을 누른 것은 게임을 누른 것이 아니다.
+                let at = POINT {
+                    x: x + self.area.x,
+                    y: y + self.area.y,
+                };
+                let ours = self.band.shown && unsafe { WindowFromPoint(at) } == self.band_window;
+                if !ours && self.state.pressed(x, y) {
+                    self.gone = true;
+                    let _ = self.orders.send(Order::Leaving);
+                }
+            }
             News::Moved(area) => {
                 self.area = area;
                 self.gone = true;

@@ -109,6 +109,8 @@ pub struct Screen {
     pub sanity: [Option<i8>; 12],
     /// 스킬 교체 화면의 수감자와 가진 스킬 개수.
     pub skills: Option<(Option<u8>, Option<[u8; 3]>)>,
+    /// 스킬 교체 화면의 제목을 읽은 그대로. 이름을 못 알아봤을 때 후보와 견준다.
+    pub swap_title: String,
     /// 상점에 나온 스킬 교체: 누구 것이고 어디 있는지. 산 것은 뺀다.
     pub swaps: Vec<(u8, Area)>,
     /// 읽은 그림의 크기.
@@ -474,6 +476,7 @@ impl Seer {
             Kind::Shop => look.bought(&items),
             _ => Vec::new(),
         };
+        let skills = (kind == Kind::SkillSwap).then(|| look.skills());
         let swaps = match kind {
             Kind::Shop => look.swaps(&items),
             _ => Vec::new(),
@@ -489,7 +492,8 @@ impl Seer {
                 Kind::Event => look.sanity(),
                 _ => [None; 12],
             },
-            skills: (kind == Kind::SkillSwap).then(|| look.skills()),
+            skills: skills.as_ref().map(|s| (s.0, s.1)),
+            swap_title: skills.map_or(String::new(), |s| s.2),
             swaps,
             size: (frame.width, frame.height),
         }
@@ -903,14 +907,25 @@ impl Look<'_> {
     }
 
     /// 누구의 스킬을 바꾸는지와 지금 개수. 못 읽은 쪽은 비운다.
-    fn skills(&mut self) -> (Option<u8>, Option<[u8; 3]>) {
-        let sinner = [0.8, 1.2, 0.6].into_iter().find_map(|zoom| {
-            let text = self.read_cells(&[layout::SWAP_TITLE], zoom, Ink::Bright);
-            sinner_of(&text[0])
+    fn skills(&mut self) -> (Option<u8>, Option<[u8; 3]>, String) {
+        let views = [
+            (0.8, Ink::Bright),
+            (1.2, Ink::Bright),
+            (0.6, Ink::Bright),
+            (1.0, Ink::Plain),
+            (0.8, Ink::Soft),
+            (1.6, Ink::Bright),
+        ];
+        let mut read = Vec::new();
+        let sinner = views.into_iter().find_map(|(zoom, ink)| {
+            let text = self.read_cells(&[layout::SWAP_TITLE], zoom, ink).remove(0);
+            let sinner = sinner_of(&text);
+            read.push(text);
+            sinner
         });
         let zoom = 2.0 / self.layout.scale;
         let counts = layout::SWAP_COUNTS.map(|a| self.frame.crop(self.layout.area(a), zoom));
-        (sinner, crate::digits::six(&counts))
+        (sinner, crate::digits::six(&counts), read.join(" "))
     }
 
     fn cards(&mut self) -> Vec<Item> {
@@ -938,6 +953,11 @@ impl Look<'_> {
                     (1.0, Ink::Plain),
                     (1.5, Ink::Ruby),
                     (1.0, Ink::Ruby),
+                    // 오픈런의 어두운 파란 글자와 우.미.다의 연두 글자.
+                    (1.5, Ink::Blue),
+                    (1.0, Ink::Blue),
+                    (1.5, Ink::Yellow),
+                    (1.0, Ink::Yellow),
                 ],
                 |_, t| seer.packs.find(t),
             );
@@ -1540,6 +1560,21 @@ fn sinner_of(text: &str) -> Option<u8> {
         0.75
     };
     (score(&best) >= enough).then_some(best as u8)
+}
+
+/// 흐리게 읽힌 제목이 `among` 중 누구 이름에 제일 가까운지. 비슷비슷하면 모른다.
+pub fn nearest_sinner(text: &str, among: &[u8]) -> Option<u8> {
+    let key = Key::new(text);
+    let mut near: Vec<(f32, u8)> = among
+        .iter()
+        .map(|s| (contained(&Key::new(SINNERS[usize::from(*s)]), &key), *s))
+        .collect();
+    near.sort_by(|a, b| b.0.total_cmp(&a.0));
+    match near[..] {
+        [] => None,
+        [(_, only)] => Some(only),
+        [(first, who), (second, _), ..] => (first >= 0.4 && first - second >= 0.15).then_some(who),
+    }
 }
 
 /// 상점의 "히스클리프 스킬 교체" 칸. 기프트가 아니다.

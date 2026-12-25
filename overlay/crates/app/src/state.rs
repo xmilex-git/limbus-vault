@@ -6,7 +6,7 @@ use guide::names::Index;
 use guide::progress::Progress;
 use guide::store::Store;
 use platform::{Area, Frame, image};
-use vision::screen::{Kind, Screen, What};
+use vision::screen::{Kind, Screen, What, nearest_sinner};
 
 use crate::marks::Tips;
 use crate::panel::View;
@@ -52,7 +52,9 @@ pub struct State {
     /// 바로 앞의 다른 화면. 합성에서 얻은 것인지 가린다.
     before: Kind,
     /// 상점에서 마지막으로 본 스킬 교체가 누구 것인지. 교체 화면에서 이름을 못 읽으면 쓴다.
-    offered: Option<u8>,
+    offered: Vec<u8>,
+    /// 그중 방금 누른 것.
+    asked: Option<u8>,
     /// 상점에서 마지막으로 본, 안 산 기프트. 키워드 새로고침 창에서는 가려진다.
     shelf: Vec<GiftId>,
     /// 고를 때 본 팩마다의 클리어 보너스.
@@ -101,7 +103,8 @@ impl State {
             status: Status::Waiting,
             screen: None,
             before: Kind::Other,
-            offered: None,
+            offered: Vec::new(),
+            asked: None,
             shelf: Vec::new(),
             bonuses: Vec::new(),
             odd: None,
@@ -233,11 +236,7 @@ impl State {
     /// 화면을 읽었다. 믿기 어려운 층이라 한 번 더 봐야 하면 참을 돌려준다.
     pub fn seen(&mut self, mut screen: Screen) -> bool {
         if screen.kind == Kind::Shop && !screen.swaps.is_empty() {
-            // 둘이 나와 있으면 누구를 눌렀는지 모른다.
-            self.offered = match screen.swaps[..] {
-                [(sinner, _)] => Some(sinner),
-                _ => None,
-            };
+            self.offered = screen.swaps.iter().map(|s| s.0).collect();
         }
         if screen.kind == Kind::Shop {
             let gift = |i: &vision::screen::Item| match i.what {
@@ -247,7 +246,8 @@ impl State {
             self.shelf = screen.items.iter().filter_map(gift).collect();
         }
         if let Some((who, _)) = &mut screen.skills {
-            *who = who.or(self.offered);
+            let near = || nearest_sinner(&screen.swap_title, &self.offered);
+            *who = who.or(self.asked).or_else(near);
         }
         let start = self.progress.clone();
         let kind = screen.kind;
@@ -464,6 +464,33 @@ impl State {
         if self.status == Status::Watching {
             self.status = Status::Waiting;
         }
+    }
+
+    /// 게임 화면의 `(x, y)`를 눌렀다. 누르면 다른 창이 뜨는 추천이면 참. 표시를 바로 치워도 된다.
+    pub fn pressed(&mut self, x: i32, y: i32) -> bool {
+        let Some(screen) = &self.screen else {
+            return false;
+        };
+        let shop = screen.kind == Kind::Shop;
+        // 진열대는 그림 아래의 값과 이름판을 눌러도 된다.
+        let hit = |a: &Area| {
+            let (wide, tall) = if shop {
+                (a.width / 3, a.height * 2 / 3)
+            } else {
+                (0, 0)
+            };
+            (a.x - wide..a.x + a.width + wide).contains(&x)
+                && (a.y..a.y + a.height + tall).contains(&y)
+        };
+        if shop {
+            self.asked = screen.swaps.iter().find(|s| hit(&s.1)).map(|s| s.0);
+        }
+        self.tips.as_ref().is_some_and(|t| {
+            t.list.iter().any(|t| {
+                let leaves = shop || t.look == crate::marks::Look::Press;
+                leaves && t.look != crate::marks::Look::Plain && hit(&t.area)
+            })
+        })
     }
 
     /// 누른 것을 처리한다. 창이나 인터넷이 필요한 일은 그대로 돌려준다.
@@ -714,6 +741,44 @@ mod tests {
 
     fn gift(s: &State, name: &str) -> What {
         What::Gift(s.data().gift_id(name).unwrap())
+    }
+
+    /// 교체 창에서 이름을 못 읽어도 상점에서 누른 칸이나 비슷한 글자로 누구인지 안다.
+    #[test]
+    fn a_swap_is_known_by_the_cell_that_was_pressed() {
+        let begin = || {
+            let mut s = state();
+            s.act(Act::Choose(deck(&s, "르누아르 진동·충전덱")));
+            let gift = gift(&s, "모조발전기");
+            s.seen(Screen {
+                size: (2560, 1369),
+                swaps: vec![
+                    (3, Area::new(1471, 420, 168, 148)),
+                    (2, Area::new(1778, 420, 168, 148)),
+                ],
+                ..screen(Kind::Shop, None, &[gift])
+            });
+            s
+        };
+        let window = |title: &str| Screen {
+            skills: Some((None, Some([3, 2, 1]))),
+            swap_title: title.into(),
+            size: (2560, 1369),
+            ..screen(Kind::SkillSwap, None, &[])
+        };
+        let mut s = begin();
+        assert!(!s.pressed(2000, 900), "추천이 없는 자리");
+        assert!(s.pressed(1860, 640), "이름판을 눌러도 된다");
+        s.seen(window(""));
+        assert_eq!(s.progress.skills, [(2, [3, 2, 1])]);
+        assert_eq!(s.tips.as_ref().unwrap().list.len(), 3);
+        // 누른 것을 놓쳐도 후보 둘 중 가까운 쪽이다.
+        let mut s = begin();
+        s.seen(window("논키흐테 스 교체"));
+        assert_eq!(s.progress.skills, [(2, [3, 2, 1])]);
+        let mut s = begin();
+        s.seen(window("스킬 교체"));
+        assert!(s.progress.skills.is_empty(), "모르면 모른다고 한다");
     }
 
     /// 지도에서 층 번호를 못 읽어도 팩 이름이나 그 팩 한정 기프트로 층을 따라잡고,
@@ -1083,7 +1148,7 @@ mod tests {
         assert_eq!(plan.goal, s.advisor().unwrap().skill_goal(6));
         assert_eq!(plan.steps[0].0, 2, "3스킬로 바로 가는 것부터");
         // 이름을 못 읽으면 상점에서 본 이름으로 안다.
-        s.offered = Some(6);
+        s.offered = vec![6];
         s.seen(Screen {
             skills: Some((None, Some([2, 2, 2]))),
             size: (2560, 1440),

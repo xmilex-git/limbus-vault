@@ -14,9 +14,10 @@ use platform::window::{self, Area};
 use platform::{Frame, ocr, wgc};
 use vision::change::{Motion, THUMB_H, THUMB_W, Thumb};
 use vision::screen::{Kind, Screen, Seer};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
 
 use crate::supply::Supply;
 
@@ -38,6 +39,8 @@ const SOON: Duration = Duration::from_millis(200);
 /// 계속 움직이는 화면은 이 간격으로 본다.
 const RESTLESS: Duration = Duration::from_millis(2000);
 const SLOWEST: Duration = Duration::from_secs(4);
+/// 추천을 누르고 이만큼 지나도 화면이 그대로면 안 눌린 것이다. 표시를 되돌린다.
+const CLICKED: Duration = Duration::from_millis(600);
 /// 이만큼 지나도 안 멈추면 원래 움직이는 화면이다.
 const NEVER_STILL: Duration = Duration::from_millis(700);
 
@@ -51,6 +54,8 @@ pub enum Order {
     Rest,
     /// 화면이 그대로여도 다시 읽는다.
     Again,
+    /// 추천한 것을 눌러 곧 다른 화면이 된다. 바뀌는 대로 읽는다.
+    Leaving,
     /// 지금 화면을 달라고 한다.
     Picture,
     Supply(Supply),
@@ -68,6 +73,8 @@ pub enum News {
     Gone,
     /// 창이 움직였거나 크기가 바뀌었다.
     Moved(Area),
+    /// 게임 화면 안의 이 자리(픽셀)를 눌렀다.
+    Pressed(i32, i32),
     Picture(Option<Frame>),
     /// 한국어 글자 읽기가 이 PC에 없다.
     NoReader,
@@ -182,6 +189,10 @@ struct Watch {
     /// 결과가 그대로여도 한 번 더 알려야 한다.
     confirm: bool,
     glanced_at: Instant,
+    /// 추천한 것을 누른 때와 그때의 축소판. 화면이 바뀌기 전에 옛 화면을 다시 읽지 않는다.
+    left: Option<(Instant, Thumb)>,
+    held: bool,
+    last: Option<Thumb>,
     /// 방금 표시를 그렸다. 다음 축소판에는 그 표시가 들어 있다.
     drawn: bool,
     failures: u8,
@@ -203,6 +214,9 @@ impl Watch {
             stirred: false,
             confirm: false,
             glanced_at: Instant::now(),
+            left: None,
+            held: false,
+            last: None,
             drawn: false,
             failures: 0,
         })
@@ -223,7 +237,24 @@ impl Watch {
         }
     }
 
+    /// 게임이 앞에 있을 때 새로 누른 자리. 게임이 아니라 Windows에 물어본다.
+    fn press(&mut self, area: Area) -> Option<(i32, i32)> {
+        // 아래 비트는 지난번에 물어본 뒤로 눌린 적이 있는지다.
+        let state = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } as u16;
+        let down = state & 0x8000 != 0;
+        let fresh = !self.held && (down || state & 1 != 0);
+        self.held = down;
+        if !fresh || unsafe { GetForegroundWindow() } != self.game {
+            return None;
+        }
+        let mut at = POINT::default();
+        unsafe { GetCursorPos(&mut at) }.ok()?;
+        let (x, y) = (at.x - area.x, at.y - area.y);
+        ((0..area.width).contains(&x) && (0..area.height).contains(&y)).then_some((x, y))
+    }
+
     fn forget(&mut self) {
+        self.left = None;
         self.motion = Motion::default();
         self.seen = None;
         self.wait = Duration::ZERO;
@@ -252,6 +283,17 @@ impl<F: Fn(News)> Eye<F> {
                 Ok(Order::Again) => {
                     if let Some(w) = &mut self.watch {
                         w.confirm = true;
+                        if let Some(s) = &mut w.seen {
+                            s.settled = false;
+                        }
+                    }
+                }
+                Ok(Order::Leaving) => {
+                    if let Some(w) = &mut self.watch {
+                        w.left = w.last.map(|t| (Instant::now(), t));
+                        w.gone = Some(Instant::now());
+                        w.wait = Duration::ZERO;
+                        w.doubt = 0;
                         if let Some(s) = &mut w.seen {
                             s.settled = false;
                         }
@@ -315,6 +357,9 @@ impl<F: Fn(News)> Eye<F> {
             (self.tell)(News::Moved(area));
             return;
         }
+        if let Some((x, y)) = w.press(area) {
+            (self.tell)(News::Pressed(x, y));
+        }
         // 화면을 그대로 뜨면 위에 덮인 창을 게임으로 잘못 읽는다.
         if matches!(w.sight, Sight::Copy(_))
             && unsafe { GetForegroundWindow() } != w.game
@@ -341,6 +386,13 @@ impl<F: Fn(News)> Eye<F> {
             }
         };
         w.motion.add(thumb);
+        w.last = Some(thumb);
+        if let Some((at, then)) = &w.left {
+            if at.elapsed() < CLICKED && then.changed_cells(&thumb) < OTHER {
+                return;
+            }
+            w.left = None;
+        }
         if std::mem::take(&mut w.drawn)
             && matches!(w.sight, Sight::Copy(_))
             && let Some(s) = &mut w.seen
@@ -435,8 +487,10 @@ impl<F: Fn(News)> Eye<F> {
         };
         w.read_at = Instant::now();
         let settled = still || restless || w.gone.is_none();
+        // 스킬 교체는 목록이 없다. 누구 것이고 몇 개인지만 읽히면 된다.
+        let whole = matches!(screen.skills, Some((Some(_), Some(_))));
         let clear = screen.kind != Kind::Other
-            && !screen.items.is_empty()
+            && (whole || !screen.items.is_empty())
             && screen.items.iter().all(|i| i.sure);
         if !settled && !clear {
             // 아직 흐리다. 조금 뒤에 다시 읽는다.
