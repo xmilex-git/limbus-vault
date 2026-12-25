@@ -13,6 +13,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use guide::data::{Data, LoadError};
+use guide::db::{self, version};
+
 /// 틀린 곳을 모아 두는 곳. 하나 고칠 때마다 다시 돌리지 않게 전부 모아서 보여준다.
 #[derive(Default)]
 pub struct Problems(Vec<String>);
@@ -28,9 +31,20 @@ impl Problems {
 pub struct Names {
     gifts: HashSet<String>,
     packs: HashSet<String>,
-    identities: HashSet<String>,
+    /// 인격 공식명과 수감자. 번호 순서 그대로다.
+    identities: Vec<(String, String)>,
     /// 이벤트 → (단계, 선택지)
     events: HashMap<String, Vec<(u8, String)>>,
+}
+
+impl Names {
+    fn has_identity(&self, name: &str) -> bool {
+        let same = |(title, sinner): &(String, String)| {
+            name.strip_suffix(sinner.as_str())
+                .is_some_and(|n| n.trim_end() == title)
+        };
+        self.identities.iter().any(same)
+    }
 }
 
 fn table(path: &Path, problems: &mut Problems) -> Vec<Vec<String>> {
@@ -78,17 +92,64 @@ fn effect(note: &Path) -> String {
     out.replace("**", "").replace('\t', " ")
 }
 
-/// 앱이 읽는 세 파일.
+/// 판정 보정을 받는 인격들. `who`는 모임 이름, 수감자 이름, 인격 공식명 중 하나다.
+fn members(who: &str, groups: &[Vec<String>], names: &Names) -> Vec<String> {
+    let rules = groups.iter().find(|g| cell(g, 0) == who);
+    let belongs = |title: &str, sinner: &str| match rules {
+        Some(rules) => {
+            let hit = |rule: &str| match rule.strip_prefix('-') {
+                Some(no) => (false, title.contains(no)),
+                None => (true, title.contains(rule)),
+            };
+            let hits: Vec<bool> = list(cell(rules, 1))
+                .map(hit)
+                .filter(|h| h.1)
+                .map(|h| h.0)
+                .collect();
+            !hits.is_empty() && !hits.contains(&false)
+        }
+        None => sinner == who || format!("{title} {sinner}") == who,
+    };
+    let all = names.identities.iter().filter(|(t, s)| belongs(t, s));
+    all.map(|(t, s)| format!("{t} {s}")).collect()
+}
+
+/// `검계:7;로쟈:7`을 인격마다의 값으로 푼다. 여러 번 걸리면 더한다.
+fn bonus(text: &str, groups: &[Vec<String>], names: &Names) -> Result<String, String> {
+    let mut sum: Vec<(String, i32)> = Vec::new();
+    for rule in list(text) {
+        let value = rule
+            .rsplit_once(':')
+            .and_then(|(w, v)| Some((w, v.parse::<i32>().ok()?)));
+        let (who, value) = value.ok_or_else(|| format!("이상한 보정 「{rule}」"))?;
+        let found = members(who, groups, names);
+        if found.is_empty() {
+            return Err(format!("보정 받을 인격이 없는 이름: 「{who}」"));
+        }
+        for name in found {
+            match sum.iter_mut().find(|s| s.0 == name) {
+                Some(s) => s.1 += value,
+                None => sum.push((name, value)),
+            }
+        }
+    }
+    let all: Vec<String> = sum.iter().map(|(n, v)| format!("{n}:{v}")).collect();
+    Ok(all.join(";"))
+}
+
+/// 앱이 읽는 파일들. `head`만 받아 봐도 나머지가 바뀌었는지 안다.
 struct Pack {
-    text: String,
+    head: String,
+    data: Vec<u8>,
     icons: Vec<u8>,
     notes: Vec<u8>,
 }
 
 impl Pack {
-    fn files(&self) -> [(&'static str, &[u8]); 3] {
+    fn files(&self) -> [(&'static str, &[u8]); 4] {
         [
-            ("data.tsv", self.text.as_bytes()),
+            ("head", self.head.as_bytes()),
+            ("data.db", &self.data),
             ("icons.bin", &self.icons),
             ("notes.bin", &self.notes),
         ]
@@ -102,8 +163,13 @@ fn build(root: &Path) -> (Pack, Problems) {
     let packs = table(&tables.join("packs.tsv"), &mut problems);
     let events = table(&tables.join("events.tsv"), &mut problems);
     let identities = table(&tables.join("identities.tsv"), &mut problems);
+    let groups = table(&tables.join("groups.tsv"), &mut problems);
 
     let mut names = Names::default();
+    for row in &identities {
+        let (title, sinner) = (cell(row, 0).to_owned(), cell(row, 1).to_owned());
+        names.identities.push((title, sinner));
+    }
     for (rows, set, what) in [
         (&gifts, &mut names.gifts, "기프트"),
         (&packs, &mut names.packs, "테마팩"),
@@ -197,15 +263,22 @@ fn build(root: &Path) -> (Pack, Problems) {
                 row.join(" | ")
             ));
         }
+        if cell(row, 4).is_empty() && cell(row, 7).is_empty() {
+            problems.add(format!("이벤트 「{event}」의 「{text}」에 결과 없음"));
+        }
         names
             .events
             .entry(event.clone())
             .or_default()
             .push((step, text.to_owned()));
+        let bonus = bonus(cell(row, 8), &groups, &names).unwrap_or_else(|why| {
+            problems.add(format!("이벤트 「{event}」의 {why}"));
+            String::new()
+        });
         let more = if cell(row, 7).is_empty() { "" } else { "1" };
         writeln!(
             body,
-            "C\t{step}\t{text}\t{}\t{}\t{}\t{}\t{}\t{more}",
+            "C\t{step}\t{text}\t{}\t{}\t{}\t{}\t{}\t{more}\t{bonus}",
             cell(row, 2),
             cell(row, 3),
             cell(row, 4),
@@ -215,10 +288,7 @@ fn build(root: &Path) -> (Pack, Problems) {
         .unwrap();
     }
     for row in &identities {
-        names
-            .identities
-            .insert(format!("{} {}", cell(row, 0), cell(row, 1)));
-        writeln!(body, "I\t{}\t{}", cell(row, 0), cell(row, 1)).unwrap();
+        writeln!(body, "I\t{}", row.join("\t")).unwrap();
     }
 
     // 노트가 있는데 표에 없으면 이름이 바뀌었거나 표가 낡은 것이다.
@@ -235,19 +305,32 @@ fn build(root: &Path) -> (Pack, Problems) {
     let icons = icons::build(&root.join("림버스/_첨부/기프트"), &order, &mut problems);
     let notes = notes::build(root, &names, &mut problems);
 
-    let text = format!(
-        "geodeon\t{}\t{:08x}\t{:08x}\t{:08x}\n{body}END\n",
-        guide::data::FORMAT,
-        guide::data::hash(body.as_bytes()),
-        guide::data::hash(&icons),
-        guide::data::hash(&notes)
-    );
-    if problems.0.is_empty()
-        && let Err(e) = guide::data::Data::parse(&text)
-    {
-        problems.add(format!("묶은 파일을 앱이 못 읽음: {e}"));
+    let head = |data: &str| {
+        let format = guide::data::FORMAT;
+        let (icons, notes) = (version(&icons), version(&notes));
+        format!("geodeon\t{format}\t{data}\t{icons}\t{notes}\n")
+    };
+    let mut data = Vec::new();
+    if problems.0.is_empty() {
+        // 쓴 것을 앱처럼 다시 읽고 한 번 더 써서 빠진 것이 없는지 본다.
+        let made = Data::parse(&format!("{}{body}END\n", head("")))
+            .and_then(|d| Ok(db::save(&d)?))
+            .and_then(|first| match db::save(&db::open(&first)?)? == first {
+                true => Ok(first),
+                false => Err(LoadError::Broken("다시 읽으면 다름".into())),
+            });
+        match made {
+            Ok(bytes) => data = bytes,
+            Err(e) => problems.add(format!("묶은 파일을 앱이 못 읽음: {e}")),
+        }
     }
-    (Pack { text, icons, notes }, problems)
+    let pack = Pack {
+        head: head(&version(&data)),
+        data,
+        icons,
+        notes,
+    };
+    (pack, problems)
 }
 
 pub fn list(cell: &str) -> impl Iterator<Item = &str> {
@@ -319,7 +402,10 @@ mod tests {
         write("overlay/data/gifts.tsv", &gifts);
         write("overlay/data/packs.tsv", "팩\t\t\t1\t\t가\n");
         write("overlay/data/events.tsv", "");
-        write("overlay/data/identities.tsv", "LCB 수감자\t이상\n");
+        let skill = "우울 4+7x1";
+        let identity = format!("LCB 수감자\t이상\t{skill}\t{skill}\t{skill}\n");
+        write("overlay/data/identities.tsv", &identity);
+        write("overlay/data/groups.tsv", "림버스\tLCB\n");
         write("림버스/공략/덱 - 15층.md", "");
         let guide = format!(
             "format = 1\ndeck = \"덱\"\nlevel = \"15층\"\ncore = []\nkeywords = []\n\
@@ -346,6 +432,26 @@ mod tests {
         let found = problems("names", "가 + 없는것", "오타");
         assert!(found.iter().any(|p| p.contains("없는것")), "{found:?}");
         assert!(found.iter().any(|p| p.contains("오타")), "{found:?}");
+    }
+
+    #[test]
+    fn check_bonuses_are_spread_over_the_identities() {
+        let names = Names {
+            identities: [
+                ("검계 살수", "이상"),
+                ("검계 살수", "파우스트"),
+                ("검지 대행자", "이상"),
+            ]
+            .map(|(t, s)| (t.to_owned(), s.to_owned()))
+            .into(),
+            ..Names::default()
+        };
+        let groups = vec![vec!["검계".to_owned(), "검계;-우두머리".to_owned()]];
+        assert_eq!(
+            bonus("검계:7;이상:-3", &groups, &names).unwrap(),
+            "검계 살수 이상:4;검계 살수 파우스트:7;검지 대행자 이상:-3"
+        );
+        assert!(bonus("없는 모임:1", &groups, &names).is_err());
     }
 
     #[test]

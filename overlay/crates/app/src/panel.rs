@@ -412,7 +412,12 @@ fn now(ui: &mut Ui, v: &View, a: &Advisor, area: &mut Rect) {
         start(ui, a, area);
     }
     if let Some(tips) = v.tips.filter(|t| t.kind != Kind::StartKeyword) {
-        for tip in tips.list.iter().filter(|t| t.look != Look::Plain).take(6) {
+        for tip in tips
+            .list
+            .iter()
+            .filter(|t| t.look != Look::Plain || t.safety.is_some())
+            .take(6)
+        {
             let icon = if tip.gift.is_some() { 42.0 } else { 0.0 };
             let room = area.w - 16.0 - icon - 34.0;
             let why = ui.pen.measure(&tip.why, SMALL, room).1.min(64.0);

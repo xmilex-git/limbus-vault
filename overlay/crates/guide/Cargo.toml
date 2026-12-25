@@ -7,3 +7,5 @@ publish.workspace = true
 [dependencies]
 # 마크다운 해석. MIT.
 pulldown-cmark = { version = "0.13", default-features = false }
+# SQLite. rusqlite는 MIT, 같이 빌드되는 SQLite는 퍼블릭 도메인.
+rusqlite = { version = "0.44", features = ["bundled", "serialize"] }

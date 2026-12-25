@@ -1,12 +1,15 @@
 //! 앱이 남기는 모든 것이 지나가는 곳.
 //!
-//! 앱은 `Store`만 안다. 지금은 파일(`Files`)이고, SQLite로 바꾸려면 이 규격을 구현해서 앱을 켤 때
-//! 넘겨주면 된다. 새 구현은 아래 `tests::keeps_the_promises`를 통과해야 한다.
+//! 앱은 `Store`만 안다. 보통은 데이터베이스 하나(`Sqlite`)고, 다른 곳에 두려면 이 규격을 구현해서
+//! 앱을 켤 때 넘겨주면 된다. 새 구현은 아래 `tests::keeps_the_promises`를 통과해야 한다.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params};
 
 /// 이름은 `진행`, `설정`처럼 앱이 정한 짧은 글이다. 구현이 알맞은 자리로 바꾼다.
 pub trait Store {
@@ -21,6 +24,112 @@ pub trait Store {
     /// 받아 둔 데이터나 그림 같은 덩어리.
     fn get(&self, name: &str) -> io::Result<Option<Vec<u8>>>;
     fn put(&mut self, name: &str, bytes: &[u8]) -> io::Result<()>;
+}
+
+/// SQLite 파일 하나에 다 둔다.
+pub struct Sqlite(Connection);
+
+const TABLES: &str = "
+CREATE TABLE doc(name TEXT PRIMARY KEY, text TEXT NOT NULL) STRICT, WITHOUT ROWID;
+CREATE TABLE log(id INTEGER PRIMARY KEY, name TEXT NOT NULL, line TEXT NOT NULL) STRICT;
+CREATE INDEX log_name ON log(name, id);
+CREATE TABLE blob(name TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT;
+PRAGMA user_version = 1;
+";
+
+impl Sqlite {
+    pub const FILE: &str = "mephistopheles.db";
+
+    /// 폴더의 데이터베이스를 연다. 없으면 만들고, 예전에 파일로 남긴 기록이 있으면 옮겨 담는다.
+    /// 예전 파일은 건드리지 않는다.
+    pub fn open(folder: &Path) -> io::Result<Self> {
+        fs::create_dir_all(folder)?;
+        let mut db = Connection::open(folder.join(Self::FILE)).map_err(io::Error::other)?;
+        Self::prepare(&mut db, folder).map_err(io::Error::other)?;
+        Ok(Self(db))
+    }
+
+    fn prepare(db: &mut Connection, folder: &Path) -> rusqlite::Result<()> {
+        db.busy_timeout(Duration::from_secs(2))?;
+        // 몇 줄씩만 읽고 쓰므로 캐시는 작아도 된다.
+        db.pragma_update(None, "cache_size", -128)?;
+        let t = db.transaction()?;
+        let version: u32 = t.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version == 0 {
+            t.execute_batch(TABLES)?;
+            Self::bring_files(&t, folder)?;
+        }
+        t.commit()
+    }
+
+    fn bring_files(db: &Connection, folder: &Path) -> rusqlite::Result<()> {
+        let files = fs::read_dir(folder).into_iter().flatten().flatten();
+        for path in files.map(|e| e.path()) {
+            let part = |p: Option<&std::ffi::OsStr>| p.and_then(|p| p.to_str()).map(str::to_owned);
+            let (Some(name), Some(ending)) = (part(path.file_stem()), part(path.extension()))
+            else {
+                continue;
+            };
+            match (ending.as_str(), fs::read(&path)) {
+                ("txt", Ok(b)) => {
+                    let text = String::from_utf8_lossy(&b);
+                    db.execute("INSERT INTO doc VALUES(?, ?)", params![name, text])?;
+                }
+                ("log", Ok(b)) => {
+                    for line in String::from_utf8_lossy(&b).lines() {
+                        let sql = "INSERT INTO log(name, line) VALUES(?, ?)";
+                        db.execute(sql, params![name, line])?;
+                    }
+                }
+                ("png", Ok(b)) => {
+                    let name = format!("{name}.png");
+                    db.execute("INSERT INTO blob VALUES(?, ?)", params![name, b])?;
+                }
+                // 받아 둔 데이터는 새로 받으면 된다.
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn put_row(&self, sql: &str, p: impl rusqlite::Params) -> io::Result<()> {
+        self.0.execute(sql, p).map(|_| ()).map_err(io::Error::other)
+    }
+
+    fn one<T: rusqlite::types::FromSql>(&self, sql: &str, name: &str) -> io::Result<Option<T>> {
+        let got = self.0.query_row(sql, [name], |r| r.get(0)).optional();
+        got.map_err(io::Error::other)
+    }
+}
+
+impl Store for Sqlite {
+    fn load(&self, name: &str) -> io::Result<Option<String>> {
+        self.one("SELECT text FROM doc WHERE name = ?", name)
+    }
+    fn save(&mut self, name: &str, text: &str) -> io::Result<()> {
+        self.put_row("INSERT OR REPLACE INTO doc VALUES(?, ?)", [name, text])
+    }
+    fn append(&mut self, log: &str, line: &str) -> io::Result<()> {
+        self.put_row("INSERT INTO log(name, line) VALUES(?, ?)", [log, line])
+    }
+    fn lines(&self, log: &str) -> io::Result<Vec<String>> {
+        let read = || -> rusqlite::Result<Vec<String>> {
+            let mut sql = self
+                .0
+                .prepare("SELECT line FROM log WHERE name = ? ORDER BY id")?;
+            sql.query_map([log], |r| r.get(0))?.collect()
+        };
+        read().map_err(io::Error::other)
+    }
+    fn get(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.one("SELECT bytes FROM blob WHERE name = ?", name)
+    }
+    fn put(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.put_row(
+            "INSERT OR REPLACE INTO blob VALUES(?, ?)",
+            params![name, bytes],
+        )
+    }
 }
 
 /// 폴더 하나에 파일로 둔다. `진행.txt`, `등반 기록.log`, 덩어리는 이름 그대로.
@@ -155,10 +264,45 @@ mod tests {
         keeps_the_promises(|old: Option<Memory>| old.unwrap_or_default());
     }
 
+    fn folder(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("mephistopheles-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn sqlite() {
+        let folder = folder("sqlite");
+        keeps_the_promises(|old| {
+            drop(old);
+            Sqlite::open(&folder).unwrap()
+        });
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn sqlite_takes_over_the_old_files_once() {
+        let folder = folder("move");
+        let mut old = Files::open(folder.clone()).unwrap();
+        old.save("진행", "층\t4\n").unwrap();
+        old.append("등반 기록", "하나").unwrap();
+        old.append("등반 기록", "둘").unwrap();
+        old.put("그림.png", b"\x01").unwrap();
+        let mut s = Sqlite::open(&folder).unwrap();
+        assert_eq!(s.load("진행").unwrap().as_deref(), Some("층\t4\n"));
+        assert_eq!(s.lines("등반 기록").unwrap(), ["하나", "둘"]);
+        assert_eq!(s.get("그림.png").unwrap().as_deref(), Some(&b"\x01"[..]));
+        s.save("진행", "층\t5\n").unwrap();
+        drop(s);
+        let s = Sqlite::open(&folder).unwrap();
+        assert_eq!(s.load("진행").unwrap().as_deref(), Some("층\t5\n"));
+        assert_eq!(s.lines("등반 기록").unwrap().len(), 2);
+        assert_eq!(old.load("진행").unwrap().as_deref(), Some("층\t4\n"));
+        drop(s);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn files() {
-        let folder =
-            std::env::temp_dir().join(format!("mephistopheles-store-{}", std::process::id()));
+        let folder = folder("files");
         keeps_the_promises(|_| Files::open(folder.clone()).unwrap());
         fs::remove_dir_all(folder).unwrap();
     }

@@ -6,7 +6,6 @@ use std::path::Path;
 
 use app::{marks, panel, ui};
 use guide::advise::{Advisor, suggest};
-use guide::data::Data;
 use guide::progress::Progress;
 use platform::gdi::Canvas;
 use platform::paint::Painter;
@@ -38,7 +37,7 @@ fn main() {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pack");
-    let data = Data::parse(&std::fs::read_to_string(pack.join("data.tsv")).unwrap()).unwrap();
+    let data = guide::db::open(&std::fs::read(pack.join("data.db")).unwrap()).unwrap();
     let icons =
         std::sync::Arc::new(Icons::parse(std::fs::read(pack.join("icons.bin")).unwrap()).unwrap());
     let mut picture = image::read(Path::new(&args[0])).unwrap();

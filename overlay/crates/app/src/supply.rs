@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use guide::data::{self, Data, FORMAT, Header, LoadError};
+use guide::db::{self, version as id};
 use guide::shelf::Shelf;
 use guide::store::Store;
 use platform::net;
@@ -10,15 +11,18 @@ use vision::icon::Icons;
 
 const HOST: &str = "raw.githubusercontent.com";
 const FOLDER: &str = "/xmilex-git/limbus-vault/main/overlay/pack/";
-const TEXT: &str = "data.tsv";
+/// 묶음들의 버전만 적힌 한 줄. 이것만 봐도 새 데이터인지 안다.
+const HEAD: &str = "head";
+const DATA: &str = "data.db";
 const PICTURES: &str = "icons.bin";
 const NOTES: &str = "notes.bin";
-/// 받아 둔 것을 어느 앱 버전이 받았는지. 앱이 바뀌면 앱에 든 것이 더 새것일 수 있다.
+/// 어느 앱 버전이 어떤 데이터를 받았는지. 앱이 바뀌면 앱에 든 것이 더 새것일 수 있다.
 const STAMP: &str = "받은 데이터";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES: &str = "https://github.com/xmilex-git/limbus-vault/releases";
 
-static BUILT_IN_TEXT: &str = include_str!("../../../pack/data.tsv");
+static BUILT_IN_HEAD: &str = include_str!("../../../pack/head");
+static BUILT_IN_DATA: &[u8] = include_bytes!("../../../pack/data.db");
 static BUILT_IN_PICTURES: &[u8] = include_bytes!("../../../pack/icons.bin");
 static BUILT_IN_NOTES: &[u8] = include_bytes!("../../../pack/notes.bin");
 
@@ -35,17 +39,15 @@ impl Supply {
 
     pub fn built_in() -> Self {
         Self {
-            data: Arc::new(Data::parse(BUILT_IN_TEXT).expect("앱에 든 데이터는 묶을 때 검사했다")),
+            data: Arc::new(db::built_in(BUILT_IN_DATA).expect("앱에 든 데이터는 묶을 때 검사했다")),
             icons: Arc::new(Icons::parse(BUILT_IN_PICTURES).expect("앱에 든 그림")),
         }
     }
 
     fn cached(store: &dyn Store) -> Option<Self> {
-        if store.load(STAMP).ok()??.trim() != VERSION {
-            return None;
-        }
-        let text = String::from_utf8(store.get(TEXT).ok()??).ok()?;
-        let data = check(&text).ok()?;
+        let stamp = store.load(STAMP).ok()??;
+        let kept = stamp.strip_prefix(VERSION)?.strip_prefix(' ')?;
+        let data = check(&store.get(DATA).ok()??, kept).ok()?;
         let icons = if data.icons == built_in().icons {
             Icons::parse(BUILT_IN_PICTURES)?
         } else {
@@ -60,12 +62,8 @@ impl Supply {
     }
 }
 
-fn id(bytes: &[u8]) -> String {
-    format!("{:08x}", data::hash(bytes))
-}
-
 fn built_in() -> Header<'static> {
-    data::header(BUILT_IN_TEXT).expect("앱에 든 데이터는 묶을 때 검사했다")
+    data::header(BUILT_IN_HEAD).expect("앱에 든 데이터는 묶을 때 검사했다")
 }
 
 /// 공략 글과 그림. 몇 MB라서 글을 펼칠 때만 읽는다. 받아 둔 것이 상했으면 앱에 든 것을 쓴다.
@@ -82,15 +80,11 @@ pub fn shelf(store: &dyn Store, data: &Data) -> Shelf {
 }
 
 /// 형식뿐 아니라 받다가 깨지지 않았는지도 본다.
-fn check(text: &str) -> Result<Data, LoadError> {
-    let data = Data::parse(text)?;
-    let body = text
-        .split_once('\n')
-        .and_then(|(_, rest)| rest.strip_suffix("END\n"));
-    match body {
-        Some(b) if id(b.as_bytes()) == data.version => Ok(data),
-        _ => Err(LoadError::Broken("내용이 첫 줄과 다름".into())),
+fn check(bytes: &[u8], wanted: &str) -> Result<Data, LoadError> {
+    if id(bytes) != wanted {
+        return Err(LoadError::Broken("덜 받았거나 깨짐".into()));
     }
+    db::open(bytes)
 }
 
 /// 새 데이터가 있는지 본 결과.
@@ -104,43 +98,40 @@ pub enum Fresh {
 
 pub struct Received {
     pub supply: Supply,
-    text: Vec<u8>,
-    /// 바뀐 묶음만. (이름, 내용)
+    /// 바뀐 것만. (이름, 내용)
     packs: Vec<(&'static str, Vec<u8>)>,
 }
 
 /// 인터넷에서 새 데이터를 본다. 오래 걸릴 수 있어 화면 스레드에서 부르지 않는다.
 pub fn fetch(now: &Supply) -> Fresh {
-    // 앱보다 옛 형식이면 앱에 든 것이 더 새것이다.
-    let mut same = false;
-    let got = net::get(HOST, &format!("{FOLDER}{TEXT}"), 8 << 20, |so_far| {
-        // 첫 줄만 보고 이미 가진 것이면 바로 그만 받는다.
-        if let Some(end) = so_far.iter().position(|b| *b == b'\n')
-            && let Ok(first) = std::str::from_utf8(&so_far[..end])
-            && let Some(h) = data::header(first)
-        {
-            let d = &now.data;
-            same = h.format < FORMAT
-                || (h.format, h.version, h.icons, h.notes)
-                    == (FORMAT, &*d.version, &*d.icons, &*d.notes);
-        }
-        !same
-    });
-    let text = match got {
-        Ok(Some(t)) => t,
-        Ok(None) => return Fresh::Same,
+    let got = match net::get(HOST, &format!("{FOLDER}{HEAD}"), 1 << 10, |_| true) {
+        Ok(got) => got.unwrap_or_default(),
         Err(e) => return Fresh::Failed(e.message()),
     };
-    if same {
+    let line = String::from_utf8_lossy(&got);
+    let Some(head) = data::header(&line) else {
+        return Fresh::Failed("데이터 버전 못 읽음".into());
+    };
+    let d = &now.data;
+    match head.format {
+        // 앱보다 옛 형식이면 앱에 든 것이 더 새것이다.
+        ..FORMAT => return Fresh::Same,
+        FORMAT => {}
+        _ => return Fresh::NeedsNewApp,
+    }
+    if (head.version, head.icons, head.notes) == (&*d.version, &*d.icons, &*d.notes) {
         return Fresh::Same;
     }
-    let data = match std::str::from_utf8(&text).map(check) {
-        Ok(Ok(d)) => d,
-        Ok(Err(LoadError::Newer)) => return Fresh::NeedsNewApp,
-        Ok(Err(e)) => return Fresh::Failed(e.to_string()),
-        Err(_) => return Fresh::Failed("글자 깨짐".into()),
+    let bytes = match pack(DATA, head.version) {
+        Ok(b) => b,
+        Err(why) => return Fresh::Failed(why),
     };
-    let mut packs = Vec::new();
+    let data = match check(&bytes, head.version) {
+        Ok(d) => d,
+        Err(LoadError::Newer) => return Fresh::NeedsNewApp,
+        Err(e) => return Fresh::Failed(e.to_string()),
+    };
+    let mut packs = vec![(DATA, bytes)];
     let mut icons = now.icons.clone();
     if data.icons != now.data.icons {
         let bytes = match pack(PICTURES, &data.icons) {
@@ -165,12 +156,11 @@ pub fn fetch(now: &Supply) -> Fresh {
             data: Arc::new(data),
             icons,
         },
-        text,
         packs,
     }))
 }
 
-/// 묶음 하나를 받는다. 첫 줄에 적힌 것과 다르면 덜 받은 것이다.
+/// 묶음 하나를 받는다. `head`에 적힌 것과 다르면 덜 받은 것이다.
 fn pack(name: &str, wanted: &str) -> Result<Vec<u8>, String> {
     match net::get(HOST, &format!("{FOLDER}{name}"), 64 << 20, |_| true) {
         Ok(Some(b)) if id(&b) == wanted => Ok(b),
@@ -184,8 +174,7 @@ pub fn keep(store: &mut dyn Store, got: &Received) -> std::io::Result<()> {
     for (name, bytes) in &got.packs {
         store.put(name, bytes)?;
     }
-    store.put(TEXT, &got.text)?;
-    store.save(STAMP, VERSION)
+    store.save(STAMP, &format!("{VERSION} {}", got.supply.data.version))
 }
 
 /// 새 앱 버전이 있으면 그 번호.
@@ -215,11 +204,14 @@ mod tests {
     use super::*;
     use guide::store::Memory;
 
-    fn received(text: String) -> Received {
+    fn received(bytes: Vec<u8>) -> Received {
+        let supply = Supply {
+            data: Arc::new(db::open(&bytes).unwrap()),
+            ..Supply::built_in()
+        };
         Received {
-            supply: Supply::built_in(),
-            text: text.into_bytes(),
-            packs: Vec::new(),
+            supply,
+            packs: vec![(DATA, bytes)],
         }
     }
 
@@ -228,34 +220,35 @@ mod tests {
         let mut store = Memory::default();
         assert!(Supply::cached(&store).is_none());
         // 덱 이름 하나만 바뀐 새 데이터.
-        let (first, rest) = BUILT_IN_TEXT.split_once('\n').unwrap();
-        let body = rest
-            .strip_suffix("END\n")
-            .unwrap()
-            .replace("중지덱", "새 중지덱");
-        let Header { icons, notes, .. } = data::header(first).unwrap();
-        let text = format!(
-            "geodeon\t{FORMAT}\t{}\t{icons}\t{notes}\n{body}END\n",
-            id(body.as_bytes())
-        );
-        keep(&mut store, &received(text.clone())).unwrap();
+        let mut data = db::built_in(BUILT_IN_DATA).unwrap();
+        let guide = data.guides.iter_mut().find(|g| g.deck == "중지덱");
+        guide.unwrap().deck = "새 중지덱".into();
+        let mut bytes = db::save(&data).unwrap();
+        keep(&mut store, &received(bytes.clone())).unwrap();
         let s = Supply::load(&store);
         assert!(s.data.guides.iter().any(|g| g.deck == "새 중지덱"));
 
-        // 한 글자라도 깨지면 앱에 든 것으로 돌아간다.
-        keep(
-            &mut store,
-            &received(text.replacen("새 중지덱", "헌 중지덱", 1)),
-        )
-        .unwrap();
+        // 한 바이트라도 깨지면 앱에 든 것으로 돌아간다.
+        *bytes.last_mut().unwrap() ^= 1;
+        store.put(DATA, &bytes).unwrap();
         let s = Supply::load(&store);
         assert!(s.data.guides.iter().any(|g| g.deck == "중지덱"));
     }
 
     #[test]
+    fn the_head_matches_the_built_in_data() {
+        let (head, data) = (built_in(), Supply::built_in().data);
+        assert_eq!(head.format, FORMAT);
+        assert_eq!(
+            (head.version, head.icons, head.notes),
+            (&*data.version, &*data.icons, &*data.notes)
+        );
+    }
+
+    #[test]
     fn received_guide_notes_are_used_only_when_whole() {
         let mut store = Memory::default();
-        let mut data = Data::parse(BUILT_IN_TEXT).unwrap();
+        let mut data = db::built_in(BUILT_IN_DATA).unwrap();
         let bytes = guide::shelf::pack(&[("공략/새 글.md".into(), b"new".to_vec())]);
         data.notes = id(&bytes);
         store.put(NOTES, &bytes).unwrap();
@@ -271,9 +264,10 @@ mod tests {
     #[test]
     fn data_from_another_app_version_is_ignored() {
         let mut store = Memory::default();
-        keep(&mut store, &received(BUILT_IN_TEXT.into())).unwrap();
+        keep(&mut store, &received(BUILT_IN_DATA.to_vec())).unwrap();
         assert!(Supply::cached(&store).is_some());
-        store.save(STAMP, "0.0.1").unwrap();
+        let stamp = store.load(STAMP).unwrap().unwrap();
+        store.save(STAMP, &stamp.replace(VERSION, "0.0.1")).unwrap();
         assert!(Supply::cached(&store).is_none());
     }
 

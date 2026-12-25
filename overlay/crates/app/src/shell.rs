@@ -13,7 +13,7 @@ use app::state::{State, Status};
 use app::supply::{self, Fresh, RELEASES, Supply};
 use app::ui::{Act, Page, Ui};
 use app::{home, marks, panel};
-use guide::store::{Files, Memory, Store};
+use guide::store::{Memory, Sqlite, Store};
 use platform::Area;
 use platform::gdi::Canvas;
 use platform::glass::{Glass, Pane};
@@ -1281,10 +1281,10 @@ pub fn run() -> Result<()> {
             }
             folder
         });
-        let files = Files::open(folder.clone());
-        let broken = files.is_err();
-        let store: Box<dyn Store> = match files {
-            Ok(f) => Box::new(f),
+        let kept = Sqlite::open(&folder);
+        let broken = kept.is_err();
+        let store: Box<dyn Store> = match kept {
+            Ok(db) => Box::new(db),
             Err(_) => Box::new(Memory::default()),
         };
         let supply = Supply::load(store.as_ref());

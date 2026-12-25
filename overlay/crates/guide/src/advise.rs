@@ -4,6 +4,7 @@
 //! 안 보일 때만 키워드와 등급으로 공략 밖의 것을 권한다.
 
 use crate::data::{Answer, Craft, Data, GiftId, Guide, PackId, PackKind, Stop};
+use crate::odds::{self, Harm, Team};
 use crate::progress::Progress;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -413,37 +414,88 @@ impl Advisor<'_> {
         out
     }
 
+    /// 판정에 나갈 수 있는 인격들. 편성을 아직 못 봤으면 공략의 편성으로 본다.
+    /// `sanity`는 화면에서 읽은 수감자별 정신력.
+    pub fn team(&self, sanity: &[Option<i8>; 12]) -> Team {
+        let seen = &self.progress.lineup;
+        let planned = || self.guide.members.iter().map(|m| m.identity).collect();
+        let who: Vec<u16> = if seen.is_empty() {
+            planned()
+        } else {
+            seen.clone()
+        };
+        let sinner = |i: u16| usize::from(self.data.identities[usize::from(i)].sinner);
+        let members = who.into_iter().map(|i| (i, sanity[sinner(i)]));
+        Team {
+            members: members.collect(),
+        }
+    }
+
     /// 이벤트 선택지. `shown`은 화면에 보이는 선택지 번호.
-    pub fn choices(&self, event: u16, shown: &[u16]) -> Vec<Option<Advice>> {
-        let mut out: Vec<Option<Advice>> =
-            shown.iter().map(|c| self.choice(event, *c, 0)).collect();
+    pub fn choices(&self, event: u16, shown: &[u16], team: &Team) -> Vec<Option<Advice>> {
+        let mut out: Vec<Option<Advice>> = shown
+            .iter()
+            .map(|c| self.choice(event, *c, team, 0))
+            .collect();
         if !out.iter().flatten().any(|a| a.rank == Rank::Pick) {
-            let gifts = |c: u16| {
-                let c = &self.data.events[usize::from(event)].choices[usize::from(c)];
-                c.gifts
-                    .iter()
-                    .filter(|g| !self.progress.owned.contains(g))
-                    .map(|g| self.extra(*g))
-                    .max()
-            };
+            let worth: Vec<i32> = shown
+                .iter()
+                .map(|c| self.chance_worth(event, *c, team, 0))
+                .collect();
             let best = (0..shown.len())
                 .filter(|&i| out[i].is_none())
-                .filter_map(|i| Some((gifts(shown[i])?, i)))
-                .max();
-            if let Some((score, i)) = best {
+                .max_by_key(|&i| (worth[i], std::cmp::Reverse(i)));
+            // 다 똑같으면 권할 것이 없다.
+            if let Some(i) = best.filter(|_| worth.iter().any(|w| *w != worth[0])) {
                 let c = &self.data.events[usize::from(event)].choices[usize::from(shown[i])];
                 out[i] = Some(Advice {
                     rank: Rank::Extra,
-                    score,
+                    score: worth[i],
                     gifts: c.gifts.clone(),
-                    why: "공략 외. 받을 만함".into(),
+                    why: if c.gifts.is_empty() {
+                        "공략 외. 이 중 나음".into()
+                    } else {
+                        "공략 외. 받을 만함".into()
+                    },
                 });
             }
         }
         out
     }
 
-    fn choice(&self, event: u16, index: u16, depth: u8) -> Option<Advice> {
+    /// 공략에 없는 선택지를 골랐을 때 얻고 잃는 것을 이길 확률로 어림한 값.
+    fn chance_worth(&self, event: u16, index: u16, team: &Team, depth: u8) -> i32 {
+        let all = &self.data.events[usize::from(event)].choices;
+        let c = &all[usize::from(index)];
+        let side = |gifts: &[GiftId], text: &str| {
+            let new = gifts.iter().filter(|g| !self.progress.owned.contains(g));
+            let good = ["회복", "코스트", "증가", "+"];
+            let bonus = good.iter().any(|w| text.contains(w)) && !text.contains("소멸");
+            let harm = match odds::harm(self.data, team, text) {
+                Harm::None => 0,
+                Harm::Small => 10,
+                Harm::Fight => 25,
+                Harm::Hurt => 30,
+                Harm::Death => 300,
+            };
+            new.map(|g| self.extra(*g)).sum::<i32>() + i32::from(bonus) * 15 - harm
+        };
+        let mut worth = side(&c.gifts, &c.result);
+        if let Some(check) = &c.check {
+            let win = odds::best(self.data, team, check).map_or(50, |o| o.middle());
+            worth = (worth * win + side(&c.fail_gifts, &c.fail) * (100 - win)) / 100;
+        }
+        if c.more && depth < 3 {
+            let next = (0..all.len())
+                .filter(|&i| all[i].step == c.step + 1)
+                .map(|i| self.chance_worth(event, i as u16, team, depth + 1))
+                .max();
+            worth += next.unwrap_or(0).max(0) * 9 / 10;
+        }
+        worth
+    }
+
+    fn choice(&self, event: u16, index: u16, team: &Team, depth: u8) -> Option<Advice> {
         let all = &self.data.events[usize::from(event)].choices;
         let c = &all[usize::from(index)];
         // 공략이 정해 준 답. 받을 것을 이미 다 가졌으면 따를 이유가 없다.
@@ -482,28 +534,29 @@ impl Advisor<'_> {
         }
         let mut found = match (&win, &lose) {
             (Some((a, g)), lose) => {
-                let safe = c.check.is_empty() || lose.is_some();
+                let odds = c.check.as_ref().map(|k| {
+                    let best = odds::best(self.data, team, k);
+                    best.map_or(0, |o| o.middle())
+                });
+                // 판정에 져도 쓸 만한 것을 받거나 판정이 없으면 언제나 받는다.
+                let sure = match (odds, lose) {
+                    (None, _) => 100,
+                    (Some(1..), Some(_)) => 100,
+                    (Some(win), _) => win,
+                };
                 Some(Advice {
                     rank: Rank::Pick,
-                    // 판정에 져도 받거나 판정이 없으면 조금 먼저. 여러 개를 주면 그것도 조금 먼저.
-                    score: a.score + if safe { 30 } else { 0 } + c.gifts.len() as i32,
+                    // 받을 확률이 높거나 여러 개를 주면 조금 먼저.
+                    score: a.score + sure * 30 / 100 + c.gifts.len() as i32,
                     gifts: vec![*g],
-                    why: if c.check.is_empty() {
-                        "바로 획득".into()
-                    } else if let Some((_, l)) = lose.as_ref().filter(|l| l.1 != *g) {
-                        format!("{} 판정, 지면 {}", c.check, self.data.gift(*l).name)
-                    } else if safe {
-                        "판정 실패해도 획득".into()
-                    } else {
-                        format!("{} 판정", c.check)
-                    },
+                    why: a.why.clone(),
                 })
             }
             (None, Some((a, g))) => Some(Advice {
                 rank: Rank::Pick,
                 score: a.score / 2,
                 gifts: vec![*g],
-                why: "판정 실패 시 획득".into(),
+                why: format!("판정 실패 시 획득. {}", a.why),
             }),
             (None, None) => None,
         };
@@ -511,7 +564,7 @@ impl Advisor<'_> {
         if c.more && depth < 3 {
             let next = (0..all.len())
                 .filter(|&i| all[i].step == c.step + 1)
-                .filter_map(|i| self.choice(event, i as u16, depth + 1))
+                .filter_map(|i| self.choice(event, i as u16, team, depth + 1))
                 .filter(|a| a.rank == Rank::Pick)
                 .max_by_key(|a| a.score);
             if let Some(n) = next {

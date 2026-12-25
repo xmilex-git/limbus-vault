@@ -41,7 +41,7 @@ fn main() {
         .unwrap_or_default();
 
     let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pack");
-    let data = Data::parse(&std::fs::read_to_string(pack.join("data.tsv")).unwrap()).unwrap();
+    let data = guide::db::open(&std::fs::read(pack.join("data.db")).unwrap()).unwrap();
     let icons = Icons::parse(std::fs::read(pack.join("icons.bin")).unwrap()).unwrap();
     let seer = Seer::new(&data, icons.into());
     let mut reader = Reader::new().unwrap().expect("한국어 OCR 없음");
@@ -102,6 +102,9 @@ fn main() {
                 screen.refresh.map(|r| r.0),
                 screen.entry
             );
+            if screen.sanity.iter().any(Option::is_some) {
+                println!("   정신력 {:?}", screen.sanity);
+            }
             for (i, (n, sure)) in screen.items.iter().zip(&names) {
                 println!(
                     "   {}{n}  ← {:?} {:?}",

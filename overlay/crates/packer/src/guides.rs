@@ -234,7 +234,7 @@ fn one(file: File, body: &mut String, mut check: Check) {
         }
     }
     for m in &file.member {
-        if !check.names.identities.contains(&m.name) {
+        if !check.names.has_identity(&m.name) {
             check.bad(format_args!("모르는 인격 「{}」", m.name));
         }
         line(format!(

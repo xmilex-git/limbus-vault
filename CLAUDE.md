@@ -11,6 +11,7 @@ Obsidian 보관함. 림버스 컴퍼니 거울 던전 덱 공략을 한글로 �
   - [0003](docs/adr/0003-github-private-repo-no-notion.md) GitHub private repo로 보관, Notion 안 씀
   - [0004](docs/adr/0004-overlay-pure-rust-screen-only.md) 오버레이는 순수 Rust, 화면만 읽기
   - [0005](docs/adr/0005-no-injection-keep-window-capture-open.md) 게임에 DLL을 넣지 않고 창 캡처를 켜 두기
+  - [0006](docs/adr/0006-embedded-sqlite.md) 데이터와 기록은 앱에 든 SQLite에
 - 오버레이 앱(`overlay/`)을 고칠 땐 [docs/overlay-spec.md](docs/overlay-spec.md)(정한 것, 우선), [docs/overlay-design.md](docs/overlay-design.md), [overlay/README.md](overlay/README.md).
 - 공략을 만들거나 고칠 땐 `limbus-guide` 스킬 ([.claude/skills/limbus-guide/SKILL.md](.claude/skills/limbus-guide/SKILL.md)).
 

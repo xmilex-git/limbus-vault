@@ -2,8 +2,10 @@
 
 pub mod advise;
 pub mod data;
+pub mod db;
 pub mod names;
 pub mod note;
+pub mod odds;
 pub mod progress;
 pub mod shelf;
 pub mod store;

@@ -104,6 +104,8 @@ pub struct Screen {
     pub refresh: Option<(u8, Area)>,
     /// 던전에 들어가기 전의 편성 화면.
     pub entry: bool,
+    /// 이벤트 화면에 보이는 수감자별 정신력.
+    pub sanity: [Option<i8>; 12],
     /// 읽은 그림의 크기.
     pub size: (u32, u32),
 }
@@ -128,6 +130,32 @@ pub struct Seer {
 struct EventKeys {
     first_line: Key,
     choices: Vec<(u8, Key)>,
+}
+
+/// 이만큼 비슷하면 그 선택지로 본다.
+const SURE_CHOICE: f32 = 0.7;
+
+/// 화면에서 읽은 선택지 제목.
+struct Title {
+    y: i32,
+    /// 여러 번 읽은 것.
+    reads: Vec<String>,
+}
+
+/// 제목들에 가장 잘 맞는 이벤트.
+struct EventMatch {
+    event: u16,
+    /// 그 단계에 있는 선택지의 수.
+    options: usize,
+    /// 제목마다 (선택지, 비슷한 정도)
+    hits: Vec<(u16, f32)>,
+}
+
+impl EventMatch {
+    /// 그 단계의 선택지를 모두 알아봤는지.
+    fn whole(&self) -> bool {
+        self.hits.len() == self.options && self.hits.iter().all(|h| h.1 >= SURE_CHOICE)
+    }
 }
 
 /// 읽기 전에 글자만 도드라지게 바꾸는 방법.
@@ -334,6 +362,69 @@ impl Seer {
         look.kind()
     }
 
+    /// 선택지가 모두 가장 잘 맞는 이벤트와 단계를 고른다. 같은 문장을 쓰는 이벤트가 있어 왼쪽
+    /// 이야기도 조금 본다.
+    fn match_event(&self, titles: &[Title], story: &Key) -> Option<EventMatch> {
+        if titles.is_empty() {
+            return None;
+        }
+        let keys: Vec<Vec<Key>> = titles
+            .iter()
+            .map(|t| t.reads.iter().map(|r| Key::new(r)).collect())
+            .collect();
+        let mut best: Option<(f32, EventMatch, Vec<u16>)> = None;
+        for (e, event) in self.events.iter().enumerate() {
+            let last = event.choices.iter().map(|c| c.0).max().unwrap_or(0);
+            for step in 1..=last {
+                let options: Vec<(u16, &Key)> = event
+                    .choices
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.0 == step)
+                    .map(|(i, c)| (i as u16, &c.1))
+                    .collect();
+                let score = |reads: &[Key], o: &Key| {
+                    let all = reads.iter().map(|k| similarity(k, o));
+                    all.fold(0.0, f32::max)
+                };
+                let hits: Vec<(u16, f32)> = keys
+                    .iter()
+                    .map(|reads| {
+                        options
+                            .iter()
+                            .map(|(i, o)| (*i, score(reads, o)))
+                            .max_by(|a, b| a.1.total_cmp(&b.1))
+                            .unwrap_or((0, 0.0))
+                    })
+                    .collect();
+                let mut total = hits.iter().map(|h| h.1).sum::<f32>() / hits.len() as f32;
+                total += 0.1 * contained(&event.first_line, story);
+                if best.as_ref().is_none_or(|b| total > b.0) {
+                    let found = EventMatch {
+                        event: e as u16,
+                        options: options.len(),
+                        hits,
+                    };
+                    best = Some((total, found, options.iter().map(|o| o.0).collect()));
+                }
+            }
+        }
+        let (_, mut found, options) = best?;
+        // 선택지는 늘 같은 차례로 나온다. 수가 맞고 알아본 것들이 제자리면 나머지도 정해진다.
+        let sure = |h: &(u16, f32)| h.1 >= SURE_CHOICE;
+        let in_place = found.hits.iter().zip(&options).filter(|(h, _)| sure(h));
+        let in_place: Vec<bool> = in_place.map(|(h, o)| h.0 == *o).collect();
+        if found.hits.len() == options.len()
+            && !in_place.is_empty()
+            && in_place.into_iter().all(|ok| ok)
+        {
+            for (h, o) in found.hits.iter_mut().zip(options) {
+                *h = (o, h.1.max(SURE_CHOICE));
+            }
+        }
+        Some(found)
+    }
+
     pub fn see(&self, frame: &Frame, reader: &mut dyn Reader) -> Screen {
         let layout = Layout::new(frame.width, frame.height);
         let mut look = Look {
@@ -370,6 +461,10 @@ impl Seer {
             picked,
             refresh: (kind == Kind::Packs).then(|| look.refresh()).flatten(),
             entry: kind == Kind::Formation && look.entry(),
+            sanity: match kind {
+                Kind::Event => look.sanity(),
+                _ => [None; 12],
+            },
             size: (frame.width, frame.height),
         }
     }
@@ -382,6 +477,7 @@ impl Screen {
         (self.kind, self.floor, self.entry, self.size)
             == (other.kind, other.floor, other.entry, other.size)
             && self.picked == other.picked
+            && self.sanity == other.sanity
             && self.refresh.map(|r| r.0) == other.refresh.map(|r| r.0)
             && self.items.len() == other.items.len()
             && self
@@ -961,80 +1057,108 @@ impl Look<'_> {
     }
 
     fn event(&mut self) -> Vec<Item> {
-        // 선택지 제목은 굵고 큰 글씨, 그 아래 설명은 작은 글씨다.
+        let story = {
+            let area = Area::new(140, 610, 1100, 360);
+            let picture = self
+                .frame
+                .crop(self.layout.area(area), 1.0 / self.layout.scale);
+            let lines = self.reader.read(&picture).into_iter();
+            Key::new(&lines.map(|l| l.text).collect::<Vec<_>>().join(" "))
+        };
+        // 배율에 따라 못 읽는 글자가 다르다. 다 알아볼 때까지만 다시 읽는다.
+        let mut titles: Vec<Title> = Vec::new();
+        let mut best = None;
+        for zoom in [1.0, 0.7, 1.4] {
+            self.read_titles(&mut titles, zoom);
+            best = self.seer.match_event(&titles, &story);
+            if best.as_ref().is_some_and(EventMatch::whole) {
+                break;
+            }
+        }
+        let Some(best) = best else {
+            return Vec::new();
+        };
+        let hits = best.hits.into_iter().zip(titles);
+        hits.filter(|(h, _)| h.1 >= 0.45)
+            .map(|((choice, score), t)| Item {
+                area: self.layout.area(Area::new(1376, t.y - 64, 956, 212)),
+                what: What::Choice {
+                    event: best.event,
+                    choice,
+                },
+                sure: score >= SURE_CHOICE,
+                read: t.reads.join(" | "),
+            })
+            .collect()
+    }
+
+    /// 선택지 제목을 읽어 `titles`에 보탠다. 제목은 굵고 큰 글씨, 그 아래 설명은 작은 글씨다.
+    fn read_titles(&mut self, titles: &mut Vec<Title>, zoom: f32) {
         let area = Area::new(1440, 340, 1000, 660);
-        let zoom = 1.0 / self.layout.scale;
-        let picture = self.frame.crop(self.layout.area(area), zoom);
-        let lines: Vec<Line> = self
+        let picture = self
+            .frame
+            .crop(self.layout.area(area), zoom / self.layout.scale);
+        let mut lines: Vec<(i32, String)> = self
             .reader
             .read(&picture)
             .into_iter()
-            .filter(|l| l.height >= 32.0 && l.x < 120.0)
+            .filter(|l| l.height / zoom >= 32.0 && l.x / zoom < 120.0)
+            .map(|l| (area.y + (l.y / zoom) as i32, l.text))
             .collect();
-        let keys: Vec<Key> = lines.iter().map(|l| Key::new(&l.text)).collect();
-        if keys.is_empty() {
-            return Vec::new();
-        }
-        let story = {
-            let area = Area::new(140, 610, 1100, 360);
-            let picture = self.frame.crop(self.layout.area(area), zoom);
-            let text: Vec<String> = self
-                .reader
-                .read(&picture)
-                .into_iter()
-                .map(|l| l.text)
-                .collect();
-            Key::new(&text.join(" "))
-        };
-        // 선택지가 모두 가장 잘 맞는 이벤트와 단계를 고른다. 같은 문장을 쓰는 이벤트가 있어
-        // 왼쪽 이야기도 조금 본다.
-        // (점수, 이벤트, 줄마다 (선택지, 비슷한 정도))
-        type Best = (f32, u16, Vec<(u16, f32)>);
-        let mut best: Option<Best> = None;
-        for (e, event) in self.seer.events.iter().enumerate() {
-            let last = event.choices.iter().map(|c| c.0).max().unwrap_or(0);
-            for step in 1..=last {
-                let options: Vec<(u16, &Key)> = event
-                    .choices
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| c.0 == step)
-                    .map(|(i, c)| (i as u16, &c.1))
-                    .collect();
-                let hits: Vec<(u16, f32)> = keys
-                    .iter()
-                    .map(|k| {
-                        options
-                            .iter()
-                            .map(|(i, o)| (*i, similarity(k, o)))
-                            .max_by(|a, b| a.1.total_cmp(&b.1))
-                            .unwrap_or((0, 0.0))
-                    })
-                    .collect();
-                let mut total = hits.iter().map(|h| h.1).sum::<f32>() / hits.len() as f32;
-                total += 0.1 * contained(&event.first_line, &story);
-                if best.as_ref().is_none_or(|b| total > b.0) {
-                    best = Some((total, e as u16, hits));
+        lines.sort_by_key(|l| l.0);
+        // 긴 제목은 두 줄이 된다. 선택지끼리는 훨씬 멀다.
+        let mut fresh: Vec<Title> = Vec::new();
+        let mut last = i32::MIN / 2;
+        for (y, text) in lines {
+            match fresh.last_mut() {
+                Some(t) if y - last < 80 => {
+                    t.reads[0].push(' ');
+                    t.reads[0] += &text;
                 }
+                _ => fresh.push(Title {
+                    y,
+                    reads: vec![text],
+                }),
+            }
+            last = y;
+        }
+        for t in fresh {
+            match titles.iter_mut().find(|o| (o.y - t.y).abs() < 80) {
+                Some(old) => old.reads.extend(t.reads),
+                None => titles.push(t),
             }
         }
-        let Some((_, event, hits)) = best else {
-            return Vec::new();
-        };
-        lines
-            .iter()
-            .zip(hits)
-            .filter(|(_, (_, score))| *score >= 0.45)
-            .map(|(l, (choice, score))| {
-                let y = area.y + l.y as i32;
-                Item {
-                    area: self.layout.area(Area::new(1376, y - 64, 956, 212)),
-                    what: What::Choice { event, choice },
-                    sure: score >= 0.7,
-                    read: l.text.clone(),
+        titles.sort_by_key(|t| t.y);
+    }
+
+    /// 아래에 늘어선 수감자들의 정신력. 숫자 바탕이 회색이면 0, 파랑이면 그보다 높다.
+    fn sanity(&self) -> [Option<i8>; 12] {
+        let mut out = [None; 12];
+        for (i, slot) in out.iter_mut().enumerate() {
+            let (cx, cy) = (185 + (i as f32 * 138.4) as i32, 1285);
+            // 숫자 위아래의 바탕.
+            let ground = [(-7, -17), (0, -18), (7, -17), (-7, 17), (0, 18), (7, 17)];
+            let mut tint: Vec<i32> = Vec::new();
+            for (dx, dy) in ground {
+                let [b, g, r] = self.pixel(cx + dx, cy + dy).map(i32::from);
+                if b.max(g).max(r) > 60 {
+                    tint.push(b - r);
                 }
-            })
-            .collect()
+            }
+            tint.sort_unstable();
+            *slot = match tint.get(tint.len() / 2) {
+                _ if tint.len() < 4 => None,
+                Some(-20..=20) => Some(0),
+                Some(50..) => {
+                    let area = self.layout.area(Area::new(cx - 15, cy - 15, 31, 30));
+                    let picture = self.frame.crop(area, 2.0 / self.layout.scale);
+                    let value = crate::digits::read(&picture);
+                    value.filter(|v| (1..=45).contains(v)).map(|v| v as i8)
+                }
+                _ => None,
+            };
+        }
+        out
     }
 
     /// 이름 없이 아이콘만 있는 격자. `cell`은 테두리까지의 칸 한 변(기준 좌표).
@@ -1108,14 +1232,19 @@ impl Look<'_> {
     }
 
     fn yellow(&self, x: i32, y: i32) -> bool {
+        let [b, g, r] = self.pixel(x, y);
+        r > 200 && (130..225).contains(&g) && b < 90
+    }
+
+    /// 기준 좌표의 점 하나 (파랑, 초록, 빨강). 창 밖이면 검정.
+    fn pixel(&self, x: i32, y: i32) -> [u8; 3] {
         let a = self.layout.area(Area::new(x, y, 0, 0));
         let (w, h) = (self.frame.width as i32, self.frame.height as i32);
         if a.x < 0 || a.y < 0 || a.x >= w || a.y >= h {
-            return false;
+            return [0; 3];
         }
         let at = (a.y as usize * w as usize + a.x as usize) * 4;
-        let [b, g, r] = [0, 1, 2].map(|c| self.frame.pixels[at + c]);
-        r > 200 && (130..225).contains(&g) && b < 90
+        [0, 1, 2].map(|c| self.frame.pixels[at + c])
     }
 }
 

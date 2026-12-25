@@ -37,6 +37,16 @@
 - 전투 중에는 띠가 숨음. 다른 창을 눌러도 표시는 게임 위에 남고, 게임을 덮은 창에는 같이 가려짐
 - 오버레이는 화면 캡처에 안 찍힘. 찍어야 하면 설정에서 켬
 
+### 이벤트 선택지
+
+모든 선택지 아래에 띠가 붙음.
+
+- 받는 기프트나 결과, 판정 속성과 목표치, 제일 잘 이기는 인격과 확률, 지면 잃는 것
+- 알약: `안전` 손해 없음 · `거의 안전` 85% 이상 · `전투` · `주의` 질 수 있음 · `손해 있음` 이겨도 손해 · `위험` 지면 사망이거나 승산 40% 미만
+- 확률은 편성 화면에서 읽은 인격과 화면 아래 정신력으로 계산. 정신력을 못 읽으면 0~45 범위로 표시
+- 편성 화면을 아직 안 봤으면 공략 편성으로 계산하고 「공략 편성 기준」이라고 적음
+- 동기화는 화면에 없어서 3동기화와 4동기화 중 낮은 확률을 씀
+
 ### 공략 글 보기
 
 공략을 고르고 위쪽 `공략 글`을 누르면 보관함의 원본 글이 표·아이콘·공략표 그림까지 그대로 뜸.
@@ -82,19 +92,22 @@
 
 | 원본 | 묶음 |
 | --- | --- |
-| `data/*.tsv` (이름·조합식·선택지), `guides/*.toml` | `pack/data.tsv` |
+| `data/*.tsv` (이름·조합식·선택지·판정·인격 스킬), `guides/*.toml` | `pack/data.db` (SQLite) |
 | `림버스/_첨부/기프트/`, `data/titles.bin` | `pack/icons.bin` |
 | `림버스/공략/*.md`와 그 안의 그림 | `pack/notes.bin` |
+| 위 셋의 버전 | `pack/head` |
 
 ```powershell
 cargo run --release -p packer
 ```
 
-- 없는 공식명, 빈 조합식, 깨진 링크가 있으면 전부 적고 실패함
+- 없는 공식명, 빈 조합식, 결과 없는 선택지, 깨진 링크가 있으면 전부 적고 실패함
 - `-- --check`는 `pack/`이 최신인지만 봄
 - 앱은 켤 때 GitHub `main`의 `overlay/pack/`을 받아 봄. 실패하면 마지막 것, 그것도 없으면 실행 파일에 든 것 사용
 - GitHub에서는 [overlay-pack](../.github/workflows/overlay-pack.yml) 작업이 보관함이 바뀔 때마다 `pack/`을 다시 만들어 **자동으로 커밋**함. push한 뒤에는 `git pull` 필요
 - 그림을 줄일 때 반올림이 운영체제마다 조금 달라서, Windows에서 묶어 올려도 GitHub가 한 번 더 커밋할 수 있음. 내용은 같음
+
+앱이 남기는 진행·설정·등반 기록·잘못 읽음은 저장 폴더의 `mephistopheles.db` 하나에 들어감. 예전 `.txt`·`.log` 파일은 처음 한 번 옮겨 담고 지우지 않음.
 
 ### 앱용 공략 파일
 
@@ -157,4 +170,4 @@ cargo run --release -p collector
 
 ## 라이선스
 
-코드는 [MIT](LICENSE). `data/`, `guides/`, `pack/`의 이름·글·그림은 MIT가 아니고 [NOTICE.md](../NOTICE.md)를 따름. 글 해석에 [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark)(MIT) 사용.
+코드는 [MIT](LICENSE). `data/`, `guides/`, `pack/`의 이름·글·그림은 MIT가 아니고 [NOTICE.md](../NOTICE.md)를 따름. 글 해석에 [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark)(MIT), 저장에 [rusqlite](https://github.com/rusqlite/rusqlite)(MIT)와 SQLite(퍼블릭 도메인) 사용.

@@ -17,6 +17,10 @@
 - 기프트·테마팩·인격 노트와 공략 일부는 [나무위키](https://namu.wiki/) 문서를 참고하거나 일부 인용했어요. 각 노트의 `출처` 항목에 원문 링크가 있어요.
 - 나무위키에서 온 부분은 원문 라이선스인 [CC BY-NC-SA 2.0 KR](https://creativecommons.org/licenses/by-nc-sa/2.0/kr/)을 따라요. 같은 조건(출처 표시, 비영리, 동일조건변경허락)으로 이용할 수 있어요.
 
+## Limbus Company Wiki에서 가져온 수치
+
+- 인격 스킬의 죄악 속성·위력·코인 수(`overlay/data/identities.tsv`), 이벤트 판정의 목표치와 인격 보정(`overlay/data/events.tsv`, `groups.tsv`)은 [Limbus Company Wiki](https://limbuscompany.wiki.gg/)에 적힌 수치를 참고했어요. 문장은 옮기지 않았어요.
+
 ## 커뮤니티 공략글
 
 - 덱 편성, 루트, 스킬 구성은 아카라이브·디시인사이드 공략글을 바탕으로 다시 정리했어요. 원글 링크는 각 공략 노트의 `출처`에 있어요.
@@ -25,5 +29,5 @@
 ## 그 외
 
 - `overlay/`의 코드는 [MIT](overlay/LICENSE)예요. `overlay/data/`, `overlay/guides/`, `overlay/pack/`에 든 이름·글·그림은 코드가 아니라서 위 조건을 따라요.
-- 앱은 [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark)(MIT)와 Microsoft의 [windows-rs](https://github.com/microsoft/windows-rs)(MIT 또는 Apache-2.0)를 써요.
+- 앱은 [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark)(MIT)와 Microsoft의 [windows-rs](https://github.com/microsoft/windows-rs)(MIT 또는 Apache-2.0), [rusqlite](https://github.com/rusqlite/rusqlite)(MIT)와 [SQLite](https://sqlite.org/)(퍼블릭 도메인)를 써요.
 - 위에 해당하지 않는 정리 문구와 스크립트(`.claude/`)는 이 저장소 작성자의 것이에요. 나무위키 인용과 섞인 노트는 CC BY-NC-SA 2.0 KR로 함께 이용할 수 있어요.

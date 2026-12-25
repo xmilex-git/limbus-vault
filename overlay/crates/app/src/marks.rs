@@ -2,6 +2,7 @@
 
 use guide::advise::{Advice, Advisor, Hunt, Rank, Tier};
 use guide::data::{Data, GiftId, PackId};
+use guide::odds::{self, Case, Safety, Team};
 use platform::Area;
 use platform::paint::{Align, Color, Rect};
 use vision::layout::{self, Layout};
@@ -91,6 +92,17 @@ pub struct Tip {
     /// 앞에 보여 줄 그림. 고르면 얻는 것이 먼저다.
     pub gift: Option<GiftId>,
     pub spot: Spot,
+    /// 이벤트 선택지를 골라도 괜찮은지.
+    pub safety: Option<Safety>,
+}
+
+fn safety_color(s: Safety) -> Color {
+    match s {
+        Safety::Safe | Safety::Likely => MINT,
+        Safety::Fight => GREY,
+        Safety::Care | Safety::Loss => YELLOW,
+        Safety::Danger => RED,
+    }
 }
 
 /// 화면 하나에 대한 의견들. 추천이 좋은 것부터, 그다음 나머지.
@@ -106,7 +118,8 @@ impl Tips {
     /// `left`는 남은 테마팩 새로고침. 모르면 `None`.
     pub fn read(screen: &Screen, advisor: &Advisor, left: Option<u8>) -> Self {
         let data = advisor.data;
-        let advice = advise(screen, advisor);
+        let team = advisor.team(&screen.sanity);
+        let advice = advise(screen, advisor, &team);
         let mut order: Vec<usize> = (0..advice.len()).collect();
         let score = |i: &usize| match &advice[*i] {
             Some(a) if a.rank == Rank::Pick => 10_000 + a.score,
@@ -117,7 +130,7 @@ impl Tips {
         order.sort_by_key(|i| std::cmp::Reverse(score(i)));
         // 판매와 합성은 하나만 고르는 화면이 아니다.
         let single = !matches!(screen.kind, Kind::Fuse | Kind::Observe);
-        let banded = matches!(screen.kind, Kind::Cards | Kind::Packs);
+        let banded = matches!(screen.kind, Kind::Cards | Kind::Packs | Kind::Event);
 
         let floor = screen.floor.unwrap_or(advisor.progress.floor);
         let hunting = screen.kind == Kind::Packs && !advisor.needed(floor).is_empty();
@@ -149,20 +162,21 @@ impl Tips {
                 None if banded => (Look::Plain, plain.to_owned(), own),
                 None => continue,
             };
-            // 이벤트 문장은 화면에 이미 있다. 무엇을 받는지가 더 쓸모 있다.
-            let name = match (&item.what, gift) {
-                (What::Choice { .. }, Some(g)) => data.gift(g).name.clone(),
-                (What::Choice { .. }, None) => "이 선택지".to_owned(),
-                _ => name,
-            };
-            list.push(Tip {
+            let mut tip = Tip {
                 area: item.area,
                 look,
                 name,
                 why,
                 gift,
                 spot: Spot::Usual,
-            });
+                safety: None,
+            };
+            if let What::Choice { event, choice } = item.what
+                && item.sure
+            {
+                outcome(&mut tip, advisor, &team, (event, choice));
+            }
+            list.push(tip);
         }
         let (press, say) = match screen.kind {
             Kind::Observe => observe(screen, advisor),
@@ -184,6 +198,30 @@ impl Tips {
     }
 }
 
+/// 선택지 문장은 화면에 이미 있다. 대신 무엇을 받고, 어떤 판정이고, 골라도 괜찮은지를 적는다.
+fn outcome(tip: &mut Tip, advisor: &Advisor, team: &Team, (event, choice): (u16, u16)) {
+    let data = advisor.data;
+    let choice = &data.events[usize::from(event)].choices[usize::from(choice)];
+    let case = Case::read(data, team, choice);
+    let mut lines = Vec::new();
+    if let Some(mut line) = odds::line(data, team, choice, &case) {
+        if advisor.progress.lineup.is_empty() {
+            line += " (공략 편성 기준)";
+        }
+        lines.push(line);
+    } else {
+        lines.push("판정 없음".into());
+    }
+    // 공략에 없는 선택지는 등급 칸만 봐도 안다.
+    if tip.look != Look::Plain {
+        lines.push(std::mem::take(&mut tip.why));
+    }
+    tip.why = lines.join("\n");
+    tip.gift = tip.gift.or(choice.gifts.first().copied());
+    tip.safety = Some(case.safety);
+    tip.name = case.win;
+}
+
 /// 관측에서 다음에 누를 키워드 칸. 덱 키워드부터 보고 범용은 마지막이다.
 fn observe(screen: &Screen, advisor: &Advisor) -> (Option<Tip>, Option<String>) {
     let data = advisor.data;
@@ -198,6 +236,7 @@ fn observe(screen: &Screen, advisor: &Advisor) -> (Option<Tip>, Option<String>) 
             why: "선택 누르기".into(),
             gift: None,
             spot: Spot::Below,
+            safety: None,
         });
         return (tip, done.then(|| "관측 다 고름. 선택 누르기".into()));
     }
@@ -248,6 +287,7 @@ fn observe(screen: &Screen, advisor: &Advisor) -> (Option<Tip>, Option<String>) 
         why,
         gift: here.first().copied(),
         spot: Spot::Above,
+        safety: None,
     };
     (Some(tip), Some(steps.join(" → ")))
 }
@@ -291,6 +331,7 @@ fn hunt(screen: &Screen, advisor: &Advisor, left: Option<u8>) -> (Option<Tip>, O
         why,
         gift: advisor.needed(floor).first().copied(),
         spot: Spot::Below,
+        safety: None,
     };
     let needed = advisor.names(advisor.needed(floor));
     match state {
@@ -340,7 +381,7 @@ pub(crate) fn name(data: &Data, what: &What) -> (String, Option<GiftId>) {
 }
 
 /// 읽은 것마다 의견 하나. 확실히 읽은 것에만 붙인다.
-fn advise(screen: &Screen, advisor: &Advisor) -> Vec<Option<Advice>> {
+fn advise(screen: &Screen, advisor: &Advisor, team: &Team) -> Vec<Option<Advice>> {
     let mut out: Vec<Option<Advice>> = vec![None; screen.items.len()];
     let sure: Vec<usize> = (0..out.len()).filter(|&i| screen.items[i].sure).collect();
     let gifts: Vec<(usize, GiftId)> = sure
@@ -398,7 +439,7 @@ fn advise(screen: &Screen, advisor: &Advisor) -> Vec<Option<Advice>> {
                 .collect();
             if let Some((_, event, _)) = picks.first() {
                 let shown: Vec<u16> = picks.iter().map(|p| p.2).collect();
-                for ((i, ..), a) in picks.iter().zip(advisor.choices(*event, &shown)) {
+                for ((i, ..), a) in picks.iter().zip(advisor.choices(*event, &shown, team)) {
                     out[*i] = a;
                 }
             }
@@ -463,8 +504,6 @@ const HEIGHT: f32 = 60.0;
 const LINE: f32 = 16.0;
 /// 단추를 가리키는 띠의 너비.
 const POINTER: f32 = 316.0;
-/// 이름만 쓰는 띠.
-const SHORT: f32 = 34.0;
 
 /// 배율 `s`로 나눈 좌표의 사각형.
 fn rect(a: Area, s: f32) -> Rect {
@@ -483,16 +522,19 @@ fn text_width(band: f32, gift: bool) -> f32 {
 
 /// `SMALL` 글이 몇 줄이 될지 어림한다. 넘치면 어차피 줄임표로 끝난다.
 fn rows(text: &str, width: f32) -> usize {
-    let long: f32 = text
-        .chars()
-        .map(|c| match c {
-            ' ' | '.' | ',' | '·' | '(' | ')' => 4.0,
-            c if c.is_ascii() => 6.8,
-            _ => 11.2,
-        })
-        .sum();
-    // 낱말 단위로 줄이 바뀌어 줄 끝이 조금씩 빈다.
-    ((long / (width * 0.94)).ceil() as usize).clamp(1, 3)
+    let rows = text.lines().map(|line| {
+        let long: f32 = line
+            .chars()
+            .map(|c| match c {
+                ' ' | '.' | ',' | '·' | '(' | ')' => 4.0,
+                c if c.is_ascii() => 6.8,
+                _ => 11.2,
+            })
+            .sum();
+        // 낱말 단위로 줄이 바뀌어 줄 끝이 조금씩 빈다.
+        ((long / (width * 0.94)).ceil() as usize).max(1)
+    });
+    rows.sum::<usize>().clamp(1, 3)
 }
 
 /// 띠를 놓을 자리. 화면마다 비어 있는 곳이 정해져 있다. 칸이 촘촘한 화면이면 `None`.
@@ -512,12 +554,10 @@ fn band(kind: Kind, spot: Spot, item: Rect, game: Rect, tall: f32) -> Option<Rec
         Kind::Cards => Rect::new(item.x, item.y - tall - 8.0, item.w, tall),
         // 바로 밑의 클리어 보너스 줄 아래.
         Kind::Packs => Rect::new(item.x, item.y + item.h * 1.235, item.w, tall),
-        // 글씨가 없는 오른쪽 아래 모서리.
+        // 선택지 글 바로 아래부터 다음 선택지의 글 위까지.
         Kind::Event => {
-            let w = (item.w * 0.42).max(270.0);
-            // 작은 창에서 두 줄이면 선택지 글을 가린다.
-            let h = if game.w < 2000.0 { SHORT } else { HEIGHT };
-            Rect::new(item.right() - w - 14.0, item.bottom() - h * 0.72, w, h)
+            let h = tall.min(item.h * 0.5);
+            Rect::new(item.x + 10.0, item.y + item.h * 0.765, item.w - 20.0, h)
         }
         _ => return None,
     };
@@ -670,8 +710,7 @@ fn strip(ui: &Ui, area: Rect, tip: &Tip) {
     }
     let mut inner = Rect::new(area.x + 12.0, area.y, area.w - 24.0, area.h);
     let badge = inner.cut_right(34.0);
-    let short = area.h < HEIGHT;
-    let (d, icon_d) = if short { (24.0, 26.0) } else { (34.0, 38.0) };
+    let (d, icon_d) = (34.0, 38.0);
     let middle = area.y + area.h / 2.0;
     ui.badge(
         Rect::new(badge.right() - d, middle - d / 2.0, d, d),
@@ -683,13 +722,9 @@ fn strip(ui: &Ui, area: Rect, tip: &Tip) {
         let icon = inner.cut_left(icon_d);
         let icon = Rect::new(icon.x, middle - icon_d / 2.0, icon_d, icon_d);
         ui.gift(icon, g, false);
-        inner.cut_left(if short { 7.0 } else { 11.0 });
+        inner.cut_left(11.0);
     }
-    if short {
-        title(ui, Rect::new(inner.x, middle - 10.0, inner.w, 20.0), tip);
-    } else {
-        lines(ui, inner, tip);
-    }
+    lines(ui, inner, tip);
 }
 
 /// 이름 줄과 그 아래 이유. 이유는 자리만큼 여러 줄이 된다.
@@ -704,8 +739,9 @@ pub fn lines(ui: &Ui, area: Rect, tip: &Tip) {
 
 /// 이름과 알약.
 fn title(ui: &Ui, top: Rect, tip: &Tip) {
-    let faded = tip.look == Look::Plain;
-    let room = if tip.look.pill().is_some() { 50.0 } else { 0.0 };
+    let faded = tip.look == Look::Plain && tip.safety.is_none();
+    let mut room = if tip.look.pill().is_some() { 50.0 } else { 0.0 };
+    room += if tip.safety.is_some() { 64.0 } else { 0.0 };
     let w = ui.pen.measure(&tip.name, NAME, 2000.0).0;
     let w = w.min(top.w - room);
     ui.text(
@@ -714,8 +750,12 @@ fn title(ui: &Ui, top: Rect, tip: &Tip) {
         NAME,
         if faded { DIM } else { TEXT },
     );
+    let mut x = top.x + w + 7.0;
     if let Some((label, color)) = tip.look.pill() {
-        ui.pill(top.x + w + 7.0, top.y + 10.5, label, color);
+        x += ui.pill(x, top.y + 10.5, label, color) + 5.0;
+    }
+    if let Some(s) = tip.safety {
+        ui.chip(x, top.y + 0.5, s.name(), safety_color(s));
     }
 }
 

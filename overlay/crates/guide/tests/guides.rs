@@ -1,12 +1,13 @@
-//! 실제 묶음(`pack/data.tsv`)으로 추천이 공략 노트와 같은 답을 내는지 본다.
+//! 실제 묶음(`pack/data.db`)으로 추천이 공략 노트와 같은 답을 내는지 본다.
 
 use guide::advise::{Advisor, Hunt, Rank, suggest};
-use guide::data::{Data, GiftId, LoadError};
+use guide::data::{Choice, Data, GiftId, LoadError};
+use guide::odds::{Case, Safety, Team};
 use guide::progress::Progress;
 
 fn data() -> Data {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../pack/data.tsv");
-    Data::parse(&std::fs::read_to_string(path).unwrap()).unwrap()
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../pack/data.db");
+    guide::db::open(&std::fs::read(path).unwrap()).unwrap()
 }
 
 fn guide(data: &Data, deck: &str) -> usize {
@@ -38,7 +39,7 @@ fn answer(data: &Data, deck: &str, event: &str, step: u8, owned: &[&str]) -> Str
     let shown: Vec<u16> = (0..choices.len() as u16)
         .filter(|c| choices[usize::from(*c)].step == step)
         .collect();
-    let advice = advisor.choices(e as u16, &shown);
+    let advice = advisor.choices(e as u16, &shown, &advisor.team(&[None; 12]));
     let best = shown
         .iter()
         .zip(advice)
@@ -291,5 +292,87 @@ fn newer_or_broken_data_is_refused() {
     assert_eq!(Data::parse(newer).err(), Some(LoadError::Newer));
     for broken in ["", "geodeon\t1\ta\tb\tc\nG\t기프트", "<html>404</html>"] {
         assert!(matches!(Data::parse(broken), Err(LoadError::Broken(_))));
+        let db = guide::db::open(broken.as_bytes());
+        assert!(matches!(db, Err(LoadError::Broken(_))));
+    }
+}
+
+fn event<'a>(data: &'a Data, name: &str, text: &str) -> &'a Choice {
+    let e = data.events.iter().find(|e| e.name == name).unwrap();
+    e.choices.iter().find(|c| c.text.starts_with(text)).unwrap()
+}
+
+fn team(data: &Data, names: &[&str], sanity: Option<i8>) -> Team {
+    let id = |n: &&str| {
+        let at = data.identities.iter().position(|i| i.name() == *n);
+        (at.unwrap_or_else(|| panic!("{n}")) as u16, sanity)
+    };
+    Team {
+        members: names.iter().map(id).collect(),
+    }
+}
+
+#[test]
+fn checks_are_weighed_with_my_own_team() {
+    let data = data();
+    // 분노/탐식 12. 유리한 속성이 아니면 24가 필요하다.
+    let choice = event(&data, "지네사도", "몸에 있는");
+    let weak = team(&data, &["LCB 수감자 이상"], Some(45));
+    let strong = team(
+        &data,
+        &["LCB 수감자 이상", "거미집 중지 제자 이스마엘"],
+        Some(0),
+    );
+    let [weak, strong] = [weak, strong].map(|t| Case::read(&data, &t, choice).odds.unwrap());
+    assert_eq!(weak.high, 0);
+    let name = data.identities[usize::from(strong.who)].name();
+    assert_eq!(
+        (name.as_str(), strong.low, strong.high),
+        ("거미집 중지 제자 이스마엘", 50, 50)
+    );
+    // 정신력을 모르면 낮을 때부터 높을 때까지.
+    let unknown = team(&data, &["거미집 중지 제자 이스마엘"], None);
+    let odds = Case::read(&data, &unknown, choice).odds.unwrap();
+    assert!(odds.low == 50 && odds.high > 90, "{odds}");
+}
+
+#[test]
+fn identity_bonuses_change_the_odds() {
+    let data = data();
+    // 검계는 10을 더 받는다.
+    let choice = event(&data, "검계 조직원과 노모", "검을 차고 있는 자를 위협");
+    let odds = |n: &str| Case::read(&data, &team(&data, &[n], Some(0)), choice).odds;
+    let plain = odds("LCB 수감자 이상").unwrap();
+    let blade = odds("검계 살수 싱클레어").unwrap();
+    assert!(blade.low > plain.low, "{blade} {plain}");
+}
+
+#[test]
+fn harm_counts_only_the_ones_it_hits() {
+    let data = data();
+    // 질투가 없는 인격만 다친다.
+    let choice = event(&data, "꿈꾸는 전기양", "바닥에");
+    let safety = |n: &str| Case::read(&data, &team(&data, &[n], None), choice).safety;
+    assert_eq!(safety("LCB 수감자 이상"), Safety::Safe);
+    assert_eq!(safety("LCB 수감자 뫼르소"), Safety::Loss);
+}
+
+/// 어떤 편성이어도 모든 선택지에 적을 말이 있고, 긴 원문이 그대로 남지 않는다.
+#[test]
+fn every_choice_says_what_happens() {
+    let data = data();
+    let all = Team {
+        members: (0..data.identities.len() as u16)
+            .map(|i| (i, None))
+            .collect(),
+    };
+    for e in &data.events {
+        for c in &e.choices {
+            let case = Case::read(&data, &all, c);
+            let text = format!("{} {}", case.win, case.lose.unwrap_or_default());
+            for long in ["만큼", "보유하지", "일어나지 않았다", "결과 모름"] {
+                assert!(!text.contains(long), "{} / {}: {text}", e.name, c.text);
+            }
+        }
     }
 }

@@ -1,12 +1,13 @@
-//! 묶음 파일(`pack/data.tsv`)을 읽는다.
+//! 앱이 쓰는 데이터의 모양. 앱은 [`crate::db`]로 읽는다.
 //!
-//! 한 줄이 한 기록이고 칸은 탭, 목록은 `;`로 나눈다. 첫 글자가 기록의 종류다.
-//! 이름은 읽을 때 번호로 바꿔 두어 추천할 때 글자를 비교하지 않는다.
+//! 묶는 도구는 보관함의 표를 한 줄에 한 기록인 글로 모아 [`Data::parse`]로 검사한다. 칸은 탭,
+//! 목록은 `;`로 나누고 첫 글자가 기록의 종류다. 이름은 여기서 번호로 바꿔 두어 추천할 때 글자를
+//! 비교하지 않는다.
 
 use std::collections::HashMap;
 
 /// 앱이 읽을 수 있는 묶음 형식. 앱보다 큰 번호면 앱을 새로 받아야 한다.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 /// 앱의 옛 이름. 이미 나간 앱이 새 묶음을 알아보게 그대로 둔다.
 const MAGIC: &str = "geodeon";
 
@@ -39,6 +40,140 @@ pub enum PackKind {
     Extreme,
 }
 
+impl PackKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Normal => "일반",
+            Self::Hidden => "히든",
+            Self::Extreme => "익스트림",
+        }
+    }
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "히든" => Self::Hidden,
+            "익스트림" => Self::Extreme,
+            _ => Self::Normal,
+        }
+    }
+}
+
+/// 죄악 속성.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sin {
+    Wrath,
+    Lust,
+    Sloth,
+    Gluttony,
+    Gloom,
+    Pride,
+    Envy,
+}
+
+impl Sin {
+    pub const ALL: [Self; 7] = [
+        Self::Wrath,
+        Self::Lust,
+        Self::Sloth,
+        Self::Gluttony,
+        Self::Gloom,
+        Self::Pride,
+        Self::Envy,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Wrath => "분노",
+            Self::Lust => "색욕",
+            Self::Sloth => "나태",
+            Self::Gluttony => "탐식",
+            Self::Gloom => "우울",
+            Self::Pride => "오만",
+            Self::Envy => "질투",
+        }
+    }
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// 선택지 판정. 고른 인격이 스킬 하나의 코인을 던져 목표치 이상이면 이긴다.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Check {
+    /// 유리한 속성.
+    pub sins: Vec<Sin>,
+    /// 유리한 속성 스킬의 목표치.
+    pub need: u8,
+    /// 그 밖의 스킬의 목표치.
+    pub other: u8,
+    /// 특정 인격만 받는 보정. (인격 번호, 더하는 값)
+    pub bonus: Vec<(u16, i8)>,
+}
+
+impl Check {
+    /// `분노/오만 16`이나 `색욕 14(18)`. 괄호가 없으면 다른 속성의 목표치는 두 배다.
+    fn parse(text: &str) -> Option<Self> {
+        let (sins, need) = text.split_once(' ')?;
+        let (need, other) = match need.split_once('(') {
+            Some((n, o)) => (n.parse().ok()?, o.strip_suffix(')')?.parse().ok()?),
+            None => (need.parse().ok()?, need.parse::<u8>().ok()?.checked_mul(2)?),
+        };
+        Some(Self {
+            sins: sins.split('/').map(Sin::from_name).collect::<Option<_>>()?,
+            need,
+            other,
+            bonus: Vec::new(),
+        })
+    }
+}
+
+/// `나태·탐식 12 이상`
+impl std::fmt::Display for Check {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, s) in self.sins.iter().enumerate() {
+            write!(f, "{}{}", if i > 0 { "·" } else { "" }, s.name())?;
+        }
+        write!(f, " {}", self.need)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Coins {
+    pub base: u8,
+    pub coin: i8,
+    pub count: u8,
+}
+
+impl Coins {
+    /// `4+7x1`
+    fn parse(text: &str) -> Option<Self> {
+        let sign = text.find(['+', '-'])?;
+        let (coin, count) = text[sign..].split_once('x')?;
+        Some(Self {
+            base: text[..sign].parse().ok()?,
+            coin: coin.parse().ok()?,
+            count: count.parse().ok()?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Skill {
+    pub sin: Sin,
+    /// 4동기화와 3동기화.
+    pub coins: [Coins; 2],
+}
+
+impl Skill {
+    /// `우울 4+7x1|3+7x1`. 두 동기화가 같으면 하나만 적는다.
+    fn parse(text: &str) -> Option<Self> {
+        let (sin, coins) = text.split_once(' ')?;
+        let (four, three) = coins.split_once('|').unwrap_or((coins, coins));
+        Some(Self {
+            sin: Sin::from_name(sin)?,
+            coins: [Coins::parse(four)?, Coins::parse(three)?],
+        })
+    }
+}
+
 pub struct Event {
     pub name: String,
     pub packs: Vec<PackId>,
@@ -49,8 +184,7 @@ pub struct Event {
 pub struct Choice {
     pub step: u8,
     pub text: String,
-    /// 유리한 판정. 예: `분노/오만 16`
-    pub check: String,
+    pub check: Option<Check>,
     pub gifts: Vec<GiftId>,
     pub result: String,
     pub fail_gifts: Vec<GiftId>,
@@ -63,6 +197,8 @@ pub struct Identity {
     /// 화면에 보이는 이름 (수감자 이름 제외).
     pub title: String,
     pub sinner: u8,
+    /// 공격 스킬 1~3.
+    pub skills: Vec<Skill>,
 }
 
 impl Identity {
@@ -340,11 +476,7 @@ impl Data {
                 }),
                 ("P", _) => data.packs.push(Pack {
                     name: r.text(1),
-                    kind: match r.cell(2) {
-                        "히든" => PackKind::Hidden,
-                        "익스트림" => PackKind::Extreme,
-                        _ => PackKind::Normal,
-                    },
+                    kind: PackKind::from_name(r.cell(2)),
                     floors: r.numbers(3)?,
                     gifts: r.ids(&gift_ids, 4)?,
                 }),
@@ -362,7 +494,20 @@ impl Data {
                     .push(Choice {
                         step: r.number(1)?,
                         text: r.text(2),
-                        check: r.text(3),
+                        check: match r.cell(3) {
+                            "" => None,
+                            text => {
+                                let bad = || r.broken(format_args!("이상한 판정 「{text}」"));
+                                let mut check = Check::parse(text).ok_or_else(bad)?;
+                                for b in r.list(9) {
+                                    let (who, by) = b.rsplit_once(':').ok_or_else(bad)?;
+                                    let by = by.parse().map_err(|_| bad())?;
+                                    check.bonus.push((r.find(&identity_ids, who)?, by));
+                                }
+                                check.bonus.sort_unstable();
+                                Some(check)
+                            }
+                        },
                         gifts: r.ids(&gift_ids, 4)?,
                         result: r.text(5),
                         fail_gifts: r.ids(&gift_ids, 6)?,
@@ -376,6 +521,12 @@ impl Data {
                         .position(|s| *s == r.cell(2))
                         .ok_or_else(|| r.broken("모르는 수감자"))?
                         as u8,
+                    skills: (3..6)
+                        .map(|i| {
+                            let bad = || r.broken(format_args!("이상한 스킬 「{}」", r.cell(i)));
+                            Skill::parse(r.cell(i)).ok_or_else(bad)
+                        })
+                        .collect::<Result<_, _>>()?,
                 }),
                 ("D", _) => data.guides.push(Guide {
                     deck: r.text(1),
@@ -468,7 +619,55 @@ impl Data {
                 _ => {}
             }
         }
-        for g in &data.guides {
+        data.sound()?;
+        Ok(data)
+    }
+
+    /// 서로 가리키는 번호가 모두 있는지. 여기를 지나면 어디서도 없는 번호로 찾지 않는다.
+    pub(crate) fn sound(&self) -> Result<(), LoadError> {
+        let bad = |what: &str| Err(LoadError::Broken(format!("{what}: 없는 번호")));
+        let gifts = |l: &[GiftId]| l.iter().all(|g| usize::from(*g) < self.gifts.len());
+        let packs = |l: &[PackId]| l.iter().all(|p| usize::from(*p) < self.packs.len());
+        let who = |i: u16| usize::from(i) < self.identities.len();
+        if !self
+            .gifts
+            .iter()
+            .all(|g| gifts(&g.recipe) && packs(&g.packs))
+        {
+            return bad("기프트");
+        }
+        if !self.packs.iter().all(|p| gifts(&p.gifts)) {
+            return bad("테마팩");
+        }
+        for e in &self.events {
+            let choice = |c: &Choice| {
+                let bonus = c.check.iter().flat_map(|k| &k.bonus);
+                gifts(&c.gifts) && gifts(&c.fail_gifts) && bonus.into_iter().all(|b| who(b.0))
+            };
+            if !packs(&e.packs) || !e.choices.iter().all(choice) {
+                return bad(&e.name);
+            }
+        }
+        for g in &self.guides {
+            let crafts = || g.crafts.iter().chain(&g.avoid_crafts);
+            let answer = |a: &Answer| {
+                let event = self.events.get(usize::from(a.event));
+                event.is_some_and(|e| usize::from(a.choice) < e.choices.len())
+            };
+            if !(gifts(&g.start_gifts)
+                && g.members.iter().all(|m| who(m.identity))
+                && g.plans.iter().all(|p| gifts(&p.observe))
+                && g.stops
+                    .iter()
+                    .all(|s| gifts(&s.gifts) && gifts(&s.need) && packs(s.pack.as_slice()))
+                && g.avoid_packs.iter().all(|a| packs(&[a.pack]))
+                && g.wants.iter().all(|w| gifts(&[w.gift]))
+                && crafts().all(|c| gifts(&[c.to]))
+                && g.avoid_gifts.iter().all(|a| gifts(&[a.0]))
+                && g.answers.iter().all(answer))
+            {
+                return bad(&g.deck);
+            }
             let plans = g.plans.len() as u8;
             let used = g
                 .stops
@@ -479,7 +678,7 @@ impl Data {
                 return Err(LoadError::Broken(format!("{}: 없는 관측 안", g.deck)));
             }
         }
-        Ok(data)
+        Ok(())
     }
 
     pub fn gift(&self, id: GiftId) -> &Gift {
