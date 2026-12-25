@@ -1,0 +1,12 @@
+[package]
+name = "packer"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# 만들 때만 쓰는 도구라 앱 크기와 상관없다.
+[dependencies]
+guide.workspace = true
+image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"

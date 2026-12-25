@@ -9,6 +9,8 @@
 - `림버스/_첨부/공략/`의 공략표 그림은 테마팩 카드·인격 일러스트·기프트 아이콘을 줄여 모아 만든 거예요 (1920×1080 한 장 안에 카드 약 150~225px, 일러스트 약 300px). 재료로 쓴 원본 크기 그림은 저장소에 올리지 않아요. 테마팩 카드는 [Limbus Company Wiki](https://limbuscompany.wiki.gg/wiki/List_of_Floor_Themes)에 실린 것을 참고했어요.
 - 권리자가 삭제를 요청하면 바로 내려요. 저장소 이슈로 알려 주세요.
 
+- 오버레이 앱이 받는 `overlay/pack/`과 앱 실행 파일에는 위 아이콘(56px 안팎), 줄인 공략표 그림, 테마팩·화면 제목을 알아보는 특징값이 들어 있어요. 이것도 비영리로만 써요.
+
 ## 나무위키에서 가져온 내용
 
 - 기프트·테마팩·인격 노트와 공략 일부는 [나무위키](https://namu.wiki/) 문서를 참고하거나 일부 인용했어요. 각 노트의 `출처` 항목에 원문 링크가 있어요.
@@ -21,4 +23,6 @@
 
 ## 그 외
 
+- `overlay/`의 코드는 [MIT](overlay/LICENSE)예요. `overlay/data/`, `overlay/guides/`, `overlay/pack/`에 든 이름·글·그림은 코드가 아니라서 위 조건을 따라요.
+- 앱은 [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark)(MIT)와 Microsoft의 [windows-rs](https://github.com/microsoft/windows-rs)(MIT 또는 Apache-2.0)를 써요.
 - 위에 해당하지 않는 정리 문구와 스크립트(`.claude/`)는 이 저장소 작성자의 것이에요. 나무위키 인용과 섞인 노트는 CC BY-NC-SA 2.0 KR로 함께 이용할 수 있어요.

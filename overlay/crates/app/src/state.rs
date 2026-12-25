@@ -1,0 +1,631 @@
+//! 앱이 아는 것과, 화면·사용자의 입력에 따라 그것이 바뀌는 규칙. 창과는 상관없어서 시험할 수 있다.
+
+use guide::advise::{Advisor, Fit, suggest};
+use guide::data::{Data, PackId};
+use guide::names::Index;
+use guide::progress::Progress;
+use guide::store::Store;
+use platform::{Area, Frame, image};
+use vision::screen::{Kind, Screen, What};
+
+use crate::marks::Tips;
+use crate::panel::View;
+use crate::settings::Settings;
+use crate::supply::Supply;
+use crate::ui::{Act, Page, Tab};
+
+const PROGRESS: &str = "진행";
+const SETTINGS: &str = "설정";
+pub const RUNS: &str = "등반 기록";
+const MISTAKES: &str = "잘못 읽음";
+/// 편성에서 이만큼은 읽혀야 믿는다.
+const ENOUGH: usize = 5;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Status {
+    /// 게임이 앞에 없다.
+    Waiting,
+    Watching,
+    /// 한국어 글자 읽기가 설치돼 있지 않다.
+    NoReader,
+}
+
+/// 잘못 읽은 것을 고치는 중. 그 순간의 화면을 들고 있다.
+pub struct Fix {
+    frame: Frame,
+    pub screen: Screen,
+    pub wrong: Option<usize>,
+    /// 맞는 답의 보기. 무엇의 번호인지는 고른 칸의 종류를 따른다.
+    pub options: Vec<u16>,
+}
+
+pub struct State {
+    pub supply: Supply,
+    pub progress: Progress,
+    pub settings: Settings,
+    store: Box<dyn Store>,
+    clock: fn() -> String,
+    pub status: Status,
+    /// 마지막으로 읽은 화면.
+    pub screen: Option<Screen>,
+    /// 바로 앞의 다른 화면. 합성에서 얻은 것인지 가린다.
+    before: Kind,
+    /// 이상한 층을 한 번 봤다. 또 보이면 믿는다.
+    odd: Option<u8>,
+    pub tips: Option<Tips>,
+    pub fits: Vec<Fit>,
+    packs: Vec<PackId>,
+    pub tab: Tab,
+    pub open: bool,
+    pub fix: Option<Fix>,
+    pub notice: Option<String>,
+    pub page: Page,
+    /// 본 창에서 펼쳐 본 공략.
+    pub looking: Option<usize>,
+    /// 정리한 것 대신 원본 글을 보는 중.
+    pub reading: bool,
+    /// 크게 보고 있는 그림.
+    pub zoom: Option<u16>,
+    /// 새 단축키를 기다리는 중.
+    pub capturing: bool,
+    /// 데이터 상태 한 줄.
+    pub news: String,
+    pub new_version: Option<String>,
+}
+
+impl State {
+    pub fn new(store: Box<dyn Store>, supply: Supply, clock: fn() -> String) -> Self {
+        let load = |name| store.load(name).ok().flatten().unwrap_or_default();
+        let progress = Progress::from_text(&load(PROGRESS), &supply.data);
+        let settings = Settings::from_text(&load(SETTINGS));
+        let mut s = Self {
+            supply,
+            progress,
+            settings,
+            store,
+            clock,
+            status: Status::Waiting,
+            screen: None,
+            before: Kind::Other,
+            odd: None,
+            tips: None,
+            fits: Vec::new(),
+            packs: Vec::new(),
+            tab: Tab::Now,
+            open: false,
+            fix: None,
+            notice: None,
+            page: Page::Guides,
+            looking: None,
+            reading: false,
+            zoom: None,
+            capturing: false,
+            news: "새 데이터 확인 중".into(),
+            new_version: None,
+        };
+        s.fits = suggest(&s.supply.data, &s.progress.lineup);
+        s
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.screen.as_ref().map_or(Kind::Other, |s| s.kind)
+    }
+
+    pub fn data(&self) -> &Data {
+        &self.supply.data
+    }
+
+    pub fn advisor(&self) -> Option<Advisor<'_>> {
+        Some(Advisor {
+            data: &self.supply.data,
+            guide: self.supply.data.guides.get(self.progress.guide?)?,
+            progress: &self.progress,
+        })
+    }
+
+    pub fn view(&self) -> View<'_> {
+        View {
+            data: &self.supply.data,
+            progress: &self.progress,
+            fits: &self.fits,
+            kind: self.kind(),
+            tips: self.tips.as_ref(),
+            packs: &self.packs,
+            tab: self.tab,
+            open: self.open,
+            fix: self.fix.as_ref(),
+            notice: self.notice.as_deref(),
+        }
+    }
+
+    pub fn saved(&self) -> &dyn Store {
+        self.store.as_ref()
+    }
+
+    pub fn store(&mut self) -> &mut dyn Store {
+        self.store.as_mut()
+    }
+
+    /// 지난 등반들. 새것이 앞이다.
+    pub fn runs(&self) -> Vec<String> {
+        let mut all = self.store.lines(RUNS).unwrap_or_default();
+        all.reverse();
+        all
+    }
+
+    pub fn say(&mut self, text: impl Into<String>) {
+        self.notice = Some(text.into());
+    }
+
+    fn keep(&mut self, before: &Progress) {
+        if self.progress != *before {
+            let text = self.progress.to_text(&self.supply.data);
+            if self.store.save(PROGRESS, &text).is_err() {
+                self.say("진행 저장 실패");
+            }
+        }
+    }
+
+    fn keep_settings(&mut self) {
+        if self.store.save(SETTINGS, &self.settings.to_text()).is_err() {
+            self.say("설정 저장 실패");
+        }
+    }
+
+    pub fn change_settings(&mut self, f: impl FnOnce(&mut Settings)) {
+        f(&mut self.settings);
+        self.keep_settings();
+    }
+
+    fn log_run(&mut self, old: &Progress) {
+        if old.floor == 0 {
+            return;
+        }
+        let line = old.summary(&self.supply.data, &(self.clock)());
+        if self.store.append(RUNS, &line).is_err() {
+            self.say("등반 기록 저장 실패");
+        }
+    }
+
+    /// 화면을 읽었다. 믿기 어려운 층이라 한 번 더 봐야 하면 참을 돌려준다.
+    pub fn seen(&mut self, screen: Screen) -> bool {
+        let start = self.progress.clone();
+        let kind = screen.kind;
+        let old_kind = self.kind();
+        if kind != old_kind {
+            self.open = false;
+            if old_kind != Kind::Other {
+                self.before = old_kind;
+            }
+        }
+        // 등반을 시작하는 화면이 나왔는데 이미 몇 층에 있다고 알고 있으면 새 등반이다.
+        let floor = match kind {
+            Kind::StartKeyword | Kind::Observe if self.progress.floor > 0 => Some(0),
+            _ => screen.floor,
+        };
+        let mut again = false;
+        if let Some(f) = floor {
+            if f == 0 || self.progress.is_odd(f) {
+                if self.odd.take() == Some(f) {
+                    let old = if f == 0 {
+                        Some(self.progress.restart())
+                    } else {
+                        self.progress.jump(f)
+                    };
+                    if let Some(old) = old {
+                        self.log_run(&old);
+                        self.say("새 등반 시작함");
+                    }
+                } else {
+                    self.odd = Some(f);
+                    again = true;
+                }
+            } else {
+                self.odd = None;
+                self.progress.at_floor(f);
+            }
+        }
+        self.learn(&screen, again);
+        self.keep(&start);
+        self.screen = Some(screen);
+        self.refresh();
+        again
+    }
+
+    /// 화면에 나온 것을 진행에 더한다.
+    fn learn(&mut self, screen: &Screen, doubtful: bool) {
+        let data = self.supply.data.clone();
+        let sure = || screen.items.iter().filter(|i| i.sure).map(|i| &i.what);
+        self.packs.clear();
+        match screen.kind {
+            Kind::Formation => {
+                let lineup: Vec<u16> = sure()
+                    .filter_map(|w| match w {
+                        What::Identity(i) => Some(*i),
+                        _ => None,
+                    })
+                    .collect();
+                if lineup.len() >= ENOUGH && lineup != self.progress.lineup {
+                    self.progress.lineup = lineup;
+                    self.fits = suggest(&data, &self.progress.lineup);
+                }
+            }
+            Kind::Map if !doubtful && self.progress.floor > 0 => {
+                for w in sure() {
+                    if let What::Pack { id, .. } = w {
+                        self.progress.picked(*id);
+                    }
+                }
+            }
+            Kind::Packs => self.packs.extend(sure().filter_map(|w| match w {
+                What::Pack { id, .. } => Some(*id),
+                _ => None,
+            })),
+            Kind::Acquired | Kind::GiftList | Kind::Fuse | Kind::Upgrade | Kind::Sell => {
+                let fused = screen.kind == Kind::Acquired && self.before == Kind::Fuse;
+                for w in sure() {
+                    if let What::Gift(g) = w {
+                        self.progress.gained(&data, *g, fused);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 진행이나 공략이 바뀌었으니 의견을 다시 낸다.
+    pub fn refresh(&mut self) {
+        let tips = self
+            .screen
+            .as_ref()
+            .zip(self.advisor())
+            .map(|(screen, advisor)| Tips::read(screen, &advisor));
+        self.tips = tips;
+    }
+
+    /// 게임이 앞에서 사라졌다.
+    pub fn rest(&mut self) {
+        self.screen = None;
+        self.tips = None;
+        self.open = false;
+        self.fix = None;
+        self.odd = None;
+        self.packs.clear();
+        if self.status == Status::Watching {
+            self.status = Status::Waiting;
+        }
+    }
+
+    /// 누른 것을 처리한다. 창이나 인터넷이 필요한 일은 그대로 돌려준다.
+    pub fn act(&mut self, act: Act) -> Option<Act> {
+        let start = self.progress.clone();
+        match act {
+            Act::Choose(g) => {
+                if self.progress.guide != Some(g) {
+                    self.progress.guide = Some(g);
+                    self.progress.plan = (!self.data().guides[g].plans.is_empty()).then_some(0);
+                }
+                self.open = false;
+                self.tab = Tab::Now;
+            }
+            Act::Look(g) => {
+                self.looking = Some(g);
+                self.reading = false;
+            }
+            Act::Read(g) => {
+                self.page = Page::Guides;
+                self.looking = Some(g);
+                self.reading = true;
+            }
+            Act::Digest => self.reading = false,
+            Act::Zoom(n) => self.zoom = Some(n),
+            Act::Unzoom => self.zoom = None,
+            Act::Plan(p) => self.progress.plan = Some(p),
+            Act::FloorDown => self.progress.floor = self.progress.floor.saturating_sub(1),
+            Act::FloorUp => self.progress.floor = (self.progress.floor + 1).min(15),
+            Act::Toggle(g) => self.progress.toggle(g),
+            Act::Tab(t) => self.tab = t,
+            Act::Fold => {
+                self.open = !self.open;
+                self.fix = None;
+            }
+            Act::Page(p) => {
+                self.page = p;
+                self.looking = None;
+                self.zoom = None;
+                self.capturing = false;
+            }
+            Act::NewRun => {
+                let old = self.progress.restart();
+                self.log_run(&old);
+                self.say("새 등반 시작함");
+            }
+            Act::Wrong(i) => self.wrong(usize::from(i)),
+            Act::Answer(id) => self.answer(Some(id)),
+            Act::NoAnswer => self.answer(None),
+            Act::CancelFix => self.fix = None,
+            Act::ShowMarks => self.change_settings(|s| s.marks = !s.marks),
+            Act::ShowPanel => self.change_settings(|s| s.panel = !s.panel),
+            Act::ShowCapture => self.change_settings(|s| s.capture = !s.capture),
+            Act::ResetPlace => {
+                self.change_settings(|s| s.moved = (0.0, 0.0));
+                self.say("안내 띠 자리 되돌림");
+            }
+            _ => return Some(act),
+        }
+        self.keep(&start);
+        self.refresh();
+        None
+    }
+
+    /// 잘못 읽었다고 한 순간의 화면이 왔다.
+    pub fn start_fix(&mut self, frame: Frame) {
+        let Some(screen) = self.screen.clone() else {
+            return;
+        };
+        self.fix = Some(Fix {
+            frame,
+            screen,
+            wrong: None,
+            options: Vec::new(),
+        });
+        self.open = true;
+    }
+
+    fn wrong(&mut self, i: usize) {
+        const OPTIONS: usize = 6;
+        let data = self.supply.data.clone();
+        let icons = self.supply.icons.clone();
+        let Some(fix) = &mut self.fix else { return };
+        let Some(item) = fix.screen.items.get(i) else {
+            return;
+        };
+        let a = item.area;
+        let mut options = match item.what {
+            What::Gift(_) if item.read.is_empty() => {
+                let centre = (
+                    a.x as f32 + a.width as f32 / 2.0,
+                    a.y as f32 + a.height as f32 / 2.0,
+                );
+                icons.nearest(&fix.frame, centre, a.width as f32 * 0.72, OPTIONS + 1)
+            }
+            What::Gift(_) => Index::new(data.gifts.iter().map(|g| g.name.as_str()))
+                .nearest(&item.read, OPTIONS + 1),
+            What::Pack { .. } => Index::new(data.packs.iter().map(|p| p.name.as_str()))
+                .nearest(&item.read, OPTIONS + 1),
+            What::Identity(_) => Index::new(data.identities.iter().map(|p| p.title.as_str()))
+                .nearest(&item.read, OPTIONS + 1),
+            What::Choice { event, .. } => {
+                (0..data.events[usize::from(event)].choices.len() as u16).collect()
+            }
+            What::Keyword(_) => (0..10).collect(),
+        };
+        let now = number(&item.what);
+        options.retain(|o| *o != now);
+        fix.options = options;
+        fix.wrong = Some(i);
+    }
+
+    /// 답을 이 PC에 남기고, 고친 대로 다시 추천한다.
+    fn answer(&mut self, answer: Option<u16>) {
+        let Some(fix) = self.fix.take() else { return };
+        let when = (self.clock)();
+        let item = fix.wrong.and_then(|i| fix.screen.items.get(i));
+        let picture = item.map_or(
+            Area::new(0, 0, fix.frame.width as i32, fix.frame.height as i32),
+            |i| {
+                let (x, y) = (i.area.width / 4, i.area.height / 4);
+                Area::new(
+                    i.area.x - x,
+                    i.area.y - y,
+                    i.area.width + 2 * x,
+                    i.area.height + 2 * y,
+                )
+            },
+        );
+        let file = format!("{MISTAKES} {}.png", when.replace(':', "-"));
+        let data = &self.supply.data;
+        let line = [
+            when,
+            file.clone(),
+            fix.screen.kind.label().into(),
+            format!("{}x{}", fix.frame.width, fix.frame.height),
+            item.map_or(String::new(), |i| i.read.clone()),
+            item.map_or(String::new(), |i| what_name(data, &i.what)),
+            item.zip(answer)
+                .map_or(String::new(), |(i, a)| what_name(data, &with(&i.what, a))),
+        ]
+        .map(|c| c.replace(['\t', '\n', '\r'], " "))
+        .join("\t");
+        let saved = image::png(fix.frame.crop(picture, 1.0))
+            .map_err(std::io::Error::other)
+            .and_then(|png| self.store.put(&file, &png))
+            .and_then(|()| self.store.append(MISTAKES, &line));
+        match saved {
+            Ok(()) => self.say("이 PC에 저장함"),
+            Err(_) => self.say("저장 실패"),
+        }
+
+        let (Some(i), Some(answer)) = (fix.wrong, answer) else {
+            return;
+        };
+        let owned = matches!(
+            fix.screen.kind,
+            Kind::Acquired | Kind::GiftList | Kind::Fuse | Kind::Upgrade | Kind::Sell
+        );
+        if let What::Gift(wrong) = fix.screen.items[i].what
+            && owned
+        {
+            self.progress.owned.retain(|g| *g != wrong);
+            self.progress.has(answer);
+        }
+        // 그 사이 화면이 바뀌었으면 지금 화면은 건드리지 않는다.
+        if let Some(now) = self.screen.as_mut().filter(|s| **s == fix.screen) {
+            let item = &mut now.items[i];
+            item.what = with(&item.what, answer);
+            item.sure = true;
+        }
+    }
+
+    /// 새 데이터로 바꾼다. 번호가 달라질 수 있어 이름으로 옮긴다.
+    pub fn swap(&mut self, supply: Supply) {
+        let text = self.progress.to_text(&self.supply.data);
+        self.progress = Progress::from_text(&text, &supply.data);
+        self.supply = supply;
+        self.fits = suggest(&self.supply.data, &self.progress.lineup);
+        self.looking = None;
+        // 화면에서 읽은 번호도 옛 데이터의 것이다. 곧 다시 읽는다.
+        self.rest();
+    }
+}
+
+fn number(what: &What) -> u16 {
+    match what {
+        What::Gift(id) | What::Identity(id) => *id,
+        What::Pack { id, .. } => *id,
+        What::Keyword(k) => (*k).into(),
+        What::Choice { choice, .. } => *choice,
+    }
+}
+
+/// 종류는 그대로 두고 번호만 바꾼다.
+pub fn with(what: &What, n: u16) -> What {
+    match what {
+        What::Gift(_) => What::Gift(n),
+        What::Identity(_) => What::Identity(n),
+        What::Pack { bonus, .. } => What::Pack {
+            id: n,
+            bonus: bonus.clone(),
+        },
+        What::Keyword(_) => What::Keyword(n as u8),
+        What::Choice { event, .. } => What::Choice {
+            event: *event,
+            choice: n,
+        },
+    }
+}
+
+pub fn what_name(data: &Data, what: &What) -> String {
+    crate::marks::name(data, what).0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use guide::store::Memory;
+    use vision::screen::Item;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+
+    fn state() -> State {
+        State::new(Box::new(Memory::default()), Supply::built_in(), || {
+            "2026-12-25 12:00:00".into()
+        })
+    }
+
+    fn screen(kind: Kind, floor: Option<u8>, whats: &[What]) -> Screen {
+        Screen {
+            kind,
+            floor,
+            items: whats
+                .iter()
+                .map(|w| Item {
+                    area: Area::new(10, 10, 40, 40),
+                    what: w.clone(),
+                    sure: true,
+                    read: String::new(),
+                })
+                .collect(),
+        }
+    }
+
+    fn gift(s: &State, name: &str) -> What {
+        What::Gift(s.data().gift_id(name).unwrap())
+    }
+
+    #[test]
+    fn a_run_is_followed_from_the_screens() {
+        let mut s = state();
+        s.act(Act::Choose(0));
+        assert!(!s.seen(screen(Kind::Packs, Some(1), &[])));
+        assert_eq!(s.progress.floor, 1);
+        let pack = What::Pack {
+            id: 3,
+            bonus: Vec::new(),
+        };
+        s.seen(screen(Kind::Map, Some(1), &[pack]));
+        assert_eq!(s.progress.visited, [(1, 3)]);
+        // 7층은 잘못 읽었을 수 있으니 두 번 봐야 믿는다.
+        assert!(s.seen(screen(Kind::Map, Some(7), &[])));
+        assert_eq!(s.progress.floor, 1);
+        assert!(!s.seen(screen(Kind::Map, Some(7), &[])));
+        assert_eq!(s.progress.floor, 7);
+        // 시작 화면이 두 번 보이면 새 등반이고, 옛 등반은 기록에 남는다.
+        assert!(s.seen(screen(Kind::StartKeyword, None, &[])));
+        assert!(!s.seen(screen(Kind::StartKeyword, None, &[])));
+        assert_eq!(s.progress.floor, 0);
+        assert_eq!(s.progress.guide, Some(0));
+        assert_eq!(s.runs().len(), 1);
+        assert!(s.runs()[0].contains("\t7\t"));
+    }
+
+    #[test]
+    fn fusing_uses_up_the_ingredients() {
+        let mut s = state();
+        let made = s.data().gifts.iter().position(|g| !g.recipe.is_empty());
+        let made = made.unwrap() as u16;
+        let parts: Vec<What> = s
+            .data()
+            .gift(made)
+            .recipe
+            .iter()
+            .map(|g| What::Gift(*g))
+            .collect();
+        s.seen(screen(Kind::Fuse, None, &parts));
+        assert_eq!(s.progress.owned.len(), parts.len());
+        s.seen(screen(Kind::Other, None, &[]));
+        s.seen(screen(Kind::Acquired, None, &[What::Gift(made)]));
+        assert_eq!(s.progress.owned, [made]);
+    }
+
+    #[test]
+    fn progress_and_settings_come_back() {
+        let mut s = state();
+        s.act(Act::Choose(1));
+        s.act(Act::FloorUp);
+        s.act(Act::ShowMarks);
+        let (progress, supply) = (s.progress.clone(), s.supply.clone());
+        let back = State::new(s.store, supply, String::new);
+        assert_eq!(back.progress, progress);
+        assert!(!back.settings.marks);
+    }
+
+    #[test]
+    fn a_misreading_is_saved_and_corrected() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let mut s = state();
+        let seen = gift(&s, "안식처");
+        s.seen(screen(Kind::GiftList, None, &[seen]));
+        s.start_fix(Frame {
+            width: 64,
+            height: 64,
+            pixels: vec![90; 64 * 64 * 4],
+        });
+        s.act(Act::Wrong(0));
+        let right = s.data().gift_id("찢어진 피주머니").unwrap();
+        s.act(Act::Answer(right));
+        assert_eq!(s.progress.owned, [right]);
+        let line = &s.store.lines(MISTAKES).unwrap()[0];
+        assert!(line.ends_with("안식처\t찢어진 피주머니"), "{line}");
+        let file = line.split('\t').nth(1).unwrap();
+        assert!(s.store.get(file).unwrap().unwrap().starts_with(b"\x89PNG"));
+        assert!(s.fix.is_none());
+    }
+
+    #[test]
+    fn window_work_is_handed_back() {
+        let mut s = state();
+        assert_eq!(s.act(Act::Close), Some(Act::Close));
+        assert_eq!(s.act(Act::Fold), None);
+        assert!(s.open);
+    }
+}

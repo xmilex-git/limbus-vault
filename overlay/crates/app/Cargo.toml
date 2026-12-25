@@ -1,0 +1,37 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "MIT"
+build = "build.rs"
+
+[[bin]]
+name = "geodeon"
+path = "src/main.rs"
+
+[dependencies]
+guide.workspace = true
+platform.workspace = true
+vision.workspace = true
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_System_WinRT",
+  "Win32_UI_Accessibility",
+  "Win32_UI_Controls",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+# 아이콘을 그리는 예제에서만 쓴다. 앱에는 안 들어간다.
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["webp", "png"] }

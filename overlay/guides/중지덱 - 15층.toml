@@ -1,0 +1,304 @@
+# 중지덱 - 15층 앱용 공략. 설명은 림버스/공략/중지덱 - 15층.md, 쓰는 법은 overlay/README.md
+format = 1
+deck = "중지덱"
+level = "15층"
+core = ["거미집 중지 아비 오티스", "거미집 중지 제자 이스마엘", "중지 작은 형님 히스클리프"]
+keywords = ["출혈", "화상"]
+start_keyword = "출혈"
+start_gifts = []
+notes = [
+  "중지 6인이라 출혈 5인 조건은 켜짐. 화상 5인 조건은 안 켜짐",
+  "14층은 덱에 맞는 팩 아무거나",
+]
+
+[[member]]
+name = "거미집 중지 아비 오티스"
+skill = "1-1-4"
+
+[[member]]
+name = "거미집 중지 제자 이스마엘"
+skill = "1-1-4"
+
+[[member]]
+name = "중지 작은 형님 히스클리프"
+skill = "0-1-5"
+
+[[member]]
+name = "중지 작은 아우 싱클레어"
+skill = "0-1-5"
+
+[[member]]
+name = "중지 작은 아우 돈키호테"
+skill = "0-4-2"
+
+[[member]]
+name = "중지 작은 아우 뫼르소"
+skill = ""
+
+[[member]]
+name = "남부 리우 협회 3과 이상"
+bench = true
+
+[[member]]
+name = "로보토미 E.G.O：：램프 그레고르"
+bench = true
+
+[[plan]]
+name = "기본"
+observe = ["프레스티지 카드", "깨진 안경", "도둑맞은 해결사 잡지"]
+why = "잡지는 중지 4인 이상이면 앙갚음 장부가 됨"
+
+[[pack]]
+floors = [1]
+best = 1
+names = []
+any = true
+gifts = ["황금색 항아리", "게걸스러운 망치", "생존의 이정표", "리베이트 토큰", "리뉴얼 굿즈"]
+why = "코스트 기프트가 뜬 팩이면 아무거나"
+
+[[pack]]
+floors = [2]
+best = 2
+names = ["헬스 치킨"]
+gifts = ["날카로운 실과 바늘", "탱고 닭양념장", "뜨거운 육즙 다리살", "오염된 실과 바늘"]
+why = ""
+
+[[pack]]
+floors = [3]
+best = 3
+names = ["낙화"]
+gifts = ["생강꽃 가지", "만화경"]
+why = ""
+
+[[pack]]
+floors = [4]
+best = 4
+names = ["탄환이 찍은 마침표"]
+gifts = ["묵시적 계약 갱신", "흑염 파이프", "톱니 파편"]
+why = ""
+
+[[pack]]
+floors = [5]
+best = 5
+names = ["심야청소 BokGak"]
+gifts = ["강화 문신 - 중지", "의리 사슬", "등장 전용 붐박스", "찰랑이는 연료통", "굳게 쥔 상"]
+why = ""
+
+[[pack]]
+floors = [6, 7, 8, 9, 10]
+best = 6
+names = ["2호선"]
+gifts = ["굴레", "메트로놈"]
+why = ""
+
+[[pack]]
+floors = [6, 7, 8, 9, 10]
+best = 7
+names = ["20번구의 기적 BokGak"]
+gifts = ["슬픈 봉제인형", "털방울 모자", "거대한 선물 보따리"]
+why = ""
+
+[[pack]]
+floors = [6, 7, 8, 9, 10]
+best = 8
+names = ["LCB 정기검진 BokGak"]
+gifts = ["잔불", "재점화 플러그", "점화 장갑", "시험 추출 ： 홍염살", "통상 작전용 장비", "작전 승인 카드"]
+why = ""
+
+[[pack]]
+floors = [6, 7, 8, 9, 10]
+best = 9
+names = ["교본"]
+gifts = ["붉은색 넥타이"]
+why = ""
+
+[[pack]]
+floors = [6, 7, 8, 9, 10]
+best = 10
+names = ["검과 작품"]
+gifts = ["거미줄", "새하얀 캔버스", "누군가의 푸른 검"]
+why = ""
+
+[[pack]]
+floors = [11, 12, 13]
+best = 11
+names = ["즉결처형의 시간"]
+gifts = ["중지의 규율"]
+why = ""
+
+[[pack]]
+floors = [11, 12, 13]
+best = 11
+names = ["무게를 진 자들"]
+gifts = ["불타는 운명"]
+why = ""
+
+[[pack]]
+floors = [11, 12, 13]
+best = 11
+names = ["라만차랜드의 주인"]
+gifts = ["가족의 원망"]
+why = ""
+
+[[pack]]
+floors = [14]
+best = 14
+names = []
+any = true
+gifts = []
+why = "덱에 맞는 팩 아무거나"
+
+[[pack]]
+floors = [15]
+best = 15
+names = ["영겁의 굴레"]
+gifts = []
+why = "원글 추천: 그나마 쉬움"
+
+[[avoid_pack]]
+name = "영겁의 굴레"
+floors = [11, 12, 13]
+why = "15층용으로 아껴 둠"
+
+[[avoid_pack]]
+name = "코드 퍼플"
+floors = [13, 14, 15]
+why = "층이 오를수록 어려움. 낮은 층 권장"
+
+[[gift]]
+name = "의리 사슬"
+must = true
+why = "영속하는 인연 사슬 재료. 5층에서 먼저"
+
+[[gift]]
+name = "강화 문신 - 중지"
+must = true
+why = "영속하는 인연 사슬 재료. 5층에서 먼저"
+
+[[gift]]
+name = "등장 전용 붐박스"
+must = true
+why = "5층에서 먼저 챙김"
+
+[[gift]]
+name = "앙갚음 장부"
+must = true
+why = "전체 위력·피해량 증가"
+
+[[gift]]
+name = "붉게 물든 목화"
+must = true
+why = "출혈 1순위. 첫 턴 모든 적에게 출혈 횟수 15"
+
+[[gift]]
+name = "바스라진 기억"
+must = true
+why = "1·2번 위력·피해량 증가"
+
+[[gift]]
+name = "억류된 찬송"
+why = "출혈 공격 레벨 증가"
+
+[[gift]]
+name = "작고 나쁠 인형"
+why = "주는 피해 증가, 받는 피해 감소"
+
+[[gift]]
+name = "녹슨 입마개"
+why = "출혈 보조. 피안개 재료"
+
+[[gift]]
+name = "늘어붙은 쇠말뚝"
+why = "방어 레벨 감소. 출혈성 쇼크 재료"
+
+[[gift]]
+name = "시간 굴레"
+why = "타격 공격 레벨·피해량 증가"
+
+[[gift]]
+name = "차원지각변환체"
+why = "스킬 1~2 공격 레벨 증가"
+
+[[gift]]
+name = "차원분리수거함"
+why = "공격 레벨 증가 (3번 중지 작은 형님 히스클리프)"
+
+[[gift]]
+name = "굳게 쥔 상"
+why = "뒷번호 피해량 증가"
+
+[[gift]]
+name = "먼지에서 먼지로"
+why = "화상 보조. 인원 조건 없음"
+
+[[gift]]
+name = "재에서 재로"
+why = "화상 보조. 인원 조건 없음"
+
+[[gift]]
+name = "그을린 원반"
+why = "적 공격 레벨 감소"
+
+[[gift]]
+name = "불꽃의 편린"
+why = "다음 턴 방어 레벨 감소"
+
+[[gift]]
+name = "굴레"
+why = "최대 체력 증가"
+
+[[gift]]
+name = "거미줄"
+why = "수비를 쓰면 다음 턴 3스킬 피해량 증가"
+
+[[gift]]
+name = "찰랑이는 연료통"
+why = "2·4번 사망 방지"
+
+[[gift]]
+name = "생강꽃 가지"
+why = "스킬 1·2·3 쓰면 신속·위력 쌓임"
+
+[[craft]]
+to = "피안개"
+must = true
+why = "출혈 위력·횟수 2배"
+
+[[craft]]
+to = "출혈성 쇼크"
+must = true
+why = "합 승리마다 출혈 발동"
+
+[[craft]]
+to = "영속하는 인연 사슬"
+must = true
+why = "타격 Ⅳ"
+
+[[craft]]
+to = "기쁜 봉제인형"
+must = true
+why = "정신력만큼 피해량 증가"
+
+[[craft]]
+to = "고위험 작전용 장비"
+why = "범용 Ⅳ"
+
+[[craft]]
+to = "작. 형. 등장"
+why = "타격 Ⅳ"
+
+[[craft]]
+to = "생강꽃, 안경 그리고 전해진 편지"
+why = "1~3번 강화"
+
+[[avoid_craft]]
+to = "진혼"
+why = "화상 5인 조건이라 안 켜짐"
+
+[[avoid_craft]]
+to = "훔쳐온 불꽃"
+why = "화상 5인 조건이라 안 켜짐"
+
+[[avoid_craft]]
+to = "제식 복장 - 리우 협회"
+why = "화상 5인 조건이라 안 켜짐"

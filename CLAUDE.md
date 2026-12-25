@@ -9,6 +9,8 @@ Obsidian 보관함. 림버스 컴퍼니 거울 던전 덱 공략을 한글로 �
   - [0001](docs/adr/0001-atomic-notes-official-name-links.md) 원자 노트 + 공식명 링크
   - [0002](docs/adr/0002-season-8-only-and-own-notes-as-db.md) 시즌 8만, 우리 노트가 DB
   - [0003](docs/adr/0003-github-private-repo-no-notion.md) GitHub private repo로 보관, Notion 안 씀
+  - [0004](docs/adr/0004-overlay-pure-rust-screen-only.md) 오버레이는 순수 Rust, 화면만 읽기
+- 오버레이 앱(`overlay/`)을 고칠 땐 [docs/overlay-spec.md](docs/overlay-spec.md)(정한 것, 우선), [docs/overlay-design.md](docs/overlay-design.md), [overlay/README.md](overlay/README.md).
 - 공략을 만들거나 고칠 땐 `limbus-guide` 스킬 ([.claude/skills/limbus-guide/SKILL.md](.claude/skills/limbus-guide/SKILL.md)).
 
 ## 폴더
@@ -23,10 +25,11 @@ Obsidian 보관함. 림버스 컴퍼니 거울 던전 덱 공략을 한글로 �
 | `림버스/_첨부/기프트/`, `림버스/_첨부/인격/` | 아이콘 `<공식명>.webp` |
 | `림버스/_첨부/공략/` | 공략표 그림 `<덱> - <난이도> 1 편성.png` · `2 등반 루트.png` · `3 익스트림.png` (`route_png.py`로 생성) |
 | `림버스/조합표.base` | Obsidian Bases 조합표 뷰 |
+| `overlay/` | 거울 던전 오버레이 앱 「거던 길잡이」 (Rust). 노트가 아니라 코드. 공략을 고치면 `overlay/guides/*.toml`도 고치고 `packer`로 다시 묶는다 |
 
 ## 규칙
 
-- **이름**: 파일명과 링크 대상은 한글 공식명만. 약칭은 frontmatter `aliases`에. 영어명은 쓰지 않는다.
+- **이름**: 파일명과 링크 대상은 한글 공식명만. 약칭은 frontmatter `aliases`에. 영어명은 쓰지 않는다. **인격은 본문·표·그림에서도 줄임말 없이 공식명만** 쓴다 (원글 제목·원문 인용은 예외).
 - **문법 (GitHub·Obsidian 공용)**: 본문 링크는 `[약칭](../에고기프트/공식명.md)`, 그림은 `![40](../_첨부/기프트/공식명.webp)`, 콜아웃은 `> [!NOTE]`·`TIP`·`IMPORTANT`·`WARNING`·`CAUTION` 대문자에 제목은 다음 줄 `> **제목**`. frontmatter 링크만 `[[공식명]]`. `[[ ]]`로 써도 커밋 전에 `python3 -I .claude/skills/limbus-guide/scripts/obsidian_to_gfm.py`를 돌리면 바뀌고 깨진 링크도 알려준다.
 - **파일명 금지 문자**: `:` → 전각 `：`.
 - **시즌**: 거울 던전 8 「시지프의 거울」 데이터만. 옛 값은 노트 `## 변경 이력`에 한 줄.

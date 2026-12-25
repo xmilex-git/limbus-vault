@@ -1,0 +1,324 @@
+# 르누아르 진동·충전덱 - 15층 앱용 공략. 설명은 림버스/공략/르누아르 진동·충전덱 - 15층.md, 쓰는 법은 overlay/README.md
+format = 1
+deck = "르누아르 진동·충전덱"
+level = "15층"
+core = ["오트쿠튀르：：르누아르 브랜드 매니저 돈키호테", "오트쿠튀르：：르누아르 B3F 건조장 이상", "오트쿠튀르：：수선실 로쟈", "오트쿠튀르：：르누아르 신발관 료슈"]
+keywords = ["진동", "충전"]
+start_keyword = "충전"
+start_gifts = ["모조발전기"]
+notes = [
+  "남길 스킬: 우울 1순위, 오만 2순위",
+  "11층부터 첫 턴 적 공격 6개 이상이면 오트쿠튀르：：르누아르 3F 방송실 홍루 수비로 원호 방어 켬",
+]
+
+[[member]]
+name = "오트쿠튀르：：르누아르 브랜드 매니저 돈키호테"
+skill = "1-0-5"
+
+[[member]]
+name = "오트쿠튀르：：르누아르 B3F 건조장 이상"
+skill = "0-1-5"
+
+[[member]]
+name = "오트쿠튀르：：수선실 로쟈"
+skill = "1-0-5"
+
+[[member]]
+name = "오트쿠튀르：：르누아르 신발관 료슈"
+skill = "0-1-5"
+
+[[member]]
+name = "오트쿠튀르：：르누아르 3F 방송실 홍루"
+skill = "1-0-5"
+
+[[plan]]
+name = "안정 (영구동력+과충전)"
+observe = ["프레스티지 카드", "깨진 안경", "다한 쓸모, 맺힌 증오"]
+why = "강화 3스킬을 자주 쓸 때 (오트쿠튀르：：르누아르 브랜드 매니저 돈키호테)"
+
+[[plan]]
+name = "딜 (하츠+자율)"
+observe = ["프레스티지 카드", "깨진 안경", "다한 쓸모, 맺힌 증오"]
+why = "15층까지 자동으로 밀 때"
+
+[[pack]]
+floors = [1]
+best = 1
+names = []
+any = true
+gifts = ["황금색 항아리", "게걸스러운 망치", "생존의 이정표", "리베이트 토큰", "리뉴얼 굿즈"]
+why = "코스트 기프트가 뜬 팩이면 아무거나"
+
+[[pack]]
+floors = [2]
+best = 2
+names = ["낙화"]
+gifts = ["생강꽃 가지", "만화경"]
+why = ""
+
+[[pack]]
+floors = [3]
+best = 3
+names = ["오픈런"]
+gifts = ["꽃가위", "담요"]
+why = ""
+
+[[pack]]
+floors = [4]
+best = 4
+names = ["탄환이 찍은 마침표"]
+gifts = ["흑염 파이프", "톱니 파편", "근접 전술 교본", "묵시적 계약 갱신"]
+why = ""
+
+[[pack]]
+floors = [5, 6, 7, 8, 9, 10]
+best = 5
+names = ["2호선"]
+gifts = ["굴레", "메트로놈"]
+why = ""
+
+[[pack]]
+floors = [5, 6, 7, 8, 9, 10]
+best = 5
+names = ["20번구의 기적 BokGak"]
+gifts = ["슬픈 봉제인형", "털방울 모자", "거대한 선물 보따리"]
+why = ""
+
+[[pack]]
+floors = [5, 6, 7, 8, 9, 10]
+best = 5
+names = ["보존의 신념"]
+gifts = ["르누아르 메리 제인", "르누아르 메종 슬랙스"]
+why = ""
+
+[[pack]]
+floors = [5, 6, 7, 8, 9, 10]
+best = 5
+names = ["번잡한 색채"]
+gifts = ["연골", "바느질의 왕의 시침핀"]
+why = ""
+
+[[pack]]
+floors = [5, 6, 7, 8, 9, 10]
+best = 5
+names = ["워프특급 살인사건 BokGak"]
+gifts = ["의체관절 서보모터", "심장 리액트 모듈", "결정화된 혈액", "생체 발전형 배터리", "E식 차원 단검", "휴대용 역장 배터리", "W사 보급 모자", "남겨진 차원 건틀릿"]
+why = ""
+
+[[pack]]
+floors = [5, 6, 7, 8, 9, 10]
+best = 5
+names = ["시간살인시간 BokGak"]
+gifts = ["은빛 시계 케이스", "녹슨 시계침", "빛바랜 시계 케이스", "에칭 시계침", "긴급 부여형 수사관 배지", "초정밀 시간 가속 장치"]
+why = ""
+
+[[pack]]
+floors = [11, 12, 13, 14]
+best = 11
+names = ["즉결처형의 시간"]
+gifts = ["중지의 규율"]
+why = ""
+
+[[pack]]
+floors = [11, 12, 13, 14]
+best = 12
+names = ["3호선"]
+gifts = ["부화하지 않은 불씨", "경멸의 시선의 경멸"]
+why = ""
+
+[[pack]]
+floors = [11, 12, 13, 14]
+best = 13
+names = ["페어리테일"]
+gifts = ["한 잔 더!"]
+why = ""
+
+[[pack]]
+floors = [11, 12, 13, 14]
+best = 14
+names = ["핏물진 비린내"]
+gifts = ["박수 짝짝!"]
+why = ""
+
+[[pack]]
+floors = [15]
+best = 15
+names = ["한 봄 밤의 꿈 2"]
+gifts = []
+why = "또는 삽시호 · 영겁의 굴레"
+
+[[pack]]
+floors = [15]
+best = 15
+names = ["삽시호"]
+spare = true
+why = "15층 대안"
+
+[[pack]]
+floors = [15]
+best = 15
+names = ["영겁의 굴레"]
+spare = true
+why = "15층 대안"
+
+[[pack]]
+floors = [2]
+best = 2
+names = ["헬스 치킨"]
+spare = true
+why = "원래 루트의 2층"
+
+[[pack]]
+floors = [3, 4]
+best = 4
+names = ["증오와 절망"]
+spare = true
+why = "원래 루트의 4층"
+
+[[avoid_pack]]
+name = "영겁의 굴레"
+floors = [11, 12, 13, 14]
+why = "15층용으로 아껴 둠"
+
+[[gift]]
+name = "충전식 장갑"
+must = true
+why = "최대한 빨리 획득"
+
+[[gift]]
+name = "굴레"
+must = true
+why = "최대 체력 증가. 5~10층 1순위"
+
+[[gift]]
+name = "생강꽃 가지"
+must = true
+why = "스킬 1·2·3 쓰면 신속·위력 쌓임"
+
+[[gift]]
+name = "시간 굴레"
+why = "르누아르 인격 4명 스킬 구성 기준"
+
+[[gift]]
+name = "결의"
+why = "스킬 구성 기준 (오트쿠튀르：：수선실 로쟈)"
+
+[[gift]]
+name = "굳게 쥔 상"
+why = "뒷번호 피해량 증가"
+
+[[gift]]
+name = "동티"
+
+[[gift]]
+name = "압박 붕대"
+
+[[gift]]
+name = "잿빛 코트"
+
+[[gift]]
+name = "이력서"
+
+[[gift]]
+name = "적색 지령"
+
+[[gift]]
+name = "추억의 펜던트"
+
+[[gift]]
+name = "유골 부스러기"
+
+[[gift]]
+name = "네뷸라이저"
+
+[[gift]]
+name = "손목 보호대"
+
+[[gift]]
+name = "작고 나쁠 인형"
+
+[[gift]]
+name = "대기만성형 타투"
+
+[[gift]]
+name = "만화경"
+why = "시지프 5인이라 공격 레벨 증가"
+
+[[gift]]
+name = "흑염 파이프"
+why = "1번 매 턴 공격 위력 증가 2"
+
+[[gift]]
+name = "담요"
+why = "수비 스킬 인격이 받는 피해 감소"
+
+[[gift]]
+name = "부화하지 않은 불씨"
+why = "1회 부활"
+
+[[craft]]
+to = "영구동력 서보모터"
+must = true
+plan = "안정 (영구동력+과충전)"
+why = "안정성 조합"
+
+[[craft]]
+to = "과충전된 배터리"
+must = true
+plan = "안정 (영구동력+과충전)"
+why = "안정성 조합"
+
+[[craft]]
+to = "하츠 파워드 쥬얼"
+must = true
+plan = "딜 (하츠+자율)"
+why = "딜 조합"
+
+[[craft]]
+to = "자율 작동식 관절"
+must = true
+plan = "딜 (하츠+자율)"
+why = "딜 조합"
+
+[[craft]]
+to = "C형 정리 요원 장비 세트"
+why = "충전 Ⅳ"
+
+[[craft]]
+to = "회중시계： 타입 E"
+must = true
+why = "쌍시계. 케이스와 시계침은 서로 다른 색끼리"
+
+[[craft]]
+to = "회중시계： 타입 Y"
+must = true
+why = "쌍시계. 케이스와 시계침은 서로 다른 색끼리"
+
+[[craft]]
+to = "기쁜 봉제인형"
+must = true
+why = "정신력만큼 피해량 증가"
+
+[[craft]]
+to = "생강꽃, 안경 그리고 전해진 편지"
+why = "스킬 구성 기준 기프트"
+
+[[avoid_craft]]
+to = "하츠 파워드 쥬얼"
+plan = "안정 (영구동력+과충전)"
+why = "안정 쌍의 재료 소모됨"
+
+[[avoid_craft]]
+to = "자율 작동식 관절"
+plan = "안정 (영구동력+과충전)"
+why = "안정 쌍의 재료 소모됨"
+
+[[avoid_craft]]
+to = "영구동력 서보모터"
+plan = "딜 (하츠+자율)"
+why = "딜 쌍의 재료 소모됨"
+
+[[avoid_craft]]
+to = "과충전된 배터리"
+plan = "딜 (하츠+자율)"
+why = "딜 쌍의 재료 소모됨"

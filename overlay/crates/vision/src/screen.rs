@@ -1,0 +1,1020 @@
+//! 화면 한 장을 읽어 무슨 화면이고 무엇이 어디 있는지 알아낸다.
+
+use std::sync::Arc;
+
+use guide::data::{Data, GiftId, PackId, SINNERS};
+use guide::names::{Index, Key, Match, contained, similarity};
+
+use crate::frame::{Area, Frame, Line};
+use crate::icon::{self, Icons};
+use crate::layout::{self, Layout, Slot};
+use crate::title::{Guess, Titles};
+
+/// 글자를 읽는 도구. 실제로는 Windows OCR이고 시험에서는 가짜를 넣는다.
+pub trait Reader {
+    fn read(&mut self, picture: &Frame) -> Vec<Line>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Kind {
+    Formation,
+    StartKeyword,
+    Observe,
+    Packs,
+    PackObserve,
+    Cards,
+    Acquired,
+    Map,
+    GiftList,
+    Event,
+    Shop,
+    Buy,
+    Fuse,
+    Upgrade,
+    Sell,
+    Keyword,
+    SkillSwap,
+    BattleReward,
+    /// 전투, 로딩, 확인 창처럼 도울 것이 없는 화면.
+    Other,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Formation => "편성",
+            Self::StartKeyword => "시작키워드",
+            Self::Observe => "관측",
+            Self::Packs => "테마팩",
+            Self::PackObserve => "팩관측",
+            Self::Cards => "카드",
+            Self::Acquired => "획득",
+            Self::Map => "지도",
+            Self::GiftList => "기프트목록",
+            Self::Event => "이벤트",
+            Self::Shop => "상점",
+            Self::Buy => "구매",
+            Self::Fuse => "합성",
+            Self::Upgrade => "강화",
+            Self::Sell => "판매",
+            Self::Keyword => "키워드",
+            Self::SkillSwap => "스킬교체",
+            Self::BattleReward => "전투보상",
+            Self::Other => "없음",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum What {
+    Gift(GiftId),
+    Pack {
+        id: PackId,
+        /// 클리어 보너스로 보이는 기프트.
+        bonus: Vec<GiftId>,
+    },
+    Identity(u16),
+    /// `KEYWORDS`의 몇 번째인지.
+    Keyword(u8),
+    Choice {
+        event: u16,
+        choice: u16,
+    },
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Item {
+    /// 표시를 그릴 자리 (창 픽셀).
+    pub area: Area,
+    pub what: What,
+    pub sure: bool,
+    /// 실제로 읽힌 글. 아이콘으로 찾았으면 비어 있다.
+    pub read: String,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Screen {
+    pub kind: Kind,
+    pub floor: Option<u8>,
+    pub items: Vec<Item>,
+}
+
+/// 시작 키워드. 게임에 나오는 순서다.
+pub const KEYWORDS: [&str; 10] = [
+    "화상", "출혈", "진동", "파열", "침잠", "호흡", "충전", "참격", "관통", "타격",
+];
+
+/// 화면을 읽는 데 필요한 것을 켤 때 한 번 준비해 둔다.
+pub struct Seer {
+    gifts: Index,
+    /// 기프트 등급.
+    grades: Vec<u8>,
+    packs: Index,
+    identities: Vec<(u8, Key)>,
+    events: Vec<EventKeys>,
+    icons: Arc<Icons>,
+    titles: Titles,
+}
+
+struct EventKeys {
+    first_line: Key,
+    choices: Vec<(u8, Key)>,
+}
+
+/// 읽기 전에 글자만 도드라지게 바꾸는 방법.
+#[derive(Clone, Copy, PartialEq)]
+enum Ink {
+    /// 그대로.
+    Plain,
+    /// 가장 밝은 곳이 하얘지게 키운다.
+    Bright,
+    /// 파란빛만 보고 키운다. 주황 바탕의 흰 글자.
+    Blue,
+    /// 빨간빛만 보고 키운다. 청록 바탕에 비치는 갈색 글자.
+    Red,
+    /// 노란 정도만 남긴다. 그림 위의 샛노란 글자.
+    Yellow,
+}
+
+/// 제목이 나오는 자리. 자리마다 따로 읽어야 옆의 큰 숫자나 무늬에 방해받지 않는다.
+struct Place {
+    area: Area,
+    /// 창 맨 위에 붙는 자리인지. 아니면 가운데에 붙는다.
+    pinned: bool,
+    ink: Ink,
+    zoom: f32,
+    titles: &'static [(&'static str, Kind)],
+}
+
+const CENTRE: &[(&str, Kind)] = &[
+    ("E.G.O 기프트 합성", Kind::Fuse),
+    ("E.G.O 기프트 강화", Kind::Upgrade),
+    ("E.G.O 기프트 판매", Kind::Sell),
+    ("E.G.O 기프트", Kind::GiftList),
+    ("층 테마팩 선택", Kind::Packs),
+    ("층 선택", Kind::Packs),
+];
+
+const PLACES: [Place; 16] = [
+    // 가운데 제목은 바탕 무늬 때문에 끝 글자가 잘 깨진다. 크기를 바꿔 세 번 읽고 가장 잘 맞는 것을 쓴다.
+    Place {
+        area: Area::new(960, 140, 660, 116),
+        pinned: false,
+        ink: Ink::Bright,
+        zoom: 0.7,
+        titles: CENTRE,
+    },
+    Place {
+        area: Area::new(980, 150, 640, 100),
+        pinned: false,
+        ink: Ink::Bright,
+        zoom: 1.0,
+        titles: CENTRE,
+    },
+    Place {
+        area: Area::new(900, 130, 780, 130),
+        pinned: false,
+        ink: Ink::Bright,
+        zoom: 0.5,
+        titles: CENTRE,
+    },
+    Place {
+        area: Area::new(740, 150, 680, 104),
+        pinned: false,
+        ink: Ink::Bright,
+        zoom: 0.8,
+        titles: &[
+            ("전투 보상 카드 선택", Kind::BattleReward),
+            ("상점 - 키워드 새로고침", Kind::Keyword),
+            ("층 테마팩 관측", Kind::PackObserve),
+        ],
+    },
+    Place {
+        area: Area::new(440, 200, 700, 80),
+        pinned: false,
+        ink: Ink::Bright,
+        zoom: 0.8,
+        titles: &[("스킬 교체", Kind::SkillSwap)],
+    },
+    Place {
+        area: Area::new(440, 285, 1220, 90),
+        pinned: false,
+        ink: Ink::Bright,
+        zoom: 0.7,
+        titles: &[("E.G.O 기프트를 획득했습니다", Kind::Acquired)],
+    },
+    Place {
+        area: Area::new(860, 266, 480, 70),
+        pinned: false,
+        ink: Ink::Bright,
+        zoom: 0.9,
+        titles: &[
+            ("E.G.O 기프트 구매", Kind::Buy),
+            ("층 테마팩 관측", Kind::PackObserve),
+        ],
+    },
+    Place {
+        area: Area::new(640, 185, 380, 72),
+        pinned: false,
+        ink: Ink::Bright,
+        zoom: 0.8,
+        titles: &[("층 테마팩 관측", Kind::PackObserve)],
+    },
+    Place {
+        area: Area::new(1310, 246, 350, 44),
+        pinned: false,
+        ink: Ink::Bright,
+        zoom: 1.2,
+        titles: &[("특별한 상점 등장 확률", Kind::Shop)],
+    },
+    Place {
+        area: Area::new(1390, 172, 260, 100),
+        pinned: false,
+        ink: Ink::Blue,
+        zoom: 0.8,
+        titles: &[("선택지", Kind::Event)],
+    },
+    Place {
+        area: Area::new(1405, 180, 220, 80),
+        pinned: false,
+        ink: Ink::Blue,
+        zoom: 1.2,
+        titles: &[("선택지", Kind::Event)],
+    },
+    Place {
+        area: Area::new(1350, 165, 340, 110),
+        pinned: false,
+        ink: Ink::Blue,
+        zoom: 0.55,
+        titles: &[("선택지", Kind::Event)],
+    },
+    Place {
+        area: Area::new(1560, 245, 440, 84),
+        pinned: false,
+        ink: Ink::Bright,
+        zoom: 0.8,
+        titles: &[("선택한 E.G.O 기프트", Kind::StartKeyword)],
+    },
+    Place {
+        area: Area::new(2140, 206, 150, 52),
+        pinned: false,
+        ink: Ink::Bright,
+        zoom: 1.2,
+        titles: &[("SIN COST", Kind::Formation)],
+    },
+    Place {
+        area: Area::new(280, 40, 440, 100),
+        pinned: false,
+        ink: Ink::Bright,
+        zoom: 0.8,
+        titles: &[("E.G.O 기프트 관측", Kind::Observe)],
+    },
+    Place {
+        area: Area::new(70, 160, 340, 90),
+        pinned: true,
+        ink: Ink::Red,
+        zoom: 0.8,
+        titles: &[("층 탐사 중", Kind::Map)],
+    },
+];
+
+/// 합성·강화·판매 화면의 아래쪽 단추. 제목 끝이 안 읽혔을 때 이걸로 가린다.
+const BUTTON: Area = Area::new(1470, 1096, 260, 80);
+
+/// 카드마다 위에 붙은 작은 글씨가 있는 줄.
+const CARD_LABELS: Area = Area::new(440, 262, 1880, 50);
+
+impl Seer {
+    pub fn new(data: &Data, icons: Arc<Icons>) -> Self {
+        Self {
+            gifts: Index::new(data.gifts.iter().map(|g| g.name.as_str())),
+            grades: data.gifts.iter().map(|g| g.grade).collect(),
+            packs: Index::new(data.packs.iter().map(|p| p.name.as_str())),
+            identities: data
+                .identities
+                .iter()
+                .map(|i| (i.sinner, Key::new(&i.title)))
+                .collect(),
+            events: data
+                .events
+                .iter()
+                .map(|e| EventKeys {
+                    first_line: Key::new(&e.first_line),
+                    choices: e
+                        .choices
+                        .iter()
+                        .map(|c| (c.step, Key::new(&c.text)))
+                        .collect(),
+                })
+                .collect(),
+            icons,
+            titles: Titles::built_in(),
+        }
+    }
+
+    pub fn see(&self, frame: &Frame, reader: &mut dyn Reader) -> Screen {
+        let layout = Layout::new(frame.width, frame.height);
+        let mut look = Look {
+            seer: self,
+            frame,
+            layout,
+            reader,
+        };
+        let (kind, floor) = look.classify();
+        let items = match kind {
+            Kind::Formation => look.formation(),
+            Kind::Packs => look.packs(),
+            Kind::Cards => look.cards(),
+            Kind::Map => look.here(),
+            Kind::StartKeyword => look.keywords(),
+            Kind::Shop => look.gifts(layout::shop().collect(), 2.0),
+            Kind::Acquired => look.acquired(),
+            Kind::Event => look.event(),
+            Kind::GiftList => look.grid(&layout::LIST_COLUMNS, 470, 980, 152.0),
+            Kind::Fuse => look.grid(&layout::FUSE_COLUMNS, 420, 952, 152.0),
+            Kind::Sell | Kind::Upgrade => look.grid(&layout::GRID_COLUMNS, 330, 952, 152.0),
+            Kind::Observe => look.grid(&layout::OBSERVE_COLUMNS, 440, 1186, 145.0),
+            _ => Vec::new(),
+        };
+        Screen { kind, floor, items }
+    }
+}
+
+/// "12층 테마팩 선택" → 12. "층"이 "증"으로 읽히는 일이 잦다.
+fn floor_of(text: &str) -> Option<u8> {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let end = compact.find(['층', '증', '즈', '츰', '충'])?;
+    let digits: String = compact[..end]
+        .chars()
+        .rev()
+        .map_while(|c| match c {
+            'I' | 'l' | '|' | 'i' => Some('1'),
+            'O' | 'o' => Some('0'),
+            c => c.is_ascii_digit().then_some(c),
+        })
+        .collect();
+    let floor: u8 = digits.chars().rev().collect::<String>().parse().ok()?;
+    (1..=15).contains(&floor).then_some(floor)
+}
+
+struct Look<'a> {
+    seer: &'a Seer,
+    frame: &'a Frame,
+    layout: Layout,
+    reader: &'a mut dyn Reader,
+}
+
+impl Look<'_> {
+    /// 제목 자리들을 읽어 화면 종류와 층을 정한다. 둘 이상 맞으면 위에 뜬 창이 이긴다.
+    fn classify(&mut self) -> (Kind, Option<u8>) {
+        match self.seer.titles.find(self.frame, &self.layout) {
+            Guess::Nothing => return (Kind::Other, None),
+            Guess::Sure(kind) => {
+                let mine = |p: &&Place| p.titles.iter().any(|(_, k)| *k == kind);
+                let places: Vec<&Place> = PLACES.iter().filter(mine).collect();
+                // 확인 창이 뜨면 뒤 화면의 제목은 그대로 보이지만 어두워진다.
+                if places.first().is_some_and(|p| !p.pinned && self.dimmed(p)) {
+                    return (Kind::Other, None);
+                }
+                if !matches!(kind, Kind::Packs | Kind::PackObserve | Kind::Map) {
+                    return (kind, None);
+                }
+                let cells: Vec<(Area, f32)> =
+                    places.iter().map(|p| (self.spot(p), p.zoom)).collect();
+                let texts = self.read_sheet(&cells, |i| places[i].ink);
+                return (kind, texts.iter().find_map(|t| floor_of(t)));
+            }
+            Guess::Unclear => {}
+        }
+        self.classify_by_reading()
+    }
+
+    fn spot(&self, place: &Place) -> Area {
+        let mut area = self.layout.area(place.area);
+        if place.pinned {
+            area.y -= self.layout.top.round() as i32;
+        }
+        area
+    }
+
+    fn dimmed(&self, place: &Place) -> bool {
+        brightness(&self.frame.crop(self.spot(place), 1.0)) < 120
+    }
+
+    fn classify_by_reading(&mut self) -> (Kind, Option<u8>) {
+        let cells: Vec<(Area, f32)> = PLACES
+            .iter()
+            .map(|p| (self.spot(p), p.zoom))
+            .chain([
+                (self.layout.area(BUTTON), 0.9),
+                (self.layout.area(CARD_LABELS), 1.2),
+                (self.layout.area(CARD_LABELS), 0.8),
+            ])
+            .collect();
+        let texts = self.read_sheet(&cells, |i| PLACES.get(i).map_or(Ink::Bright, |p| p.ink));
+        let mut best = (0.0f32, Kind::Other, 0);
+        for (i, (place, text)) in PLACES.iter().zip(&texts).enumerate() {
+            // 이 글꼴의 E와 O는 자주 "티"와 "0"으로 읽힌다.
+            let key = Key::new(
+                &text
+                    .replace("티I", "테")
+                    .replace("티l", "테")
+                    .replace("티G", "EG")
+                    .replace('0', "O"),
+            );
+            // 한 자리에서는 들어맞는 제목 중 가장 긴 것을 고른다. "E.G.O 기프트"는 "합성"에도 들어 있다.
+            let Some((title, score, kind)) = place
+                .titles
+                .iter()
+                .map(|(t, kind)| {
+                    let title = Key::new(t);
+                    let score = contained(&title, &key);
+                    (title, score, *kind)
+                })
+                .max_by(|a, b| {
+                    let s = |t: &(Key, f32, Kind)| t.1 + 0.035 * t.0.len() as f32;
+                    s(a).total_cmp(&s(b))
+                })
+            else {
+                continue;
+            };
+            let enough = match kind {
+                // 지도 글자는 흐려서 층 번호만 읽히면 된다.
+                Kind::Map if floor_of(text).is_some() => 0.0,
+                Kind::Packs if floor_of(text).is_none() => 2.0,
+                _ if title.len() < 12 => 0.72,
+                _ => 0.64,
+            };
+            if score < enough {
+                continue;
+            }
+            // 상점과 편성 위에 확인 창이 뜨면 제목은 그대로 보이지만 어두워진다.
+            if !place.pinned && self.dimmed(place) {
+                continue;
+            }
+            // 지도 위에 창이 뜨면 창이 이긴다.
+            if score > best.0 + 0.05 || best.1 == Kind::Other {
+                best = (score, kind, i);
+            }
+        }
+        if best.1 == Kind::GiftList {
+            let button = Key::new(&texts[PLACES.len()]);
+            for (name, kind) in [
+                ("합성", Kind::Fuse),
+                ("강화", Kind::Upgrade),
+                ("판매", Kind::Sell),
+            ] {
+                if contained(&Key::new(name), &button) > 0.8 {
+                    best.1 = kind;
+                }
+            }
+        }
+        if best.1 == Kind::Other
+            && texts[PLACES.len() + 1..]
+                .iter()
+                .any(|t| contained(&Key::new("획득 E.G.O 기프트"), &Key::new(t)) > 0.65)
+        {
+            best.1 = Kind::Cards;
+        }
+        let floor = matches!(best.1, Kind::Packs | Kind::PackObserve | Kind::Map)
+            .then(|| floor_of(&texts[best.2]))
+            .flatten();
+        (best.1, floor)
+    }
+
+    /// 여러 칸을 한 장에 세로로 이어 붙여 한 번에 읽는다. 칸마다 읽는 것보다 훨씬 빠르고,
+    /// 옆 칸 글자와 한 줄로 붙는 일도 없다.
+    fn read_cells(&mut self, cells: &[Area], zoom: f32, ink: Ink) -> Vec<String> {
+        let cells: Vec<(Area, f32)> = cells.iter().map(|c| (self.layout.area(*c), zoom)).collect();
+        self.read_sheet(&cells, |_| ink)
+    }
+
+    /// 칸은 창 픽셀, 배율은 기준 화면에 대한 값.
+    /// `ink`는 칸마다 글자를 도드라지게 할 방법을 준다.
+    fn read_sheet(&mut self, cells: &[(Area, f32)], ink: impl Fn(usize) -> Ink) -> Vec<String> {
+        const GAP: usize = 28;
+        let pieces: Vec<Frame> = cells
+            .iter()
+            .enumerate()
+            .map(|(i, (area, zoom))| {
+                let mut piece = self.frame.crop(*area, zoom / self.layout.scale);
+                apply(ink(i), &mut piece);
+                piece
+            })
+            .collect();
+        let width = pieces.iter().map(|p| p.width).max().unwrap_or(0) as usize + GAP * 2;
+        let height: usize = pieces
+            .iter()
+            .map(|p| p.height as usize + GAP)
+            .sum::<usize>()
+            + GAP;
+        let mut sheet = Frame {
+            width: width as u32,
+            height: height as u32,
+            pixels: vec![0; width * height * 4],
+        };
+        let mut tops = Vec::with_capacity(pieces.len());
+        let mut y = GAP;
+        for p in &pieces {
+            tops.push(y as f32);
+            if p.width > 0 {
+                for (row, line) in p.pixels.chunks_exact(p.width as usize * 4).enumerate() {
+                    let at = ((y + row) * width + GAP) * 4;
+                    sheet.pixels[at..at + line.len()].copy_from_slice(line);
+                }
+            }
+            y += p.height as usize + GAP;
+        }
+        let mut lines = self.reader.read(&sheet);
+        lines.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let mut texts = vec![String::new(); cells.len()];
+        for l in lines {
+            let middle = l.y + l.height / 2.0;
+            let i = tops.partition_point(|t| *t <= middle).saturating_sub(1);
+            if let Some(text) = texts.get_mut(i) {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&l.text);
+            }
+        }
+        texts
+    }
+
+    /// 이름을 읽어 목록에서 찾는다. 확실하지 않은 칸만 크기나 색을 바꿔
+    /// 다시 읽는다. `views`는 해 볼 (배율, 색) 차례.
+    fn names(
+        &mut self,
+        slots: &[Slot],
+        views: &[(f32, Ink)],
+        find: impl Fn(usize, &str) -> Option<Match>,
+    ) -> Vec<Option<(Match, String)>> {
+        let mut found: Vec<Option<(Match, String)>> = vec![None; slots.len()];
+        for &(zoom, ink) in views {
+            let left: Vec<usize> = (0..slots.len())
+                .filter(|&i| !found[i].as_ref().is_some_and(|(m, _)| m.sure()))
+                .collect();
+            if left.is_empty() {
+                break;
+            }
+            let cells: Vec<Area> = left.iter().map(|&i| slots[i].name).collect();
+            for (&i, text) in left.iter().zip(self.read_cells(&cells, zoom, ink)) {
+                if let Some(m) = find(i, &text)
+                    && found[i].as_ref().is_none_or(|(old, _)| m.score > old.score)
+                {
+                    found[i] = Some((m, text));
+                }
+            }
+        }
+        found
+    }
+
+    fn gifts(&mut self, slots: Vec<Slot>, zoom: f32) -> Vec<Item> {
+        let seer = self.seer;
+        let found = self.names(
+            &slots,
+            &[
+                (zoom, Ink::Plain),
+                (zoom * 1.4, Ink::Plain),
+                (zoom * 0.8, Ink::Bright),
+            ],
+            |_, t| {
+                // "프레스티지 카드++"처럼 강화 표시가 붙는다.
+                seer.gifts.find(t.trim_end_matches(['+', ' ']))
+            },
+        );
+        slots
+            .iter()
+            .zip(found)
+            .filter_map(|(slot, hit)| {
+                let (m, read) = hit.filter(|(m, t)| m.plausible() && !is_skill_swap(t))?;
+                Some(Item {
+                    area: self.layout.area(slot.frame),
+                    what: What::Gift(m.id),
+                    sure: m.sure(),
+                    read,
+                })
+            })
+            .collect()
+    }
+
+    fn cards(&mut self) -> Vec<Item> {
+        // 카드가 홀수 장이면 가운데에 한 장이 온다. 먼저 홀수 자리를 보고, 안 맞으면 짝수 자리를 본다.
+        let odd = self.gifts(layout::cards(false).collect(), 1.6);
+        if odd.iter().filter(|i| i.sure).count() >= 2 {
+            return odd;
+        }
+        let even = self.gifts(layout::cards(true).collect(), 1.6);
+        let sure = |v: &[Item]| v.iter().filter(|i| i.sure).count();
+        if sure(&even) >= sure(&odd) { even } else { odd }
+    }
+
+    fn packs(&mut self) -> Vec<Item> {
+        let seer = self.seer;
+        let mut best: Vec<Item> = Vec::new();
+        for even in [false, true] {
+            let slots: Vec<Slot> = layout::packs(even).collect();
+            let found = self.names(
+                &slots,
+                &[(1.5, Ink::Plain), (2.1, Ink::Plain), (1.2, Ink::Bright)],
+                |_, t| seer.packs.find(t),
+            );
+            let items: Vec<Item> = slots
+                .iter()
+                .zip(found)
+                .filter_map(|(slot, hit)| {
+                    let (m, read) = hit.filter(|(m, _)| m.plausible())?;
+                    Some(Item {
+                        area: self.layout.area(slot.frame),
+                        what: What::Pack {
+                            id: m.id,
+                            bonus: self.bonus(slot),
+                        },
+                        sure: m.sure(),
+                        read,
+                    })
+                })
+                .collect();
+            let sure = |v: &[Item]| v.iter().filter(|i| i.sure).count();
+            if sure(&items) > sure(&best) || best.is_empty() {
+                best = items;
+            }
+            if sure(&best) >= 3 {
+                break;
+            }
+        }
+        best
+    }
+
+    fn bonus(&self, slot: &Slot) -> Vec<GiftId> {
+        layout::pack_bonus(slot)
+            .iter()
+            .filter_map(|a| {
+                let (cx, cy) = (a.x + a.width / 2, a.y + a.height / 2);
+                // 여기는 테두리가 없지만 등급 숫자의 자리는 격자와 같은 비율이다.
+                let k = 0.57;
+                let grade = self.grade(cx, cy - 16, k);
+                self.icon((cx as f32, cy as f32), 70.0, grade)
+                    .filter(icon::sure)
+                    .map(|m| m.id)
+            })
+            .collect()
+    }
+
+    /// 가운데 `(x, y)`에 있는 한 변 `size`짜리 아이콘 (기준 좌표).
+    fn icon(&self, (x, y): (f32, f32), size: f32, grade: Option<u8>) -> Option<Match> {
+        let a = self.layout.area(Area::new(x as i32, y as i32, 0, 0));
+        let grades = &self.seer.grades;
+        self.seer.icons.find(
+            self.frame,
+            (a.x as f32, a.y as f32),
+            size * self.layout.scale,
+            |id| grade.is_none_or(|g| grades[usize::from(id)] == g),
+        )
+    }
+
+    fn formation(&mut self) -> Vec<Item> {
+        let seer = self.seer;
+        let slots: Vec<Slot> = layout::formation().collect();
+        let found = self.names(
+            &slots,
+            &[
+                (1.6, Ink::Yellow),
+                (1.3, Ink::Plain),
+                (1.0, Ink::Yellow),
+                (1.0, Ink::Bright),
+                (2.2, Ink::Yellow),
+                (2.0, Ink::Plain),
+                (0.8, Ink::Yellow),
+            ],
+            |sinner, text| {
+                let key = Key::new(text);
+                let mut scores: Vec<(f32, u16)> = seer
+                    .identities
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (s, _))| usize::from(*s) == sinner)
+                    .map(|(i, (_, name))| {
+                        (
+                            similarity(name, &key).max(contained(name, &key) - 0.08),
+                            i as u16,
+                        )
+                    })
+                    .collect();
+                scores.sort_by(|a, b| b.0.total_cmp(&a.0));
+                Some(Match {
+                    id: scores.first()?.1,
+                    score: scores[0].0,
+                    margin: scores[0].0 - scores.get(1).map_or(0.0, |s| s.0),
+                })
+            },
+        );
+        slots
+            .iter()
+            .zip(found)
+            .filter_map(|(slot, hit)| {
+                let (m, read) = hit.filter(|(m, _)| m.plausible())?;
+                Some(Item {
+                    area: self.layout.area(slot.frame),
+                    what: What::Identity(m.id),
+                    sure: m.sure(),
+                    read,
+                })
+            })
+            .collect()
+    }
+
+    /// "획득했습니다" 창. 이름은 아이콘 아래 색 상자에 있다.
+    /// 지도에 적힌, 지금 있는 테마팩.
+    fn here(&mut self) -> Vec<Item> {
+        let seer = self.seer;
+        let area = self.layout.pinned(layout::MAP_PACK);
+        let slot = Slot {
+            name: area,
+            frame: area,
+        };
+        let mut best: Option<(Match, String)> = None;
+        for (zoom, ink) in [(1.6, Ink::Red), (2.2, Ink::Red), (1.6, Ink::Bright)] {
+            let text = self.read_sheet(&[(slot.name, zoom)], |_| ink).join(" ");
+            if let Some(m) = seer.packs.find(&text)
+                && best.as_ref().is_none_or(|(b, _)| m.score > b.score)
+            {
+                best = Some((m, text));
+            }
+            if best.as_ref().is_some_and(|(m, _)| m.sure()) {
+                break;
+            }
+        }
+        best.into_iter()
+            .filter(|(m, _)| m.plausible())
+            .map(|(m, read)| Item {
+                area: slot.frame,
+                what: What::Pack {
+                    id: m.id,
+                    bonus: Vec::new(),
+                },
+                sure: m.sure(),
+                read,
+            })
+            .collect()
+    }
+
+    fn keywords(&mut self) -> Vec<Item> {
+        let known = Index::new(KEYWORDS);
+        let slots: Vec<Slot> = layout::keywords().collect();
+        let views = [(1.4, Ink::Plain), (2.0, Ink::Bright)];
+        let found = self.names(&slots, &views, |_, t| known.find(t));
+        // 순서가 정해져 있으니 몇 칸만 읽혀도 나머지를 안다. 내려 봤으면 첫 칸이 화상이 아니다.
+        let mut votes = [0u8; KEYWORDS.len()];
+        for (i, hit) in found.iter().enumerate() {
+            if let Some((m, _)) = hit.as_ref().filter(|(m, _)| m.sure())
+                && let Some(first) = usize::from(m.id).checked_sub(i)
+            {
+                votes[first] += 1;
+            }
+        }
+        let Some((first, 3..)) = (0..).zip(votes).max_by_key(|v| v.1) else {
+            return Vec::new();
+        };
+        slots
+            .iter()
+            .zip(found)
+            .zip(first..KEYWORDS.len() as u8)
+            .map(|((slot, hit), keyword)| Item {
+                area: self.layout.area(slot.frame),
+                what: What::Keyword(keyword),
+                sure: true,
+                read: hit.map_or(String::new(), |h| h.1),
+            })
+            .collect()
+    }
+
+    fn acquired(&mut self) -> Vec<Item> {
+        let slot = Slot {
+            name: Area::new(640, 805, 360, 100),
+            frame: Area::new(640, 440, 360, 470),
+        };
+        self.gifts(vec![slot], 1.3)
+    }
+
+    fn event(&mut self) -> Vec<Item> {
+        // 선택지 제목은 굵고 큰 글씨, 그 아래 설명은 작은 글씨다.
+        let area = Area::new(1440, 340, 1000, 660);
+        let zoom = 1.0 / self.layout.scale;
+        let picture = self.frame.crop(self.layout.area(area), zoom);
+        let lines: Vec<Line> = self
+            .reader
+            .read(&picture)
+            .into_iter()
+            .filter(|l| l.height >= 32.0 && l.x < 120.0)
+            .collect();
+        let keys: Vec<Key> = lines.iter().map(|l| Key::new(&l.text)).collect();
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let story = {
+            let area = Area::new(140, 610, 1100, 360);
+            let picture = self.frame.crop(self.layout.area(area), zoom);
+            let text: Vec<String> = self
+                .reader
+                .read(&picture)
+                .into_iter()
+                .map(|l| l.text)
+                .collect();
+            Key::new(&text.join(" "))
+        };
+        // 선택지가 모두 가장 잘 맞는 이벤트와 단계를 고른다. 같은 문장을 쓰는 이벤트가 있어
+        // 왼쪽 이야기도 조금 본다.
+        // (점수, 이벤트, 줄마다 (선택지, 비슷한 정도))
+        type Best = (f32, u16, Vec<(u16, f32)>);
+        let mut best: Option<Best> = None;
+        for (e, event) in self.seer.events.iter().enumerate() {
+            let last = event.choices.iter().map(|c| c.0).max().unwrap_or(0);
+            for step in 1..=last {
+                let options: Vec<(u16, &Key)> = event
+                    .choices
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.0 == step)
+                    .map(|(i, c)| (i as u16, &c.1))
+                    .collect();
+                let hits: Vec<(u16, f32)> = keys
+                    .iter()
+                    .map(|k| {
+                        options
+                            .iter()
+                            .map(|(i, o)| (*i, similarity(k, o)))
+                            .max_by(|a, b| a.1.total_cmp(&b.1))
+                            .unwrap_or((0, 0.0))
+                    })
+                    .collect();
+                let mut total = hits.iter().map(|h| h.1).sum::<f32>() / hits.len() as f32;
+                total += 0.1 * contained(&event.first_line, &story);
+                if best.as_ref().is_none_or(|b| total > b.0) {
+                    best = Some((total, e as u16, hits));
+                }
+            }
+        }
+        let Some((_, event, hits)) = best else {
+            return Vec::new();
+        };
+        lines
+            .iter()
+            .zip(hits)
+            .filter(|(_, (_, score))| *score >= 0.45)
+            .map(|(l, (choice, score))| {
+                let y = area.y + l.y as i32;
+                Item {
+                    area: self.layout.area(Area::new(1376, y - 64, 956, 212)),
+                    what: What::Choice { event, choice },
+                    sure: score >= 0.7,
+                    read: l.text.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// 이름 없이 아이콘만 있는 격자. `cell`은 테두리까지의 칸 한 변(기준 좌표).
+    fn grid(&mut self, columns: &[i32], top: i32, bottom: i32, cell: f32) -> Vec<Item> {
+        let mut items = Vec::new();
+        for cx in columns {
+            for (cy, grade) in self.cells(*cx, top, bottom, cell) {
+                // 스크롤 때문에 아래가 잘린 칸은 다른 아이콘처럼 보인다.
+                if cy + (cell * 0.3) as i32 > bottom {
+                    continue;
+                }
+                let half = (cell / 2.0) as i32;
+                let area = Area::new(cx - half, cy - half, half * 2, half * 2);
+                let Some(m) = self.icon((*cx as f32, cy as f32 - 3.0), cell * 0.74, grade) else {
+                    continue;
+                };
+                items.push(Item {
+                    area: self.layout.area(area),
+                    what: What::Gift(m.id),
+                    sure: icon::sure(&m),
+                    read: String::new(),
+                });
+            }
+        }
+        items.sort_by_key(|i| (i.area.y / 20, i.area.x));
+        items
+    }
+
+    /// 한 열을 내려가며 칸을 찾는다. 줄 높이는 스크롤에 따라 달라지지만, 칸마다 왼쪽 위에
+    /// 샛노란 등급 숫자가 있다. 흐려진 칸에서도 숫자는 밝다. 칸 가운데 높이와 등급을 준다.
+    fn cells(&self, cx: i32, top: i32, bottom: i32, cell: f32) -> Vec<(i32, Option<u8>)> {
+        let k = cell / 152.0;
+        let at = |v: f32| (v * k).round() as i32;
+        let lit = |y: i32| {
+            (at(-64.0)..=at(-44.0))
+                .step_by(2)
+                .any(|dx| self.yellow(cx + dx, y))
+        };
+        let mut found = Vec::new();
+        let mut start = None;
+        for y in (top..=bottom).step_by(2) {
+            match (start, lit(y)) {
+                (None, true) => start = Some(y),
+                (Some(from), false) => {
+                    if (at(36.0)..=at(54.0)).contains(&(y - from)) {
+                        found.push((y + at(26.0), self.grade(cx, y, k)));
+                    }
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// 등급 숫자의 세로줄을 센다. `bottom`은 숫자의 아래 끝. IV와 V는 비스듬해서 세지 못한다.
+    fn grade(&self, cx: i32, bottom: i32, k: f32) -> Option<u8> {
+        let count = |up: f32| {
+            let y = bottom - (up * k) as i32;
+            let mut bars = 0;
+            let mut inside = false;
+            for x in (cx - (68.0 * k) as i32)..(cx - (20.0 * k) as i32) {
+                let now = self.yellow(x, y);
+                bars += u8::from(now && !inside);
+                inside = now;
+            }
+            bars
+        };
+        let bars = count(20.0);
+        ((1..=3).contains(&bars) && count(10.0) == bars && count(30.0) == bars).then_some(bars)
+    }
+
+    fn yellow(&self, x: i32, y: i32) -> bool {
+        let a = self.layout.area(Area::new(x, y, 0, 0));
+        let (w, h) = (self.frame.width as i32, self.frame.height as i32);
+        if a.x < 0 || a.y < 0 || a.x >= w || a.y >= h {
+            return false;
+        }
+        let at = (a.y as usize * w as usize + a.x as usize) * 4;
+        let [b, g, r] = [0, 1, 2].map(|c| self.frame.pixels[at + c]);
+        r > 200 && (130..225).contains(&g) && b < 90
+    }
+}
+
+/// 가장 밝은 1%의 밝기 (0~255). 확인 창 뒤로 물러난 화면은 어둡게 깔린다.
+fn brightness(piece: &Frame) -> u8 {
+    let mut counts = [0u32; 256];
+    for p in piece.pixels.as_chunks::<4>().0 {
+        counts[usize::from(p[0].max(p[1]).max(p[2]))] += 1;
+    }
+    let mut left = piece.width * piece.height / 100;
+    for (value, count) in counts.iter().enumerate().rev() {
+        if *count > left {
+            return value as u8;
+        }
+        left -= count;
+    }
+    0
+}
+
+fn apply(ink: Ink, piece: &mut Frame) {
+    let grey: Option<fn(&[u8]) -> u8> = match ink {
+        Ink::Plain => return,
+        Ink::Bright => None,
+        Ink::Blue => Some(|p| p[0]),
+        Ink::Red => Some(|p| p[2]),
+        Ink::Yellow => Some(|p| p[1].min(p[2]).saturating_sub(p[0]).saturating_sub(40)),
+    };
+    if let Some(grey) = grey {
+        for p in piece.pixels.as_chunks_mut::<4>().0 {
+            let v = grey(p);
+            p[..3].fill(v);
+        }
+    }
+    // 글자가 없는 어두운 칸까지 키우면 잡음이 글자로 읽힌다.
+    let top = u32::from(brightness(piece));
+    if !(40..230).contains(&top) {
+        return;
+    }
+    for v in &mut piece.pixels {
+        *v = (u32::from(*v) * 250 / top).min(255) as u8;
+    }
+}
+
+/// 상점의 "히스클리프 스킬 교체" 칸. 기프트가 아니다.
+fn is_skill_swap(text: &str) -> bool {
+    let key = Key::new(text);
+    contained(&Key::new("스킬 교체"), &key) > 0.6
+        || SINNERS.iter().any(|s| {
+            let name = Key::new(s);
+            name.len() > 5 && contained(&name, &key) > 0.8
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floor_survives_common_misreads() {
+        assert_eq!(floor_of("1증 테마팩 선택"), Some(1));
+        assert_eq!(floor_of("I2층 테마팩 선택"), Some(12));
+        assert_eq!(floor_of("층 탐사 중"), None);
+        assert_eq!(floor_of("99층"), None);
+    }
+}

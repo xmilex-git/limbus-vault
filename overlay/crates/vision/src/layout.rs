@@ -1,0 +1,160 @@
+//! 게임 화면의 배치. 기준은 2560×1369 창에서 잰 좌표다.
+//!
+//! 게임 UI는 창 **너비**에 맞춰 커지고, 위아래로는 가운데에 붙는다. 그래서 창이 낮으면 위아래가
+//! 잘리고, 높으면 여백이 생긴다. 지도 층 이름과 위쪽 막대만 창 위에 붙는다.
+
+use crate::frame::Area;
+
+pub const WIDTH: f32 = 2560.0;
+pub const HEIGHT: f32 = 1369.0;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    pub scale: f32,
+    /// 가운데 붙는 배치의 위쪽 여백 (창 픽셀, 낮은 창에서는 음수).
+    pub top: f32,
+}
+
+impl Layout {
+    pub fn new(width: u32, height: u32) -> Self {
+        let scale = width as f32 / WIDTH;
+        Self {
+            scale,
+            top: (height as f32 - HEIGHT * scale) / 2.0,
+        }
+    }
+
+    /// 기준 좌표 → 창 픽셀.
+    pub fn area(&self, a: Area) -> Area {
+        let s = |v: i32| v as f32 * self.scale;
+        Area::new(
+            s(a.x).round() as i32,
+            (s(a.y) + self.top).round() as i32,
+            s(a.width).round() as i32,
+            s(a.height).round() as i32,
+        )
+    }
+
+    /// 창 맨 위에 붙는 자리.
+    pub fn pinned(&self, a: Area) -> Area {
+        Area {
+            y: (a.y as f32 * self.scale).round() as i32,
+            ..self.area(a)
+        }
+    }
+
+    /// 창 픽셀 → 기준 좌표.
+    pub fn x(&self, x: f32) -> f32 {
+        x / self.scale
+    }
+    pub fn y(&self, y: f32) -> f32 {
+        (y - self.top) / self.scale
+    }
+}
+
+/// 이름과 표시 테두리가 놓이는 칸. 모두 기준 좌표.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slot {
+    /// 이름이 적힌 자리.
+    pub name: Area,
+    /// 테두리를 그릴 자리.
+    pub frame: Area,
+}
+
+/// 상점 진열대 8칸.
+pub fn shop() -> impl Iterator<Item = Slot> {
+    (0..8).map(|i| {
+        let (cx, y) = (1248 + i % 4 * 307, 625 + i / 4 * 307);
+        Slot {
+            name: Area::new(cx - 146, y, 292, 48),
+            frame: Area::new(cx - 84, y - 205, 168, 148),
+        }
+    })
+}
+
+/// 카드가 `n`장일 때의 홀짝에 맞는 자리들. 실제로 몇 장인지는 읽어 봐야 안다.
+pub fn cards(even: bool) -> impl Iterator<Item = Slot> {
+    let count = if even { 4 } else { 3 };
+    (0..count).map(move |i| {
+        let cx = 1276.0 + (i as f32 - (count - 1) as f32 / 2.0) * 529.6;
+        Slot {
+            name: Area::new(cx as i32 - 215, 302, 430, 76),
+            frame: Area::new(cx as i32 - 238, 262, 500, 790),
+        }
+    })
+}
+
+/// 테마팩 자리. 팩은 가만히 있지 않고 흔들려서 넉넉하게 잡는다.
+pub fn packs(even: bool) -> impl Iterator<Item = Slot> {
+    let count = if even { 4 } else { 5 };
+    (0..count).map(move |i| {
+        let cx = 1279 + (i * 2 - (count - 1)) * 210;
+        Slot {
+            name: Area::new(cx - 200, 826, 400, 100),
+            frame: Area::new(cx - 190, 330, 380, 690),
+        }
+    })
+}
+
+/// 테마팩 아래 클리어 보너스 아이콘 4개.
+pub fn pack_bonus(pack: &Slot) -> [Area; 4] {
+    let cx = pack.name.x + pack.name.width / 2;
+    [-124, -36, 52, 140].map(|dx| Area::new(cx + dx - 46, 1044, 92, 92))
+}
+
+/// 시작 키워드 고르기의 위 두 줄. 스크롤하지 않았을 때의 자리다.
+pub fn keywords() -> impl Iterator<Item = Slot> {
+    (0..8).map(|i| {
+        let (cx, y) = (428 + i % 4 * 297, 262 + i / 4 * 410);
+        Slot {
+            name: Area::new(cx - 120, y + 12, 240, 54),
+            frame: Area::new(cx - 142, y, 284, 392),
+        }
+    })
+}
+
+/// 지도 왼쪽 위의 테마팩 이름. 창 맨 위에 붙는 자리다.
+pub const MAP_PACK: Area = Area::new(76, 238, 640, 52);
+
+/// 편성 12칸. 수감자 순서와 같다.
+pub fn formation() -> impl Iterator<Item = Slot> {
+    (0..12).map(|i| {
+        let (right, y) = (696.0 + (i % 6) as f32 * 264.7, 504 + i / 6 * 397);
+        let right = right as i32;
+        Slot {
+            name: Area::new(right - 192, y, 196, 108),
+            frame: Area::new(right - 232, y - 238, 252, 366),
+        }
+    })
+}
+
+/// 합성·판매·강화 화면의 보유 기프트 격자가 시작되는 열들.
+pub const GRID_COLUMNS: [i32; 5] = [1367, 1550, 1734, 1917, 2101];
+/// 합성 화면만 간격이 조금 넓다.
+pub const FUSE_COLUMNS: [i32; 5] = [1356, 1548, 1740, 1932, 2124];
+/// 기프트 목록 화면의 열들.
+pub const LIST_COLUMNS: [i32; 5] = [1344, 1526, 1708, 1888, 2068];
+/// 관측 화면의 열들.
+pub const OBSERVE_COLUMNS: [i32; 8] = [264, 432, 600, 764, 930, 1098, 1262, 1428];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taller_window_moves_the_centre_down() {
+        let full = Layout::new(2560, 1440);
+        assert_eq!(full.area(Area::new(1100, 625, 100, 48)).y, 661);
+        let half = Layout::new(1280, 685);
+        let a = half.area(Area::new(1100, 625, 100, 48));
+        assert_eq!((a.x, a.width, a.height), (550, 50, 24));
+    }
+
+    #[test]
+    fn low_windows_cut_the_top() {
+        let l = Layout::new(2504, 877);
+        assert!(l.top < 0.0);
+        let a = l.area(Area::new(0, 700, 10, 10));
+        assert!((l.y(a.y as f32) - 700.0).abs() < 1.0);
+    }
+}

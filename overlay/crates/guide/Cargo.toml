@@ -1,0 +1,9 @@
+[package]
+name = "guide"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# 마크다운 해석. MIT.
+pulldown-cmark = { version = "0.13", default-features = false }

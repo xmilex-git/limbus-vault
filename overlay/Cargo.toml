@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+vision = { path = "crates/vision" }
+platform = { path = "crates/platform" }
+guide = { path = "crates/guide" }
+windows = "0.101"
+
+# 실행 파일과 메모리를 작게 유지한다.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

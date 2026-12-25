@@ -1,0 +1,11 @@
+[package]
+name = "replay"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+guide.workspace = true
+platform.workspace = true
+vision.workspace = true
+windows = { workspace = true, features = ["Win32_System_Com"] }

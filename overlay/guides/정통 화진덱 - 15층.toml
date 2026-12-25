@@ -1,0 +1,245 @@
+# 정통 화진덱 - 15층 앱용 공략. 설명은 림버스/공략/정통 화진덱 - 15층.md, 쓰는 법은 overlay/README.md
+format = 1
+deck = "정통 화진덱"
+level = "15층"
+core = ["거미집 엄지 아비 로쟈", "새벽 사무소 해결사 파우스트", "새벽 사무소 대표 그레고르", "새벽 사무소 해결사 싱클레어"]
+keywords = ["화상", "진동"]
+start_keyword = ""
+start_gifts = []
+notes = [
+  "8층 시간살인시간은 전용 11종 전부 챙김",
+  "14층은 덱에 맞는 팩 아무거나",
+]
+
+[[member]]
+name = "거미집 엄지 아비 로쟈"
+skill = "1-1-4"
+
+[[member]]
+name = "새벽 사무소 해결사 파우스트"
+skill = "0-1-5"
+
+[[member]]
+name = "새벽 사무소 대표 그레고르"
+skill = "0-1-5"
+
+[[member]]
+name = "동부 엄지 카포 IIII 뫼르소"
+skill = "1-1-4"
+
+[[member]]
+name = "거미집 엄지 제자 히스클리프"
+skill = "1-0-5"
+
+[[member]]
+name = "새벽 사무소 해결사 싱클레어"
+skill = "1-1-4"
+
+[[plan]]
+name = "기본"
+observe = ["프레스티지 카드", "붉은 색술", "깨진 안경"]
+why = "붉은 색술은 본국검보, 깨진 안경은 편지 재료"
+
+[[pack]]
+floors = [1]
+best = 1
+names = ["신앙과 침식"]
+gifts = ["핏빛 갈기"]
+why = ""
+
+[[pack]]
+floors = [2]
+best = 2
+names = ["낙화"]
+gifts = ["생강꽃 가지", "만화경"]
+why = ""
+
+[[pack]]
+floors = [3]
+best = 3
+names = ["탄환이 찍은 마침표"]
+gifts = ["묵시적 계약 갱신", "흑염 파이프", "근접 전술 교본", "톱니 파편"]
+why = ""
+
+[[pack]]
+floors = [4]
+best = 4
+names = ["20번구의 기적 BokGak"]
+gifts = ["슬픈 봉제인형", "거대한 선물 보따리", "털방울 모자"]
+why = ""
+
+[[pack]]
+floors = [5]
+best = 5
+names = ["교본"]
+gifts = ["상납된 시가", "붉은색 넥타이", "달궈진 망치"]
+why = ""
+
+[[pack]]
+floors = [6, 7, 8, 9, 10]
+best = 6
+names = ["LCB 정기검진 BokGak"]
+gifts = ["시험 추출 ： 홍염살", "잔불", "재점화 플러그", "점화 장갑", "작전 승인 카드"]
+why = ""
+
+[[pack]]
+floors = [6, 7, 8, 9, 10]
+best = 7
+names = ["호박색 어스름의 시련"]
+gifts = ["노이즈 섞인 무전기", "로열 젤리 퍼퓸", "부리 모양 목걸이", "분홍 꽃잎", "워킹 베이스", "하모닉스"]
+why = ""
+
+[[pack]]
+floors = [6, 7, 8, 9, 10]
+best = 8
+names = ["시간살인시간 BokGak"]
+gifts = ["강제 얽힘 시퀀스 장치", "경고장", "긴급 부여형 수사관 배지", "낙수의 잔", "녹슨 시계침", "은빛 시계 케이스", "빛바랜 시계 케이스", "에칭 시계침", "선불 시간 영수증", "엇낀 시간", "초정밀 시간 가속 장치"]
+why = "전용 11종 전부"
+
+[[pack]]
+floors = [6, 7, 8, 9, 10]
+best = 9
+names = ["해방된 분노"]
+gifts = ["인연 얽힘", "달궈진 놋쇠", "날개 모양 양초"]
+why = ""
+
+[[pack]]
+floors = [6, 7, 8, 9, 10]
+best = 10
+names = ["경험기억"]
+gifts = ["민무늬 코등이", "바스라진 목제 형구", "백자연적", "오랏줄", "창포검"]
+why = ""
+
+[[pack]]
+floors = [11, 12, 13]
+best = 11
+names = ["핏물진 비린내"]
+gifts = ["박수 짝짝!"]
+why = ""
+
+[[pack]]
+floors = [11, 12, 13]
+best = 11
+names = ["무게를 진 자들"]
+gifts = ["불타는 운명"]
+why = ""
+
+[[pack]]
+floors = [11, 12, 13]
+best = 11
+names = ["삽시호"]
+gifts = ["카포를 위하여"]
+why = ""
+
+[[pack]]
+floors = [14]
+best = 14
+names = []
+any = true
+gifts = []
+why = "덱에 맞는 팩 아무거나"
+
+[[pack]]
+floors = [15]
+best = 15
+names = ["영겁의 굴레"]
+gifts = []
+why = "원글 추천: 그나마 쉬움"
+
+[[avoid_pack]]
+name = "영겁의 굴레"
+floors = [11, 12, 13]
+why = "15층용으로 아껴 둠"
+
+[[avoid_pack]]
+name = "코드 퍼플"
+floors = [13, 14, 15]
+why = "층이 오를수록 어려움. 낮은 층 권장"
+
+[[gift]]
+name = "날개 모양 양초"
+must = true
+why = "새벽 3인을 진동 인격으로 만듦. 6번 새벽 사무소 해결사 싱클레어에 필수"
+
+[[gift]]
+name = "상납된 시가"
+must = true
+why = "엄지 3인이라 켜짐"
+
+[[gift]]
+name = "흑염 파이프"
+must = true
+why = "매 턴 공격 위력 증가 2 (1번 거미집 엄지 아비 로쟈)"
+
+[[gift]]
+name = "초정밀 시간 가속 장치"
+must = true
+why = "전용 효과 (1번 거미집 엄지 아비 로쟈)"
+
+[[gift]]
+name = "로열 젤리 퍼퓸"
+must = true
+why = "전용 효과 (6번 새벽 사무소 해결사 싱클레어)"
+
+[[gift]]
+name = "생강꽃 가지"
+why = "스킬 1·2·3 쓰면 신속·위력 쌓임"
+
+[[gift]]
+name = "만화경"
+why = "같은 소속 수만큼 공격 레벨"
+
+[[gift]]
+name = "달궈진 망치"
+why = "진동-작열 적에게 화상 부여"
+
+[[gift]]
+name = "긴급 부여형 수사관 배지"
+why = "편성 3번 효과 (새벽 사무소 대표 그레고르)"
+
+[[gift]]
+name = "워킹 베이스"
+why = "편성 3번 효과 (새벽 사무소 대표 그레고르)"
+
+[[gift]]
+name = "달궈진 놋쇠"
+why = "화상 위력 최댓값 증가"
+
+[[gift]]
+name = "백자연적"
+why = "1번 매 턴 신속 2"
+
+[[craft]]
+to = "회중시계： 타입 E"
+must = true
+why = "진동 5인 이상이라 켜짐"
+
+[[craft]]
+to = "회중시계： 타입 Y"
+must = true
+why = "진동 5인 이상이라 켜짐"
+
+[[craft]]
+to = "기쁜 봉제인형"
+must = true
+why = "정신력만큼 피해량 증가"
+
+[[craft]]
+to = "본국검보"
+why = "참격 내성 +0.3"
+
+[[craft]]
+to = "생강꽃, 안경 그리고 전해진 편지"
+why = "1~3번 강화"
+
+[[craft]]
+to = "제식 복장 - 리우 협회"
+why = "화상 Ⅳ"
+
+[[craft]]
+to = "데스페라도"
+why = "관통 Ⅳ"
+
+[[craft]]
+to = "고위험 작전용 장비"
+why = "범용 Ⅳ"
