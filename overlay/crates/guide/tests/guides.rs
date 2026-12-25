@@ -270,8 +270,7 @@ fn progress_survives_saving_and_new_runs_start_clean() {
     assert_eq!(Progress::from_text(&p.to_text(&data), &data), p);
     p.at_floor(1);
     assert_eq!(p.floor, 2);
-    let old = p.jump(1).unwrap();
-    assert_eq!((old.floor, old.owned.len()), (2, 1));
+    p.jump(1);
     assert_eq!((p.owned.len(), p.guide, p.lineup), (0, None, vec![3, 7]));
 }
 

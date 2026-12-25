@@ -254,6 +254,9 @@ pub struct Guide {
     pub fuse_all: bool,
     /// 덱 키워드 기프트를 보이는 대로 사는 덱인지.
     pub buy_all: bool,
+    /// 이 말로 시작하는 인격이 편성에 이만큼 있어야 이 덱이다. 핵심 한 명은 다른 덱에도 자주
+    /// 끼는 덱에 쓴다.
+    pub crowd: Option<(String, u8)>,
 }
 
 pub struct Member {
@@ -565,6 +568,10 @@ impl Data {
                     answers: Vec::new(),
                     fuse_all: r.yes(6),
                     buy_all: r.yes(7),
+                    crowd: match r.cell(8) {
+                        "" => None,
+                        name => Some((name.to_owned(), r.number(9)?)),
+                    },
                 }),
                 ("END", _) => break,
                 (kind, Some(g)) => match kind {

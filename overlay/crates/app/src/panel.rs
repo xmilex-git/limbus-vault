@@ -50,12 +50,14 @@ impl View<'_> {
     pub fn shape(&self) -> Shape {
         if self.open {
             Shape::Open
-        } else if self.progress.guide.is_none()
-            && matches!(
-                self.kind,
-                Kind::Formation | Kind::StartKeyword | Kind::Observe
-            )
-        {
+        } else if match self.kind {
+            // 앱이 정한 덱이면 편성 화면에서 바꿀 수 있게 후보를 같이 보여 준다.
+            Kind::Formation => {
+                self.progress.guide.is_none() || !self.progress.by_hand && self.progress.floor == 0
+            }
+            Kind::StartKeyword | Kind::Observe => self.progress.guide.is_none(),
+            _ => false,
+        } {
             Shape::Tray
         } else {
             Shape::Bar
@@ -198,7 +200,7 @@ fn bar(ui: &mut Ui, v: &View) -> (f32, f32) {
         }
         None => (
             "공략 선택 필요".into(),
-            "눌러서 선택. 편성 화면을 열면 자동 추천".into(),
+            "편성 화면을 열면 자동 선택. 눌러서 직접 선택".into(),
             Vec::new(),
         ),
     };
@@ -247,10 +249,10 @@ fn tray(ui: &mut Ui, v: &View) -> (f32, f32) {
             color,
         );
         let x = area.x + 16.0;
-        let name = ui.pen.measure(&g.deck, NAME, 190.0).0.min(190.0);
+        let name = ui.pen.measure(&g.deck, NAME, 170.0).0.min(170.0);
         ui.text(Rect::new(x, 11.0, name, 20.0), &g.deck, NAME, TEXT);
-        if i == 0 {
-            ui.pill(x + name + 7.0, 21.5, "추천", MINT);
+        if v.progress.guide == Some(fit.guide) {
+            ui.pill(x + name + 7.0, 21.5, "자동 선택", MINT);
         }
         let under = fit_text(ui, v.data, v.progress, fit, w - 76.0);
         ui.text(Rect::new(x, 31.0, w - 76.0, 17.0), &under, SMALL, DIM);
@@ -261,7 +263,9 @@ fn tray(ui: &mut Ui, v: &View) -> (f32, f32) {
 
 /// 편성이 얼마나 맞는지.
 pub fn grade(fit: &Fit) -> (&'static str, Color) {
-    if fit.core.0 == fit.core.1 {
+    if !fit.crowded() {
+        ("B", TIER_B)
+    } else if fit.core.0 == fit.core.1 {
         ("S", TIER_S)
     } else if fit.core.0 * 2 >= fit.core.1 && fit.core.0 > 0 {
         ("A", TIER_A)
@@ -279,6 +283,11 @@ pub fn fit_text(ui: &Ui, data: &Data, progress: &Progress, fit: &Fit, room: f32)
         .map(|m| data.identities[usize::from(m.identity)].name())
         .collect();
     let all = format!("{}/{}명", fit.all.0, fit.all.1);
+    if let Some((start, need)) = &data.guides[fit.guide].crowd
+        && !fit.crowded()
+    {
+        return format!("{start} 인격 {}/{need}명", fit.crowd.0);
+    }
     if let [one] = &absent[..] {
         let text = format!("없음: {one}");
         if ui.pen.measure(&text, SMALL, 2000.0).0 <= room {
@@ -730,7 +739,7 @@ fn choose(ui: &mut Ui, v: &View, area: &mut Rect) {
     let label = if known {
         "내 편성과 맞는 공략"
     } else {
-        "편성 화면을 열면 맞는 공략 추천함"
+        "편성 화면을 열면 맞는 공략을 자동 선택함"
     };
     head(ui, area, label);
     let list: Vec<(usize, Option<&Fit>)> = if known {

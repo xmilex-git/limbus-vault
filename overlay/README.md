@@ -123,7 +123,7 @@ cargo run --release -p packer
 - GitHub에서는 [overlay-pack](../.github/workflows/overlay-pack.yml) 작업이 보관함이 바뀔 때마다 `pack/`을 다시 만들어 **자동으로 커밋**함. push한 뒤에는 `git pull` 필요
 - 그림을 줄일 때 반올림이 운영체제마다 조금 달라서, Windows에서 묶어 올려도 GitHub가 한 번 더 커밋할 수 있음. 내용은 같음
 
-앱이 남기는 진행·설정·등반 기록·잘못 읽음은 저장 폴더의 `mephistopheles.db` 하나에 들어감. 예전 `.txt`·`.log` 파일은 처음 한 번 옮겨 담고 지우지 않음.
+앱이 남기는 진행·설정·잘못 읽음은 저장 폴더의 `mephistopheles.db` 하나에 들어감. 예전 `.txt`·`.log` 파일은 처음 한 번 옮겨 담고 지우지 않음. 등반은 지금 것 하나만 저장해서 껐다 켜도 이어지고, 지난 등반은 안 남김.
 
 ### 앱용 공략 파일
 
@@ -132,7 +132,8 @@ cargo run --release -p packer
 | 칸 | 내용 |
 | --- | --- |
 | `format`, `deck`, `level` | 1, 덱 이름, `15층` 같은 난이도 |
-| `core`, `keywords` | 핵심 인격, 덱 키워드 |
+| `core`, `keywords` | 핵심 인격, 덱 키워드. 편성에 핵심이 반 이상이면 그 덱 후보고, 제일 많이 겹치는 덱을 자동 선택함 |
+| `crowd` | 선택. `{ name = "거미집", count = 8 }`이면 이름이 `거미집`으로 시작하는 인격이 8명 이상일 때만 이 덱으로 봄. 핵심 한 명이 다른 덱에도 자주 끼는 덱에 씀 |
 | `fuse` | `"all"`은 덱 키워드 4단계를 전부 합성하는 덱, `"listed"`는 공략에 적힌 것만 |
 | `buy` | `"all"`은 덱 키워드 기프트를 보이는 대로 권함, `"listed"`는 공략에 적힌 것만 |
 | `start_keyword`, `start_gifts`, `notes` | 시작 키워드, 시작 기프트, 한 줄 메모들 |

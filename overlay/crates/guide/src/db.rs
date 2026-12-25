@@ -18,7 +18,7 @@ CREATE TABLE choice(event INTEGER, id INTEGER, step INTEGER, text TEXT, sins TEX
 CREATE TABLE bonus(event INTEGER, choice INTEGER, identity INTEGER, value INTEGER, PRIMARY KEY(event, choice, identity)) STRICT, WITHOUT ROWID;
 CREATE TABLE identity(id INTEGER PRIMARY KEY, title TEXT, sinner TEXT) STRICT;
 CREATE TABLE skill(identity INTEGER, slot INTEGER, sin TEXT, base INTEGER, coin INTEGER, coins INTEGER, base3 INTEGER, coin3 INTEGER, coins3 INTEGER, PRIMARY KEY(identity, slot)) STRICT, WITHOUT ROWID;
-CREATE TABLE guide(id INTEGER PRIMARY KEY, deck TEXT, level TEXT, keywords TEXT, start_keyword TEXT, start_gifts TEXT, fuse_all INTEGER, buy_all INTEGER) STRICT;
+CREATE TABLE guide(id INTEGER PRIMARY KEY, deck TEXT, level TEXT, keywords TEXT, start_keyword TEXT, start_gifts TEXT, fuse_all INTEGER, buy_all INTEGER, crowd TEXT, crowd_count INTEGER) STRICT;
 CREATE TABLE guide_note(guide INTEGER, text TEXT) STRICT;
 CREATE TABLE guide_member(guide INTEGER, identity INTEGER, skill TEXT, bench INTEGER, core INTEGER) STRICT;
 CREATE TABLE guide_plan(guide INTEGER, name TEXT, observe TEXT, why TEXT) STRICT;
@@ -166,7 +166,9 @@ pub fn save(data: &Data) -> Got<Vec<u8>> {
                 g.start_keyword,
                 joined(&g.start_gifts),
                 g.fuse_all,
-                g.buy_all
+                g.buy_all,
+                g.crowd.as_ref().map(|c| &c.0),
+                g.crowd.as_ref().map(|c| c.1)
             ],
         )?;
         for text in &g.notes {
@@ -404,7 +406,7 @@ fn read(db: &Connection, version: String) -> Result<Data, LoadError> {
     }
     let mut guides = all(
         db,
-        "SELECT deck, level, keywords, start_keyword, start_gifts, fuse_all, buy_all FROM guide ORDER BY id",
+        "SELECT deck, level, keywords, start_keyword, start_gifts, fuse_all, buy_all, crowd, crowd_count FROM guide ORDER BY id",
         [],
         |r| {
             Ok(Guide {
@@ -425,6 +427,7 @@ fn read(db: &Connection, version: String) -> Result<Data, LoadError> {
                 answers: Vec::new(),
                 fuse_all: r.get(5)?,
                 buy_all: r.get(6)?,
+                crowd: Option::zip(r.get(7)?, r.get(8)?),
             })
         },
     )?;

@@ -1,4 +1,4 @@
-//! 본 창을 그림으로 그려 본다. `home <나올 그림.png> <공략|상세|글|등반|기록|설정> [굴린 만큼] [뒤에 깔 그림]`
+//! 본 창을 그림으로 그려 본다. `home <나올 그림.png> <공략|상세|글|등반|설정> [굴린 만큼] [뒤에 깔 그림]`
 
 use std::path::Path;
 
@@ -6,7 +6,7 @@ use app::home;
 use app::state::State;
 use app::supply::Supply;
 use app::ui::{Act, Page, Ui};
-use guide::store::{Memory, Store};
+use guide::store::Memory;
 use platform::gdi::Canvas;
 use platform::glass::{Glass, Pane};
 use platform::paint::{Painter, Rect};
@@ -17,9 +17,7 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 fn main() {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut store = Memory::default();
-    let line = "2026-12-24 21:10:00\t거미집의 검 료슈 1인클 - 15층\t15\t레이크 월드;낙화\t안식처;찢어진 피주머니";
-    store.append(app::state::RUNS, line).unwrap();
+    let store = Memory::default();
     let supply = Supply::built_in();
     let icons = supply.icons.clone();
     let mut state = State::new(Box::new(store), supply, String::new);
@@ -43,7 +41,6 @@ fn main() {
         .collect();
     state.page = match args[1].as_str() {
         "등반" => Page::Run,
-        "기록" => Page::Log,
         "설정" => Page::Settings,
         _ => Page::Guides,
     };

@@ -68,6 +68,11 @@ fn main() {
         }
     }
     let fits = suggest(&data, &progress.lineup);
+    // 덱 자리에 "자동"이라고 쓰면 앱처럼 편성을 보고 정한다.
+    progress.by_hand = args[2] != "자동";
+    if !progress.by_hand {
+        progress.guide = fits.first().filter(|f| f.is_deck()).map(|f| f.guide);
+    }
     let tips = progress.guide.map(|g| {
         let advisor = Advisor {
             data: &data,

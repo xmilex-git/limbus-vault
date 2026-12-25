@@ -43,7 +43,6 @@ pub mod sign {
     pub const HOME: &str = "\u{E80F}";
     pub const BOOK: &str = "\u{E8F1}";
     pub const FLAG: &str = "\u{E7C1}";
-    pub const CLOCK: &str = "\u{E81C}";
     pub const GEAR: &str = "\u{E713}";
     pub const EYE: &str = "\u{E890}";
     pub const MINUS: &str = "\u{E738}";
@@ -55,7 +54,6 @@ pub mod sign {
 pub enum Page {
     Guides,
     Run,
-    Log,
     Settings,
 }
 

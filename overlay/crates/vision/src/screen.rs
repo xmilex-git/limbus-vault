@@ -178,6 +178,8 @@ enum Ink {
     Red,
     /// 노란 정도만 남긴다. 그림 위의 샛노란 글자.
     Yellow,
+    /// 인격 이름의 글자색에 가까운 것만 남기고, 넓적한 글꼴이라 세로로 이만큼(%) 늘린다.
+    Name(u16),
 }
 
 /// 제목이 나오는 자리. 자리마다 따로 읽어야 옆의 큰 숫자나 무늬에 방해받지 않는다.
@@ -717,7 +719,10 @@ impl Look<'_> {
                     self.frame.crop(*area, zoom / self.layout.scale)
                 };
                 apply(ink, &mut piece);
-                piece
+                match ink {
+                    Ink::Name(percent) => taller(&piece, percent),
+                    _ => piece,
+                }
             })
             .collect();
         let width = pieces.iter().map(|p| p.width).max().unwrap_or(0) as usize + GAP * 2;
@@ -946,10 +951,73 @@ impl Look<'_> {
         )
     }
 
+    /// 획이 굵고 줄이 바짝 붙어 있어 통째로는 못 읽는 이름이 있다. 한 줄씩 따로 읽고, 시도마다 잘
+    /// 읽힌 줄이 다르니 줄끼리 골라 맞춘다.
+    fn names_by_line(
+        &mut self,
+        slots: &[Slot],
+        found: &mut [Option<(Match, String)>],
+        find: impl Fn(usize, &str) -> Option<Match>,
+    ) {
+        let mut reads: Vec<[Vec<String>; 3]> = vec![Default::default(); slots.len()];
+        for (zoom, percent) in [(1.2, 130), (1.5, 150), (0.7, 115), (1.2, 150)] {
+            let left: Vec<usize> = (0..slots.len())
+                .filter(|&i| !found[i].as_ref().is_some_and(|(m, _)| m.sure()))
+                .collect();
+            if left.is_empty() {
+                break;
+            }
+            let lines: Vec<Area> = left
+                .iter()
+                .flat_map(|&i| layout::name_lines(&slots[i]))
+                .collect();
+            let texts = self.read_cells(&lines, zoom, Ink::Name(percent));
+            for (&i, text) in left.iter().zip(texts.as_chunks::<3>().0) {
+                for (all, t) in reads[i].iter_mut().zip(text) {
+                    all.push(t.clone());
+                }
+                let [top, middle, bottom] = &reads[i];
+                for a in top {
+                    for b in middle {
+                        for c in bottom {
+                            let text = [a.as_str(), b, c].join(" ");
+                            if let Some(m) = find(i, &text)
+                                && found[i].as_ref().is_none_or(|(old, _)| m.score > old.score)
+                            {
+                                found[i] = Some((m, text));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn formation(&mut self) -> Vec<Item> {
         let seer = self.seer;
         let slots: Vec<Slot> = layout::formation().collect();
-        let found = self.names(
+        let find = |sinner: usize, text: &str| {
+            let key = Key::new(text);
+            let mut scores: Vec<(f32, u16)> = seer
+                .identities
+                .iter()
+                .enumerate()
+                .filter(|(_, (s, _))| usize::from(*s) == sinner)
+                .map(|(i, (_, name))| {
+                    (
+                        similarity(name, &key).max(contained(name, &key) - 0.08),
+                        i as u16,
+                    )
+                })
+                .collect();
+            scores.sort_by(|a, b| b.0.total_cmp(&a.0));
+            Some(Match {
+                id: scores.first()?.1,
+                score: scores[0].0,
+                margin: scores[0].0 - scores.get(1).map_or(0.0, |s| s.0),
+            })
+        };
+        let mut found = self.names(
             &slots,
             &[
                 (1.6, Ink::Yellow),
@@ -960,28 +1028,9 @@ impl Look<'_> {
                 (2.0, Ink::Plain),
                 (0.8, Ink::Yellow),
             ],
-            |sinner, text| {
-                let key = Key::new(text);
-                let mut scores: Vec<(f32, u16)> = seer
-                    .identities
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (s, _))| usize::from(*s) == sinner)
-                    .map(|(i, (_, name))| {
-                        (
-                            similarity(name, &key).max(contained(name, &key) - 0.08),
-                            i as u16,
-                        )
-                    })
-                    .collect();
-                scores.sort_by(|a, b| b.0.total_cmp(&a.0));
-                Some(Match {
-                    id: scores.first()?.1,
-                    score: scores[0].0,
-                    margin: scores[0].0 - scores.get(1).map_or(0.0, |s| s.0),
-                })
-            },
+            find,
         );
+        self.names_by_line(&slots, &mut found, find);
         slots
             .iter()
             .zip(found)
@@ -1330,12 +1379,43 @@ fn brightness(piece: &Frame) -> u8 {
     0
 }
 
+/// 세로로만 `percent`%로 늘린다.
+fn taller(piece: &Frame, percent: u16) -> Frame {
+    let line = piece.width as usize * 4;
+    let rows = piece.height as usize;
+    let height = rows * usize::from(percent) / 100;
+    let mut pixels = Vec::with_capacity(line * height);
+    for y in 0..height {
+        let at = (y as f32 + 0.5) * 100.0 / f32::from(percent) - 0.5;
+        let at = at.clamp(0.0, rows as f32 - 1.0);
+        let (above, part) = (at as usize, at.fract());
+        let below = (above + 1).min(rows - 1);
+        for x in 0..line {
+            let of = |row: usize| f32::from(piece.pixels[row * line + x]);
+            pixels.push((of(above) * (1.0 - part) + of(below) * part) as u8);
+        }
+    }
+    Frame {
+        width: piece.width,
+        height: height as u32,
+        pixels,
+    }
+}
+
 fn apply(ink: Ink, piece: &mut Frame) {
     let grey: Option<fn(&[u8]) -> u8> = match ink {
         Ink::Plain | Ink::Soft => return,
         Ink::Bright => None,
         Ink::Blue => Some(|p| p[0]),
         Ink::Red => Some(|p| p[2]),
+        Ink::Name(_) => Some(|p| {
+            // 글자는 거의 한 색이고, 테두리 장식은 더 밝거나 어둡다.
+            let off = p[0]
+                .abs_diff(1)
+                .max(p[1].abs_diff(198))
+                .max(p[2].abs_diff(252));
+            255u8.saturating_sub(off.saturating_mul(3))
+        }),
         Ink::Yellow => Some(|p| p[1].min(p[2]).saturating_sub(p[0]).saturating_sub(40)),
     };
     if let Some(grey) = grey {

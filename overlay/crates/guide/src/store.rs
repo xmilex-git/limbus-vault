@@ -34,14 +34,16 @@ CREATE TABLE doc(name TEXT PRIMARY KEY, text TEXT NOT NULL) STRICT, WITHOUT ROWI
 CREATE TABLE log(id INTEGER PRIMARY KEY, name TEXT NOT NULL, line TEXT NOT NULL) STRICT;
 CREATE INDEX log_name ON log(name, id);
 CREATE TABLE blob(name TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT;
-PRAGMA user_version = 1;
 ";
+
+/// 예전에 지난 등반을 남기던 이름. 이제 안 남기므로 있던 것도 지운다.
+const PAST_RUNS: &str = "등반 기록";
 
 impl Sqlite {
     pub const FILE: &str = "mephistopheles.db";
 
     /// 폴더의 데이터베이스를 연다. 없으면 만들고, 예전에 파일로 남긴 기록이 있으면 옮겨 담는다.
-    /// 예전 파일은 건드리지 않는다.
+    /// 예전 파일은 지난 등반만 지우고 건드리지 않는다.
     pub fn open(folder: &Path) -> io::Result<Self> {
         fs::create_dir_all(folder)?;
         let mut db = Connection::open(folder.join(Self::FILE)).map_err(io::Error::other)?;
@@ -58,6 +60,11 @@ impl Sqlite {
         if version == 0 {
             t.execute_batch(TABLES)?;
             Self::bring_files(&t, folder)?;
+        }
+        if version < 2 {
+            t.execute("DELETE FROM log WHERE name = ?", [PAST_RUNS])?;
+            t.pragma_update(None, "user_version", 2)?;
+            let _ = fs::remove_file(folder.join(format!("{PAST_RUNS}.log")));
         }
         t.commit()
     }
@@ -132,7 +139,7 @@ impl Store for Sqlite {
     }
 }
 
-/// 폴더 하나에 파일로 둔다. `진행.txt`, `등반 기록.log`, 덩어리는 이름 그대로.
+/// 폴더 하나에 파일로 둔다. `진행.txt`, `잘못 읽음.log`, 덩어리는 이름 그대로.
 pub struct Files(PathBuf);
 
 impl Files {
@@ -244,19 +251,19 @@ mod tests {
     fn keeps_the_promises<S: Store>(open: impl Fn(Option<S>) -> S) {
         let mut s = open(None);
         assert_eq!(s.load("진행").unwrap(), None);
-        assert!(s.lines("등반 기록").unwrap().is_empty());
+        assert!(s.lines("잘못 읽음").unwrap().is_empty());
         s.save("진행", "층\t3\n").unwrap();
         s.save("진행", "층\t4\n").unwrap();
         s.save("설정", "").unwrap();
-        s.append("등반 기록", "하나").unwrap();
-        s.append("등반 기록", "둘\t2").unwrap();
+        s.append("잘못 읽음", "하나").unwrap();
+        s.append("잘못 읽음", "둘\t2").unwrap();
         assert_eq!(s.get("잘못 읽음: 1/2.png").unwrap(), None);
         s.put("잘못 읽음: 1/2.png", b"\0\x01").unwrap();
         let s = open(Some(s));
         assert_eq!(s.get("잘못 읽음: 1/2.png").unwrap().unwrap(), b"\0\x01");
         assert_eq!(s.load("진행").unwrap().as_deref(), Some("층\t4\n"));
         assert_eq!(s.load("설정").unwrap().as_deref(), Some(""));
-        assert_eq!(s.lines("등반 기록").unwrap(), ["하나", "둘\t2"]);
+        assert_eq!(s.lines("잘못 읽음").unwrap(), ["하나", "둘\t2"]);
     }
 
     #[test]
@@ -283,19 +290,42 @@ mod tests {
         let folder = folder("move");
         let mut old = Files::open(folder.clone()).unwrap();
         old.save("진행", "층\t4\n").unwrap();
-        old.append("등반 기록", "하나").unwrap();
-        old.append("등반 기록", "둘").unwrap();
+        old.append("잘못 읽음", "하나").unwrap();
+        old.append("잘못 읽음", "둘").unwrap();
         old.put("그림.png", b"\x01").unwrap();
         let mut s = Sqlite::open(&folder).unwrap();
         assert_eq!(s.load("진행").unwrap().as_deref(), Some("층\t4\n"));
-        assert_eq!(s.lines("등반 기록").unwrap(), ["하나", "둘"]);
+        assert_eq!(s.lines("잘못 읽음").unwrap(), ["하나", "둘"]);
         assert_eq!(s.get("그림.png").unwrap().as_deref(), Some(&b"\x01"[..]));
         s.save("진행", "층\t5\n").unwrap();
         drop(s);
         let s = Sqlite::open(&folder).unwrap();
         assert_eq!(s.load("진행").unwrap().as_deref(), Some("층\t5\n"));
-        assert_eq!(s.lines("등반 기록").unwrap().len(), 2);
+        assert_eq!(s.lines("잘못 읽음").unwrap().len(), 2);
         assert_eq!(old.load("진행").unwrap().as_deref(), Some("층\t4\n"));
+        drop(s);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn past_runs_are_thrown_away() {
+        let folder = folder("past");
+        let mut old = Files::open(folder.clone()).unwrap();
+        old.append(PAST_RUNS, "하나").unwrap();
+        old.append("잘못 읽음", "둘").unwrap();
+        old.save("진행", "층\t4\n").unwrap();
+        let s = Sqlite::open(&folder).unwrap();
+        assert!(s.lines(PAST_RUNS).unwrap().is_empty());
+        assert!(old.lines(PAST_RUNS).unwrap().is_empty());
+        // 앞 판이 만든 데이터베이스에 든 것도.
+        s.0.pragma_update(None, "user_version", 1).unwrap();
+        s.put_row("INSERT INTO log(name, line) VALUES(?, '셋')", [PAST_RUNS])
+            .unwrap();
+        drop(s);
+        let s = Sqlite::open(&folder).unwrap();
+        assert!(s.lines(PAST_RUNS).unwrap().is_empty());
+        assert_eq!(s.lines("잘못 읽음").unwrap(), ["둘"]);
+        assert_eq!(s.load("진행").unwrap().as_deref(), Some("층\t4\n"));
         drop(s);
         fs::remove_dir_all(folder).unwrap();
     }

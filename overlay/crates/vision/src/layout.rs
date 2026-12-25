@@ -151,6 +151,12 @@ pub fn formation() -> impl Iterator<Item = Slot> {
     })
 }
 
+/// 편성 화면의 이름은 아래에 맞춰 많아야 세 줄이다. 위에서부터 한 줄씩.
+pub fn name_lines(slot: &Slot) -> [Area; 3] {
+    let a = slot.name;
+    [6, 39, 71].map(|y| Area::new(a.x, a.y + y, a.width - 8, 32))
+}
+
 /// 합성·판매·강화 화면의 보유 기프트 격자가 시작되는 열들.
 pub const GRID_COLUMNS: [i32; 5] = [1367, 1550, 1734, 1917, 2101];
 /// 합성 화면만 간격이 조금 넓다.

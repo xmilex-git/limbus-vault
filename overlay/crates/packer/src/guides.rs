@@ -14,6 +14,8 @@ struct File {
     deck: String,
     level: String,
     core: Vec<String>,
+    /// 이 덱으로 보려면 편성에 있어야 하는 무리.
+    crowd: Option<Crowd>,
     keywords: Vec<String>,
     fuse: Range,
     buy: Range,
@@ -38,6 +40,14 @@ struct File {
     avoid_craft: Vec<Craft>,
     #[serde(default)]
     event: Vec<Event>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Crowd {
+    /// 인격 이름의 앞말.
+    name: String,
+    count: u8,
 }
 
 /// 덱 키워드 것을 다 챙기는지, 공략에 적힌 것만 챙기는지.
@@ -228,8 +238,18 @@ fn one(file: File, body: &mut String, mut check: Check) {
     let mut line = |text: String| writeln!(body, "{text}").unwrap();
 
     let start = check.gifts(&file.start_gifts);
+    let crowd = file.crowd.as_ref().map_or(String::new(), |c| {
+        let known = check.names.sinners_with(&c.name);
+        if c.name.is_empty() || c.count == 0 || known < usize::from(c.count) {
+            check.bad(format_args!(
+                "「{}」 인격은 {known}명인데 {}명을 찾음",
+                c.name, c.count
+            ));
+        }
+        format!("{}\t{}", c.name, c.count)
+    });
     line(format!(
-        "D\t{}\t{}\t{}\t{}\t{start}\t{}\t{}",
+        "D\t{}\t{}\t{}\t{}\t{start}\t{}\t{}\t{crowd}",
         file.deck,
         file.level,
         file.keywords.join(";"),

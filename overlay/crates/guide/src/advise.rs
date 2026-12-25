@@ -622,6 +622,18 @@ pub struct Fit {
     pub core: (u8, u8),
     /// (맞은 인격, 전체 인격)
     pub all: (u8, u8),
+    /// (무리에 드는 인격, 필요한 수). 그런 조건이 없는 덱은 둘 다 0이다.
+    pub crowd: (u8, u8),
+}
+
+impl Fit {
+    /// 이 덱이라고 봐도 되는지. 핵심이 반은 있고 무리도 찼다.
+    pub fn is_deck(&self) -> bool {
+        self.crowded() && self.core.0 > 0 && self.core.0 * 2 >= self.core.1
+    }
+    pub fn crowded(&self) -> bool {
+        self.crowd.0 >= self.crowd.1
+    }
 }
 
 /// 편성 12명과 겹치는 순서로 공략 셋. 핵심 인격이 먼저다.
@@ -643,13 +655,18 @@ pub fn suggest(data: &Data, lineup: &[u16]) -> Vec<Fit> {
                 guide,
                 core: count(true),
                 all: count(false),
+                crowd: g.crowd.as_ref().map_or((0, 0), |(start, need)| {
+                    let title = |i: &&u16| &data.identities[usize::from(**i)].title;
+                    let hit = lineup.iter().filter(|i| title(i).starts_with(start));
+                    (hit.count() as u8, *need)
+                }),
             }
         })
         .collect();
-    // 핵심이 다 있는 공략이 맨 앞, 그다음 핵심 비율, 그다음 겹치는 수.
+    // 무리가 안 찬 덱은 맨 뒤. 핵심이 다 있는 공략이 맨 앞, 그다음 핵심 비율, 그다음 겹치는 수.
     fits.sort_by_key(|f| {
         let ratio = u32::from(f.core.0) * 100 / u32::from(f.core.1.max(1));
-        std::cmp::Reverse((ratio == 100, ratio, f.all.0))
+        std::cmp::Reverse((f.crowded(), ratio, f.all.0))
     });
     fits.truncate(3);
     fits

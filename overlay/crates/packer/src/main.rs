@@ -46,6 +46,13 @@ impl Names {
         };
         self.identities.iter().any(same)
     }
+
+    /// 이름이 이 말로 시작하는 인격이 있는 수감자 수. 한 수감자는 한 자리뿐이다.
+    fn sinners_with(&self, start: &str) -> usize {
+        let named = self.identities.iter().filter(|i| i.0.starts_with(start));
+        let sinners: std::collections::HashSet<&str> = named.map(|i| i.1.as_str()).collect();
+        sinners.len()
+    }
 }
 
 fn table(path: &Path, problems: &mut Problems) -> Vec<Vec<String>> {

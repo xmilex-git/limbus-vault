@@ -16,7 +16,6 @@ use crate::ui::{Act, Page, Tab};
 
 const PROGRESS: &str = "진행";
 const SETTINGS: &str = "설정";
-pub const RUNS: &str = "등반 기록";
 const MISTAKES: &str = "잘못 읽음";
 /// 편성에서 이만큼은 읽혀야 믿는다.
 const ENOUGH: usize = 5;
@@ -116,6 +115,7 @@ impl State {
             new_version: None,
         };
         s.fits = suggest(&s.supply.data, &s.progress.lineup);
+        s.recognise();
         s
     }
 
@@ -159,13 +159,6 @@ impl State {
         self.store.as_mut()
     }
 
-    /// 지난 등반들. 새것이 앞이다.
-    pub fn runs(&self) -> Vec<String> {
-        let mut all = self.store.lines(RUNS).unwrap_or_default();
-        all.reverse();
-        all
-    }
-
     pub fn say(&mut self, text: impl Into<String>) {
         self.notice = Some(text.into());
     }
@@ -190,30 +183,41 @@ impl State {
         self.keep_settings();
     }
 
-    /// 옛 등반을 기록에 남기고 비운다. 이번에 새로 고른 공략만 이어서 쓴다.
+    /// 옛 등반을 비운다. 지난 등반은 남기지 않는다. 이번에 새로 고른 공략만 이어서 쓴다.
     fn start_over(&mut self) {
         let chosen = self
             .fresh
             .then_some((self.progress.guide, self.progress.plan));
-        let old = self.progress.restart();
+        self.progress.restart();
         if let Some((guide, plan)) = chosen {
             (self.progress.guide, self.progress.plan) = (guide, plan);
+            self.progress.by_hand = true;
         }
+        self.recognise();
         self.coming = Default::default();
         self.rolled = Default::default();
-        self.log_run(&old);
         self.say("새 등반 시작함");
     }
 
-    fn log_run(&mut self, old: &Progress) {
-        // 1층 팩도 안 고르고 나온 것은 리세다. 남길 것이 없다.
-        if old.floor == 0 || old.floor == 1 && old.visited.is_empty() {
+    /// 편성과 제일 많이 겹치는 덱을 고른다. 사용자가 직접 골랐으면 그대로 두고, 이미 오르는 중이면
+    /// 고른 것이 없을 때만 한다.
+    fn recognise(&mut self) {
+        let p = &self.progress;
+        if p.by_hand || p.guide.is_some() && p.floor > 0 || p.lineup.is_empty() {
             return;
         }
-        let line = old.summary(&self.supply.data, &(self.clock)());
-        if self.store.append(RUNS, &line).is_err() {
-            self.say("등반 기록 저장 실패");
+        let best = self.fits.first().filter(|f| f.is_deck()).map(|f| f.guide);
+        if best != p.guide {
+            self.follow(best);
         }
+    }
+
+    fn follow(&mut self, guide: Option<usize>) {
+        let plans = |g: usize| !self.data().guides[g].plans.is_empty();
+        let plan = guide.filter(|g| plans(*g)).map(|_| 0);
+        self.progress.guide = guide;
+        self.progress.fuse_all = None;
+        self.progress.plan = plan;
     }
 
     /// 화면을 읽었다. 믿기 어려운 층이라 한 번 더 봐야 하면 참을 돌려준다.
@@ -285,9 +289,14 @@ impl State {
         }
         match screen.kind {
             Kind::Formation => {
-                let lineup: Vec<u16> = sure()
-                    .filter_map(|w| match w {
-                        What::Identity(i) => Some(*i),
+                // 가려져서 흐리게 읽힌 이름이라도 아까 본 인격 그대로면 빼지 않는다.
+                let lineup: Vec<u16> = screen
+                    .items
+                    .iter()
+                    .filter_map(|item| match item.what {
+                        What::Identity(i) if item.sure || self.progress.lineup.contains(&i) => {
+                            Some(i)
+                        }
                         _ => None,
                     })
                     .collect();
@@ -295,6 +304,7 @@ impl State {
                     self.progress.lineup = lineup;
                     self.fits = suggest(&data, &self.progress.lineup);
                 }
+                self.recognise();
             }
             Kind::Map if !doubtful && self.progress.floor > 0 => {
                 for w in sure() {
@@ -387,10 +397,9 @@ impl State {
         match act {
             Act::Choose(g) => {
                 if self.progress.guide != Some(g) {
-                    self.progress.guide = Some(g);
-                    self.progress.fuse_all = None;
-                    self.progress.plan = (!self.data().guides[g].plans.is_empty()).then_some(0);
+                    self.follow(Some(g));
                 }
+                self.progress.by_hand = true;
                 self.fresh = self.progress.floor == 0;
                 self.open = false;
                 self.tab = Tab::Now;
@@ -561,6 +570,7 @@ impl State {
         self.progress = Progress::from_text(&text, &supply.data);
         self.supply = supply;
         self.fits = suggest(&self.supply.data, &self.progress.lineup);
+        self.recognise();
         self.looking = None;
         // 화면에서 읽은 번호도 옛 데이터의 것이다. 곧 다시 읽는다.
         self.rest();
@@ -648,13 +658,91 @@ mod tests {
         assert_eq!(s.progress.floor, 1);
         assert!(!s.seen(screen(Kind::Map, Some(7), &[])));
         assert_eq!(s.progress.floor, 7);
-        // 시작 화면이 두 번 보이면 새 등반이고, 옛 등반은 기록에 남는다.
+        // 시작 화면이 두 번 보이면 새 등반이고, 옛 등반은 남지 않는다.
         assert!(s.seen(screen(Kind::StartKeyword, None, &[])));
         assert!(!s.seen(screen(Kind::StartKeyword, None, &[])));
         assert_eq!(s.progress.floor, 0);
         assert_eq!(s.progress.guide, None);
-        assert_eq!(s.runs().len(), 1);
-        assert!(s.runs()[0].contains("\t7\t"));
+        assert!(s.progress.visited.is_empty());
+    }
+
+    fn deck(s: &State, name: &str) -> usize {
+        let all = &s.data().guides;
+        all.iter().position(|g| g.deck.starts_with(name)).unwrap()
+    }
+
+    /// 덱 이름으로 시작하는 공략의 인격으로 채운 편성 화면.
+    fn lineup(s: &State, deck_name: &str, take: usize) -> Vec<What> {
+        let members = &s.data().guides[deck(s, deck_name)].members;
+        let ids = members.iter().take(take).map(|m| m.identity);
+        ids.map(What::Identity).collect()
+    }
+
+    #[test]
+    fn the_deck_is_recognised_from_the_lineup() {
+        let mut s = state();
+        let see = |s: &mut State, items: &[What]| {
+            s.seen(screen(Kind::Formation, None, items));
+            s.progress.guide
+        };
+        for name in ["르루주", "중지덱", "네오", "르누아르", "정통"] {
+            let items = lineup(&s, name, 12);
+            assert_eq!(see(&mut s, &items), Some(deck(&s, name)), "{name}");
+            assert!(s.progress.plan.is_some() && !s.progress.by_hand);
+        }
+        // 직접 고른 것은 편성이 달라져도 그대로다.
+        s.act(Act::Choose(deck(&s, "중지덱")));
+        let items = lineup(&s, "르루주", 12);
+        assert_eq!(see(&mut s, &items), Some(deck(&s, "중지덱")));
+        // 새 등반이면 다시 편성을 본다.
+        s.progress.floor = 3;
+        s.act(Act::NewRun);
+        assert_eq!(s.progress.guide, Some(deck(&s, "르루주")));
+        // 오르는 중에는 안 바꾼다.
+        s.progress.floor = 1;
+        let items = lineup(&s, "정통", 12);
+        assert_eq!(see(&mut s, &items), Some(deck(&s, "르루주")));
+    }
+
+    #[test]
+    fn one_famous_identity_is_not_a_whole_deck() {
+        let mut s = state();
+        let solo = Some(deck(&s, "거미집"));
+        let data = s.supply.data.clone();
+        // 거미집 인격을 수감자마다 한 명씩. 거미집의 검 료슈가 맨 앞이다.
+        let mut web: Vec<u16> = vec![
+            data.identities
+                .iter()
+                .position(|i| i.title == "거미집의 검")
+                .unwrap() as u16,
+        ];
+        for (i, who) in data.identities.iter().enumerate() {
+            let taken = |w: &u16| data.identities[usize::from(*w)].sinner == who.sinner;
+            if who.title.starts_with("거미집") && !web.iter().any(taken) {
+                web.push(i as u16);
+            }
+        }
+        // 나머지 자리는 어느 공략에도 없는 인격으로 채운다.
+        let used = |i: u16| {
+            data.guides
+                .iter()
+                .any(|g| g.members.iter().any(|m| m.identity == i))
+        };
+        let rest: Vec<u16> = (0..data.identities.len() as u16)
+            .filter(|i| !used(*i))
+            .take(12)
+            .collect();
+        for (n, want) in [(1, false), (7, false), (8, true), (9, true)] {
+            let ids = web.iter().take(n).chain(rest.iter().take(12 - n));
+            let items: Vec<What> = ids.map(|i| What::Identity(*i)).collect();
+            s.seen(screen(Kind::Formation, None, &items));
+            assert_eq!(s.progress.guide == solo, want, "{n}명");
+        }
+        // 거미집의 검 료슈가 낀 르루주덱.
+        let mut items = lineup(&s, "르루주", 6);
+        items.push(What::Identity(web[0]));
+        s.seen(screen(Kind::Formation, None, &items));
+        assert_eq!(s.progress.guide, Some(deck(&s, "르루주")));
     }
 
     fn picking(s: &State, kind: Kind, names: &[&str]) -> Screen {
@@ -707,12 +795,29 @@ mod tests {
         assert!(!s.seen(entry()));
         assert_eq!((s.progress.guide, s.progress.floor), (None, 0));
         assert!(s.progress.owned.is_empty());
-        assert!(s.runs().is_empty(), "리세는 기록에 안 남긴다");
         // 새로 고른 공략은 남는다.
         s.act(Act::Choose(1));
         assert!(!s.seen(entry()));
         s.seen(screen(Kind::StartKeyword, None, &[]));
         assert_eq!(s.progress.guide, Some(1));
+    }
+
+    #[test]
+    fn a_covered_name_stays_in_the_lineup() {
+        let mut s = state();
+        let all: Vec<What> = (0..6).map(What::Identity).collect();
+        s.seen(screen(Kind::Formation, None, &all));
+        assert_eq!(s.progress.lineup.len(), 6);
+        let mut covered = screen(Kind::Formation, None, &all);
+        covered.items[5].sure = false;
+        s.seen(covered);
+        assert_eq!(s.progress.lineup.len(), 6);
+        // 처음 보는 인격은 확실해야 넣는다.
+        let mut other = screen(Kind::Formation, None, &all);
+        other.items[5].what = What::Identity(9);
+        other.items[5].sure = false;
+        s.seen(other);
+        assert_eq!(s.progress.lineup, [0, 1, 2, 3, 4]);
     }
 
     #[test]
@@ -757,10 +862,6 @@ mod tests {
     #[test]
     fn a_shop_marks_every_gift_worth_buying() {
         let mut s = state();
-        let deck = |s: &State, name: &str| {
-            let mut all = s.data().guides.iter();
-            all.position(|g| g.deck.starts_with(name)).unwrap()
-        };
         s.act(Act::Choose(deck(&s, "르누아르")));
         let sold = s.data().gift_id("극독성 외피").unwrap();
         let shelf: Vec<What> = ["모조발전기", "순찰용 손전등", "흔들리는 술통"]

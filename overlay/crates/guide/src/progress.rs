@@ -8,6 +8,8 @@ use crate::data::{Data, GiftId, PackId};
 pub struct Progress {
     /// 고른 공략 번호.
     pub guide: Option<usize>,
+    /// 사용자가 직접 골랐다. 아니면 편성을 보고 앱이 정한 것이다.
+    pub by_hand: bool,
     /// 고른 관측 세트 번호.
     pub plan: Option<u8>,
     /// 0이면 아직 시작 전.
@@ -47,20 +49,20 @@ impl Progress {
         self.floor != 0 && floor != self.floor && floor != self.floor + 1
     }
 
-    /// 두 번 봐도 이 층이다. 1층이면 새 등반이라 옛 기록을 돌려준다.
-    pub fn jump(&mut self, floor: u8) -> Option<Progress> {
-        let old = (floor == 1 && self.floor > 1).then(|| self.restart());
+    /// 두 번 봐도 이 층이다. 1층이면 새 등반이다.
+    pub fn jump(&mut self, floor: u8) {
+        if floor == 1 && self.floor > 1 {
+            self.restart();
+        }
         self.floor = floor;
-        old
     }
 
     /// 새 등반을 시작한다. 편성만 이어서 쓴다.
-    pub fn restart(&mut self) -> Progress {
-        let fresh = Progress {
-            lineup: self.lineup.clone(),
+    pub fn restart(&mut self) {
+        *self = Progress {
+            lineup: std::mem::take(&mut self.lineup),
             ..Progress::default()
         };
-        std::mem::replace(self, fresh)
     }
 
     pub fn picked(&mut self, pack: PackId) {
@@ -103,6 +105,9 @@ impl Progress {
         if let Some(g) = self.guide.and_then(|g| data.guides.get(g)) {
             let _ = writeln!(out, "공략\t{}\t{}", g.deck, g.level);
         }
+        if self.by_hand {
+            out.push_str("직접\n");
+        }
         if let Some(p) = self.plan {
             let _ = writeln!(out, "안\t{p}");
         }
@@ -138,6 +143,7 @@ impl Progress {
                         .iter()
                         .position(|g| g.deck == deck && g.level == level);
                 }
+                ["직접"] => p.by_hand = true,
                 ["안", n] => p.plan = n.parse().ok(),
                 ["층", n] => p.floor = n.parse().unwrap_or(0),
                 ["팩", floor, name] => {
@@ -164,31 +170,8 @@ impl Progress {
         }
         if p.guide.is_none() {
             p.plan = None;
+            p.by_hand = false;
         }
         p
-    }
-
-    /// 등반 기록 한 줄: 시각, 공략, 도달한 층, 팩들, 기프트들.
-    pub fn summary(&self, data: &Data, when: &str) -> String {
-        let guide = self
-            .guide
-            .and_then(|g| data.guides.get(g))
-            .map_or(String::new(), |g| format!("{} - {}", g.deck, g.level));
-        let packs: Vec<&str> = self
-            .visited
-            .iter()
-            .map(|(_, p)| data.pack(*p).name.as_str())
-            .collect();
-        let gifts: Vec<&str> = self
-            .owned
-            .iter()
-            .map(|g| data.gift(*g).name.as_str())
-            .collect();
-        format!(
-            "{when}\t{guide}\t{}\t{}\t{}",
-            self.floor,
-            packs.join(";"),
-            gifts.join(";")
-        )
     }
 }

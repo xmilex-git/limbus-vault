@@ -72,7 +72,6 @@ pub fn paint(ui: &mut Ui, s: &State, size: (f32, f32), scroll: f32, solid: bool)
             (Page::Guides, Some(g)) => guide(ui, s, g, &mut area),
             (Page::Guides, None) => guides(ui, s, &mut area),
             (Page::Run, _) => run(ui, s, &mut area),
-            (Page::Log, _) => log(ui, s, &mut area),
             (Page::Settings, _) => settings(ui, s, &mut area),
         }
         ui.tall = area.y - start + 14.0;
@@ -145,7 +144,6 @@ fn sidebar(ui: &mut Ui, s: &State, area: Rect) {
     let pages = [
         (Page::Guides, sign::BOOK, "공략"),
         (Page::Run, sign::FLAG, "이번 등반"),
-        (Page::Log, sign::CLOCK, "지난 등반"),
         (Page::Settings, sign::GEAR, "설정"),
     ];
     for (page, symbol, label) in pages {
@@ -277,7 +275,6 @@ fn header(ui: &mut Ui, s: &State, mut area: Rect) {
         }
         (Page::Guides, None) => "공략",
         (Page::Run, _) => "이번 등반",
-        (Page::Log, _) => "지난 등반",
         (Page::Settings, _) => "설정",
     };
     ui.text(area, title, TITLE, TEXT);
@@ -326,9 +323,9 @@ fn card(ui: &Ui, area: &mut Rect, h: f32) -> Rect {
 fn guides(ui: &mut Ui, s: &State, area: &mut Rect) {
     let known = !s.progress.lineup.is_empty();
     let hint = if known {
-        "게임에서 읽은 편성과 잘 맞는 순서."
+        "게임에서 읽은 편성과 잘 맞는 순서. 맨 앞 덱을 자동 선택하고, 직접 고르면 그것을 씀."
     } else {
-        "게임에서 편성 화면을 열면 잘 맞는 공략 추천함."
+        "게임에서 편성 화면을 열면 잘 맞는 공략을 자동 선택함."
     };
     ui.para(area, hint, BODY, DIM);
     area.cut_top(12.0);
@@ -379,7 +376,12 @@ fn guide_card(ui: &mut Ui, s: &State, r: Rect, id: usize, fit: Option<&Fit>) {
     let w = ui.pen.measure(&g.deck, HEAD, 400.0).0.min(title.w - 62.0);
     ui.text(Rect { w, ..title }, &g.deck, HEAD, TEXT);
     if chosen {
-        ui.pill(title.x + w + 8.0, title.y + 13.0, "사용 중", MINT);
+        let how = if s.progress.by_hand {
+            "사용 중"
+        } else {
+            "자동 선택"
+        };
+        ui.pill(title.x + w + 8.0, title.y + 13.0, how, MINT);
     }
     let under = match fit {
         Some(f) => {
@@ -592,7 +594,7 @@ fn run(ui: &mut Ui, s: &State, area: &mut Rect) {
     let Some(a) = s.advisor() else {
         ui.para(
             area,
-            "고른 공략 없음. 공략을 고르면 층과 얻은 기프트가 자동으로 기록됨.",
+            "고른 공략 없음. 편성 화면을 열면 자동 선택함. 공략이 있으면 층과 얻은 기프트가 자동으로 기록됨.",
             BODY,
             DIM,
         );
@@ -700,50 +702,6 @@ fn run(ui: &mut Ui, s: &State, area: &mut Rect) {
     hint(ui, area);
 }
 
-fn log(ui: &mut Ui, s: &State, area: &mut Rect) {
-    let runs = s.runs();
-    if runs.is_empty() {
-        ui.para(
-            area,
-            "끝난 등반 없음. 새 등반을 시작하면 지난 것이 여기 남음.",
-            BODY,
-            DIM,
-        );
-    }
-    for line in runs.iter().take(100) {
-        let cells: Vec<&str> = line.split('\t').collect();
-        let [when, guide, floor, packs, gifts] = cells[..] else {
-            continue;
-        };
-        let mut r = card(ui, area, 72.0);
-        let badge = r.cut_left(46.0);
-        let at = Rect::new(badge.x, r.y + 14.0, 46.0, 44.0);
-        ui.badge_wide(at, &format!("{floor}층"));
-        r.cut_left(14.0);
-        let time = r.cut_right(126.0);
-        ui.pen.text(
-            Rect::new(time.x, r.y + 14.0, time.w, 20.0),
-            when.get(..16).unwrap_or(when),
-            SMALL,
-            Align::Right,
-            DIM,
-        );
-        let guide = if guide.is_empty() {
-            "공략 없이"
-        } else {
-            guide
-        };
-        ui.text(Rect::new(r.x, r.y + 14.0, r.w, 20.0), guide, HEAD, TEXT);
-        let n = gifts.split(';').filter(|g| !g.is_empty()).count();
-        let mut under = format!("기프트 {n}개");
-        if !packs.is_empty() {
-            under += &format!(" · {}", packs.replace(';', " → "));
-        }
-        let w = r.w + 126.0;
-        ui.text(Rect::new(r.x, r.y + 37.0, w, 18.0), &under, SMALL, DIM);
-    }
-}
-
 fn settings(ui: &mut Ui, s: &State, area: &mut Rect) {
     // 이름과 설명을 쓰고, 오른쪽에 단추를 놓을 자리를 돌려준다.
     let row = |ui: &Ui, area: &mut Rect, name: &str, text: &str, w: f32| {
@@ -807,7 +765,7 @@ fn settings(ui: &mut Ui, s: &State, area: &mut Rect) {
     };
     let r = row(ui, area, &format!("앱 버전 {VERSION}"), &text, 120.0);
     ui.button(r, label, Act::OpenReleases, style);
-    let text = "진행·설정·등반 기록·잘못 읽은 그림. 이 PC에만 저장함";
+    let text = "진행·설정·잘못 읽은 그림. 이 PC에만 저장함";
     let r = row(ui, area, "저장 폴더", text, 100.0);
     ui.button(r, "열기", Act::OpenFolder, Style::Quiet);
     let text = if s.settings.stay {
