@@ -39,6 +39,11 @@ new: build
     if (Test-Path {{ new }}) { Move-Item {{ new }} "target/release/$(Get-Date -Format yyyyMMdd-HHmmss).old.exe" }
     Copy-Item '{{ built }}/mephistopheles.exe' {{ new }}
 
+# 릴리스에 올릴 실행 파일. PC 경로(사용자 이름)를 지우고 target/dist/release에 만듦
+[group('앱')]
+dist:
+    cargo build --release --locked -p app --target-dir target/dist --config "target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=$env:USERPROFILE=~', '--remap-path-prefix=$((Get-Location).Path)=.']"
+
 # 시험 전부
 [group('시험')]
 test:

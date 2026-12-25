@@ -9,6 +9,12 @@
 
 정한 것은 [docs/overlay-spec.md](../docs/overlay-spec.md), 동작과 이유는 [docs/overlay-design.md](../docs/overlay-design.md), 용어는 [GLOSSARY.md](../GLOSSARY.md).
 
+## 받기
+
+[릴리스](https://github.com/xmilex-git/limbus-vault/releases)에서 `mephistopheles.exe`를 받아 실행. Windows 11 64비트에서 확인함 (10은 안 해 봄). 설치 없음, GitHub 계정 필요 없음.
+
+서명이 없어서 처음 켤 때 「Windows의 PC 보호」가 뜰 수 있음. 「추가 정보」 → 「실행」을 누르면 켜짐.
+
 ## 쓰는 법
 
 1. `mephistopheles.exe` 실행. 본 창과 알림 영역 아이콘이 뜸
