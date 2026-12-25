@@ -248,7 +248,7 @@ impl Advisor<'_> {
         (0..self.data.gifts.len() as GiftId).filter(left).collect()
     }
 
-    fn is_must(&self, id: GiftId) -> bool {
+    pub(crate) fn is_must(&self, id: GiftId) -> bool {
         self.guide.wants.iter().any(|w| w.must && w.gift == id)
     }
 

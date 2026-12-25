@@ -1,6 +1,6 @@
 //! 실제 묶음(`pack/data.db`)으로 추천이 공략 노트와 같은 답을 내는지 본다.
 
-use guide::advise::{Advisor, Hunt, Rank, suggest};
+use guide::advise::{Advice, Advisor, Hunt, Rank, suggest};
 use guide::data::{Choice, Data, GiftId, LoadError, PackId};
 use guide::odds::{Case, Safety, Team};
 use guide::progress::Progress;
@@ -221,7 +221,7 @@ fn the_first_floor_hunts_for_a_cost_gift() {
     assert_eq!(a.hunt(1, &without, Some(2)), Some(Hunt::Refresh));
     assert_eq!(a.hunt(1, &without, None), Some(Hunt::Refresh));
     assert_eq!(a.hunt(1, &without, Some(0)), Some(Hunt::Reset));
-    assert_eq!(a.hunt(3, &without, Some(0)), None);
+    assert_eq!(a.hunt(6, &without, Some(0)), None);
     let ranks = |seen| {
         let all = a.packs(1, seen);
         all.into_iter()
@@ -274,6 +274,43 @@ fn the_second_floor_hunts_for_a_pack() {
         progress.has(branch);
         assert_eq!(see(&progress, chicken, Some(0)).1, None);
     }
+}
+
+/// 3·4층에만 나오는 두 팩은 두 층 안에 다 간다. 하나도 안 뜨면 다른 팩을 권하지 않고 새로고침한다.
+#[test]
+fn packs_with_a_deadline_come_before_anything_else() {
+    let data = data();
+    let g = &data.guides[guide(&data, "르누아르 진동·충전덱")];
+    let id = |n: &str| data.pack_id(n).unwrap();
+    let [open, bullet, other] = ["오픈런", "탄환이 찍은 마침표", "흘리는 것들"].map(id);
+    let lure = [gift(&data, "순찰용 손전등"), gift(&data, "진실의 종")];
+    let look = |progress: &Progress, floor: u8, packs: &[PackId], left| {
+        let a = Advisor {
+            data: &data,
+            guide: g,
+            progress,
+        };
+        let seen: Vec<(PackId, &[GiftId])> = packs.iter().map(|p| (*p, &lure[..])).collect();
+        let score = |a: Option<Advice>| a.map_or(0, |a| a.score);
+        let scores: Vec<i32> = a.packs(floor, &seen).into_iter().map(score).collect();
+        (scores, a.hunt(floor, &seen, left))
+    };
+    let mut progress = Progress {
+        floor: 3,
+        ..Progress::default()
+    };
+    let (scores, hunt) = look(&progress, 3, &[other], Some(3));
+    assert_eq!((scores, hunt), (vec![0], Some(Hunt::Refresh)));
+    assert_eq!(look(&progress, 3, &[other], Some(0)).1, Some(Hunt::Reset));
+    let (scores, hunt) = look(&progress, 3, &[other, bullet, open], Some(3));
+    assert_eq!(hunt, Some(Hunt::Found(Vec::new())));
+    assert!(scores[0] == 0 && scores[1] > 0 && scores[2] > scores[1]);
+    // 3층에서 하나를 갔으면 4층은 나머지 하나다.
+    progress.picked(bullet);
+    progress.at_floor(4);
+    let (scores, hunt) = look(&progress, 4, &[bullet, open, other], None);
+    assert_eq!(hunt, Some(Hunt::Found(Vec::new())));
+    assert!(scores[0] == 0 && scores[1] > 0 && scores[2] == 0);
 }
 
 /// 필수 기프트가 나오는 팩은 공략에서 마지막으로 들를 수 있는 층에서만 꼭 찾는다.
