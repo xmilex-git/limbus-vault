@@ -84,6 +84,7 @@ thread_local! {
 }
 
 /// 다른 스레드가 보내는 것.
+#[expect(clippy::large_enum_variant, reason = "한 번에 하나씩만 오간다")]
 enum Mail {
     Eye(News),
     Data(Fresh),

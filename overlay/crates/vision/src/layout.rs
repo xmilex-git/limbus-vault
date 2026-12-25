@@ -97,6 +97,15 @@ pub const SWAP_CARDS: [Area; 3] = [
     Area::new(1626, 366, 606, 604),
 ];
 
+/// 기프트 카드 아래 붙은 고난: 적 레벨 증가의 붉은 바탕, 그 숫자, 내용.
+pub fn trial(card: Area) -> [Area; 3] {
+    [
+        Area::new(card.x + 8, card.y + 552, 108, 86),
+        Area::new(card.x + 22, card.y + 592, 80, 46),
+        Area::new(card.x + 28, card.y + 664, 444, 116),
+    ]
+}
+
 /// 카드가 `n`장일 때의 홀짝에 맞는 자리들. 실제로 몇 장인지는 읽어 봐야 안다.
 pub fn cards(even: bool) -> impl Iterator<Item = Slot> {
     let count = if even { 4 } else { 3 };

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use guide::data::{Data, GiftId, PackId, SINNERS};
 use guide::names::{Index, Key, Match, contained, similarity};
+use guide::trial::Trial;
 
 use crate::frame::{Area, Frame, Line};
 use crate::icon::{self, Icons};
@@ -113,6 +114,8 @@ pub struct Screen {
     pub swap_title: String,
     /// 상점에 나온 스킬 교체: 누구 것이고 어디 있는지. 산 것은 뺀다.
     pub swaps: Vec<(u8, Area)>,
+    /// 카드마다 같이 붙는 고난. 붙어 있는데 못 읽은 것은 `None`이고, 없는 화면이면 비어 있다.
+    pub trials: Vec<Option<Trial>>,
     /// 읽은 그림의 크기.
     pub size: (u32, u32),
 }
@@ -476,6 +479,10 @@ impl Seer {
             Kind::Shop => look.bought(&items),
             _ => Vec::new(),
         };
+        let trials = match kind {
+            Kind::Cards => look.trials(&items),
+            _ => Vec::new(),
+        };
         let skills = (kind == Kind::SkillSwap).then(|| look.skills());
         let swaps = match kind {
             Kind::Shop => look.swaps(&items),
@@ -495,6 +502,7 @@ impl Seer {
             skills: skills.as_ref().map(|s| (s.0, s.1)),
             swap_title: skills.map_or(String::new(), |s| s.2),
             swaps,
+            trials,
             size: (frame.width, frame.height),
         }
     }
@@ -510,6 +518,7 @@ impl Screen {
             && self.sanity == other.sanity
             && self.skills == other.skills
             && self.swaps == other.swaps
+            && self.trials == other.trials
             && self.refresh.map(|r| r.0) == other.refresh.map(|r| r.0)
             && self.items.len() == other.items.len()
             && self
@@ -531,6 +540,7 @@ impl Screen {
                 usize::from(s.0.is_some()) + usize::from(s.1.is_some())
             })
             + self.swaps.len()
+            + self.trials.iter().flatten().count()
     }
 }
 
@@ -937,6 +947,50 @@ impl Look<'_> {
         let even = self.gifts(layout::cards(true).collect(), 1.6);
         let sure = |v: &[Item]| v.iter().filter(|i| i.sure).count();
         if sure(&even) >= sure(&odd) { even } else { odd }
+    }
+
+    /// 카드마다 아래에 붙은 고난.
+    fn trials(&mut self, items: &[Item]) -> Vec<Option<Trial>> {
+        let cards: Vec<[Area; 3]> = [false, true]
+            .into_iter()
+            .flat_map(layout::cards)
+            .filter(|s| items.iter().any(|i| i.area == self.layout.area(s.frame)))
+            .map(|s| layout::trial(s.frame))
+            .collect();
+        let red = |c: &[Area; 3]| {
+            let piece = self.frame.crop(self.layout.area(c[0]), 0.5);
+            let pixels = piece.pixels.as_chunks::<4>().0;
+            let red = pixels
+                .iter()
+                .filter(|[b, g, r, _]| *r > 70 && *g < *r / 2 && *b < *r / 2);
+            red.count() * 2 > pixels.len()
+        };
+        if cards.is_empty() || !cards.iter().all(red) {
+            return Vec::new();
+        }
+        let mut found: Vec<Option<Trial>> = vec![None; cards.len()];
+        let mut levels: Vec<Option<u8>> = cards
+            .iter()
+            .map(|c| crate::digits::plus(self.frame.crop(self.layout.area(c[1]), 1.0)))
+            .map(|n| n.and_then(|n| u8::try_from(n).ok()))
+            .collect();
+        for (zoom, ink) in [(1.4, Ink::Plain), (1.0, Ink::Plain), (0.8, Ink::Bright)] {
+            let left: Vec<usize> = (0..cards.len()).filter(|i| found[*i].is_none()).collect();
+            if left.is_empty() {
+                break;
+            }
+            let cells: Vec<Area> = left
+                .iter()
+                .flat_map(|i| [cards[*i][1], cards[*i][2]])
+                .collect();
+            let texts = self.read_cells(&cells, zoom, ink);
+            for (&i, [level, text]) in left.iter().zip(texts.as_chunks::<2>().0) {
+                let plus = || level.rsplit_once('+')?.1.trim().parse().ok();
+                levels[i] = levels[i].or_else(plus);
+                found[i] = levels[i].and_then(|l| Trial::parse(l, text));
+            }
+        }
+        found
     }
 
     fn packs(&mut self) -> Vec<Item> {

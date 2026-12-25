@@ -10,3 +10,4 @@ pub mod progress;
 pub mod shelf;
 pub mod shop;
 pub mod store;
+pub mod trial;

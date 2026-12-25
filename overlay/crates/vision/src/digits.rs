@@ -109,6 +109,21 @@ pub fn read(picture: &Frame) -> Option<u32> {
     (!boxes.is_empty()).then_some(value)
 }
 
+/// 붉은 바탕의 노란 "+2". 부호 뒤의 숫자만 읽는다.
+pub fn plus(mut picture: Frame) -> Option<u32> {
+    for p in picture.pixels.as_chunks_mut::<4>().0 {
+        p[2] = p[1];
+    }
+    let strokes = Strokes::new(&picture)?;
+    let boxes = strokes.boxes();
+    let (_, number) = boxes.split_first()?;
+    let mut value = 0;
+    for b in number {
+        value = value * 10 + digit(&strokes, *b)?;
+    }
+    (!number.is_empty()).then_some(value)
+}
+
 fn digit(strokes: &Strokes, place: (usize, usize, usize, usize)) -> Option<u32> {
     let (w, h) = (place.1 - place.0, place.3 - place.2);
     // 숫자는 세로로 길다. 1은 더 좁다.

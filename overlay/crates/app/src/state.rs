@@ -743,6 +743,37 @@ mod tests {
         What::Gift(s.data().gift_id(name).unwrap())
     }
 
+    /// 고난이 붙은 카드는 합에 덜 불리한 둘을 권하고, 필수 기프트가 있으면 그것이 먼저다.
+    #[test]
+    fn two_cards_are_chosen_by_what_they_do_to_clashes() {
+        use guide::trial::Trial;
+        let cards = |names: [&str; 4], floor: u8| {
+            let mut s = state();
+            s.act(Act::Choose(deck(&s, "르누아르 진동·충전덱")));
+            s.progress.floor = floor;
+            let gifts = names.map(|n| gift(&s, n));
+            let trials = [
+                (1, "공격 레벨 +3, 최대 체력 +5%"),
+                (1, "합 위력 +1, 최대 체력 +7.5%"),
+                (1, "최대 체력 +15%"),
+                (2, "방어 레벨 +3, 최대 체력 +7.5%"),
+            ];
+            s.seen(Screen {
+                trials: trials.map(|(l, t)| Trial::parse(l, t)).to_vec(),
+                ..screen(Kind::Cards, None, &gifts)
+            });
+            let tips = s.tips.as_ref().unwrap();
+            let rings = tips.list.iter().filter(|t| t.look.is_wanted());
+            rings.map(|t| t.name.clone()).collect::<Vec<_>>()
+        };
+        let plain = ["흰 목화", "부적 묶음", "녹슨 입마개", "재에서 재로"];
+        assert_eq!(cards(plain, 4), ["녹슨 입마개", "재에서 재로"]);
+        let must = ["생강꽃 가지", "부적 묶음", "녹슨 입마개", "재에서 재로"];
+        assert_eq!(cards(must, 4), ["생강꽃 가지", "녹슨 입마개"]);
+        let coin = ["흰 목화", "황금색 항아리", "녹슨 입마개", "재에서 재로"];
+        assert!(cards(coin, 2).contains(&"황금색 항아리".to_owned()));
+    }
+
     /// 교체 창에서 이름을 못 읽어도 상점에서 누른 칸이나 비슷한 글자로 누구인지 안다.
     #[test]
     fn a_swap_is_known_by_the_cell_that_was_pressed() {

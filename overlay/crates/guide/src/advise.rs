@@ -143,7 +143,13 @@ impl Advisor<'_> {
 
     /// 여러 기프트 중 고르기. 공략 것이 하나도 없으면 공략 밖에서 하나 권한다.
     pub fn gifts(&self, ids: &[GiftId]) -> Vec<Option<Advice>> {
-        let mut out: Vec<_> = ids.iter().map(|g| self.gift(*g)).collect();
+        let mut out: Vec<_> = ids
+            .iter()
+            .map(|g| match self.gift(*g) {
+                Some(a) if a.rank == Rank::Avoid || a.score > PART => Some(a),
+                other => self.earner(*g).or(other),
+            })
+            .collect();
         if !out.iter().flatten().any(|a| a.rank == Rank::Pick) {
             let best = (0..ids.len())
                 .filter(|&i| out[i].is_none() && !self.progress.owned.contains(&ids[i]))
@@ -164,6 +170,21 @@ impl Advisor<'_> {
             }
         }
         out
+    }
+
+    /// 1층에서 「뜬 팩이면 아무거나」로 찾던 코스트 기프트. 일찍 얻을수록 이득이라 5층까지만 권한다.
+    fn earner(&self, id: GiftId) -> Option<Advice> {
+        let floors = 0..=5;
+        let mut any = self.guide.stops.iter().filter(|s| s.any);
+        (floors.contains(&self.progress.floor)
+            && !self.progress.owned.contains(&id)
+            && any.any(|s| s.gifts.contains(&id)))
+        .then(|| Advice {
+            rank: Rank::Pick,
+            score: PART,
+            gifts: Vec::new(),
+            why: "코스트 기프트. 일찍 얻을수록 이득".into(),
+        })
     }
 
     fn extra(&self, id: GiftId) -> i32 {

@@ -4,6 +4,7 @@ use guide::advise::{Advice, Advisor, Hunt, Rank, Tier};
 use guide::data::{Data, GiftId, PackId};
 use guide::odds::{self, Case, Safety, Team};
 use guide::shop::{Goal, Reroll, SWAPS, swaps};
+use guide::trial::Trial;
 use platform::Area;
 use platform::paint::{Align, Color, Rect};
 use vision::layout::{self, Layout};
@@ -230,6 +231,11 @@ impl Tips {
             None => "공략에 없음",
         };
 
+        // 고난이 붙은 카드는 둘을 골라야 한다. 기프트와 고난을 합쳐 덜 불리한 것부터 늘어놓는다.
+        let costs = trial_costs(screen, &advice);
+        if let Some(costs) = &costs {
+            order.sort_by(|a, b| costs[*a].total_cmp(&costs[*b]));
+        }
         let mut list = Vec::new();
         for (n, i) in order.into_iter().enumerate() {
             let item = &screen.items[i];
@@ -266,6 +272,13 @@ impl Tips {
                 safety: None,
                 have: None,
             };
+            if let Some(trial) = screen.trials.get(i) {
+                let line = trial.as_ref().map(Trial::line);
+                tip.why += &format!("\n{}", line.as_deref().unwrap_or("고난 못 읽음"));
+            }
+            if costs.is_some() && item.sure {
+                tip.look = weighed(tip.look, n < TRIALS);
+            }
             if let What::Choice { event, choice } = item.what
                 && item.sure
             {
@@ -308,6 +321,13 @@ impl Tips {
                 list.extend(tips);
                 (None, Some(say))
             }
+            Kind::Cards if costs.is_some() => {
+                let names: Vec<&str> = list.iter().take(TRIALS).map(|t| t.name.as_str()).collect();
+                (
+                    None,
+                    Some(format!("둘 고르기. 합 덜 불리: {}", names.join(", "))),
+                )
+            }
             Kind::Keyword => {
                 let (tips, found, say) = reroll(screen, advisor, shelf);
                 list = tips;
@@ -340,6 +360,45 @@ impl Tips {
         self.list
             .first()
             .filter(|t| matches!(t.look, Look::Pick { .. } | Look::Extra))
+    }
+}
+
+/// 고난이 붙은 카드에서 고르는 수. 안 고르면 고난만 둘이 무작위로 붙는다.
+const TRIALS: usize = 2;
+
+/// 카드마다 고난의 손해에서 기프트의 값을 뺀 것 (합 위력으로 친 값). 하나라도 못 읽었으면 `None`.
+fn trial_costs(screen: &Screen, advice: &[Option<Advice>]) -> Option<Vec<f32>> {
+    if screen.trials.len() != advice.len() || screen.trials.is_empty() {
+        return None;
+    }
+    let cards = screen.trials.iter().zip(advice);
+    cards
+        .map(|(trial, a)| {
+            let gain = match a {
+                Some(a) if a.rank == Rank::Avoid => -3.0,
+                Some(a) if a.rank == Rank::Extra => 0.1,
+                Some(a) => match a.tier() {
+                    Tier::S => 10.0,
+                    Tier::A => 1.0,
+                    Tier::B => 0.4,
+                },
+                None => 0.0,
+            };
+            Some(trial.as_ref()?.burden() - gain)
+        })
+        .collect()
+}
+
+/// 고난까지 따진 뒤의 모양. 고르라는 둘에만 고리를 두른다.
+fn weighed(look: Look, chosen: bool) -> Look {
+    match (look, chosen) {
+        (Look::Pick { tier, .. }, true) => Look::Pick { tier, best: true },
+        (Look::Pick { .. }, false) => Look::Extra,
+        (_, true) => Look::Pick {
+            tier: Tier::B,
+            best: true,
+        },
+        (look, false) => look,
     }
 }
 

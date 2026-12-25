@@ -62,6 +62,7 @@ pub enum Order {
 }
 
 /// 화면 스레드에 알리는 것.
+#[expect(clippy::large_enum_variant, reason = "한 번에 하나씩만 오간다")]
 pub enum News {
     Seen {
         screen: Screen,

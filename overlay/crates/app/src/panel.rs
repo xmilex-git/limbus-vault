@@ -489,6 +489,7 @@ fn now(ui: &mut Ui, v: &View, a: &Advisor, area: &mut Rect) {
     let must = a.quarry(floor).map_or(Vec::new(), |q| q.packs);
     let fits = |s: &&Stop| must.is_empty() || s.pack.is_some_and(|p| must.contains(&p));
     let stops: Vec<&Stop> = a.stops(floor).filter(fits).collect();
+    limits(ui, v, a, area, floor);
     if (1..=15).contains(&floor) && !stops.is_empty() {
         head(ui, area, &format!("{floor}층에서 갈 만한 팩"));
         for s in stops.iter().take(4) {
@@ -518,6 +519,40 @@ fn now(ui: &mut Ui, v: &View, a: &Advisor, area: &mut Rect) {
             };
             line(ui, area, &l);
         }
+    }
+}
+
+/// 11층부터 층에 들어갈 때 고르는 제약. 합에 덜 불리한 것부터.
+fn limits(ui: &mut Ui, v: &View, a: &Advisor, area: &mut Rect, floor: u8) {
+    // 제약을 고르는 화면은 아직 모른다. 막 들어온 층의 것을 보여 준다.
+    let floor = match v.kind {
+        Kind::Other => v.progress.floor,
+        Kind::Packs | Kind::Cards => floor,
+        _ => return,
+    };
+    let list = guide::trial::limits(&a.data.identities, &v.progress.lineup, floor);
+    if list.is_empty() {
+        return;
+    }
+    head(ui, area, &format!("{floor}층 제약. 합 덜 불리한 순"));
+    for (l, cost) in list {
+        let hit = match cost {
+            0.0 => "합 그대로".to_owned(),
+            c => format!("합 -{c:.1}"),
+        };
+        let (letter, color) = match cost {
+            c if c < 0.05 => ("A", TIER_A),
+            c if c < 1.05 => ("B", TIER_B),
+            _ => ("✕", RED),
+        };
+        let l = Line {
+            gift: None,
+            name: &format!("{} {}점", l.name, l.points),
+            why: &format!("{hit} · {}", l.note),
+            letter,
+            color,
+        };
+        line(ui, area, &l);
     }
 }
 
