@@ -33,9 +33,10 @@ fn main() {
         .map(|side| {
             let canvas = Canvas::new(side, side).unwrap();
             let area = Rect::new(0.0, 0.0, side as f32, side as f32);
+            painter.forget(home::LOGO);
             painter
                 .draw(&canvas, 1.0, |pen| {
-                    home::logo(&Ui::new(pen, &icons, None), area.inset(side as f32 * 0.03));
+                    home::logo(&Ui::new(pen, &icons, None), area);
                 })
                 .unwrap();
             // 256은 0으로 적는다.

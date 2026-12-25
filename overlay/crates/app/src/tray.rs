@@ -28,7 +28,7 @@ impl Icon {
             hIcon: icon,
             ..Default::default()
         });
-        copy(&mut icon.0.szTip, "거던 길잡이");
+        copy(&mut icon.0.szTip, app::NAME);
         icon.show();
         icon
     }
@@ -74,7 +74,7 @@ fn menu(owner: HWND) -> Option<Act> {
     const QUIT: usize = 2;
     unsafe {
         let menu = CreatePopupMenu().ok()?;
-        let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("거던 길잡이 열기"));
+        let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("메피스토펠레스 열기"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("끝내기"));
         let mut at = POINT::default();

@@ -232,7 +232,7 @@ impl Painter {
 
     /// 너비 `width`, 높이 `height` 안에 놓은 글. 넘치면 끝을 …로 줄인다.
     fn lay(&self, text: &str, font: Font, width: f32, height: f32) -> Result<IDWriteTextLayout> {
-        let text = HSTRING::from(text);
+        let text = HSTRING::from(keep_words(text));
         unsafe {
             let format = self.format(font)?;
             let layout =
@@ -267,6 +267,24 @@ impl Painter {
             Err(_) => (0.0, 0.0),
         }
     }
+}
+
+/// 한글은 글자마다 줄이 바뀔 수 있어 "3 / 회"처럼 끊긴다. 낱말 안에 "여기서 끊지 말 것"
+/// 표시(U+2060)를 넣어 빈칸에서만 바뀌게 한다.
+fn keep_words(text: &str) -> String {
+    let hangul = |c: char| ('가'..='힣').contains(&c);
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut last = ' ';
+    for c in text.chars() {
+        let joined = hangul(c) && (last.is_alphanumeric() || last == '(')
+            || hangul(last) && (c.is_alphanumeric() || matches!(c, ')' | '(' | ',' | '.'));
+        if joined {
+            out.push('\u{2060}');
+        }
+        out.push(c);
+        last = c;
+    }
+    out
 }
 
 /// `Painter::draw` 안에서만 쓰는 붓. 하나쯤 못 그려도 나머지는 그린다.

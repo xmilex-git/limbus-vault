@@ -49,6 +49,15 @@ const MUST_PART: i32 = 800;
 const PART: i32 = 500;
 const WANT: i32 = 400;
 
+/// 꼭 떠야 하는 기프트를 찾는 층에서 지금 할 일.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Hunt {
+    Found(Vec<GiftId>),
+    Refresh,
+    /// 새로고침을 다 썼다. 던전을 나갔다 다시 들어온다.
+    Reset,
+}
+
 pub struct Advisor<'a> {
     pub data: &'a Data,
     pub guide: &'a Guide,
@@ -227,6 +236,62 @@ impl Advisor<'_> {
             .filter(|s| s.pack.is_none_or(|p| !self.progress.has_visited(p)))
     }
 
+    /// 이 층에서 하나는 떠야 하는 기프트들. 이미 얻었으면 비어 있다.
+    pub fn needed(&self, floor: u8) -> &[GiftId] {
+        let owned = &self.progress.owned;
+        self.guide
+            .stops
+            .iter()
+            .filter(|s| s.floors.contains(&floor) && self.plan_ok(s.plan))
+            .map(|s| s.need.as_slice())
+            .find(|n| !n.is_empty() && !n.iter().any(|g| owned.contains(g)))
+            .unwrap_or_default()
+    }
+
+    /// 보이는 팩을 다 봤을 때 무엇을 할지. `left`는 남은 새로고침이고 모르면 `None`.
+    pub fn hunt(&self, floor: u8, seen: &[(PackId, &[GiftId])], left: Option<u8>) -> Option<Hunt> {
+        let needed = self.needed(floor);
+        let found: Vec<GiftId> = needed
+            .iter()
+            .filter(|g| seen.iter().any(|(_, bonus)| bonus.contains(g)))
+            .copied()
+            .collect();
+        match (needed, found.is_empty(), left) {
+            ([], ..) => None,
+            (_, false, _) => Some(Hunt::Found(found)),
+            (_, _, Some(0)) => Some(Hunt::Reset),
+            _ => Some(Hunt::Refresh),
+        }
+    }
+
+    /// 꼭 떠야 하는 것을 찾는 중의 팩 하나. 나머지 코스트 기프트는 차선일 뿐이다.
+    fn hunted(&self, floor: u8, bonus: &[GiftId]) -> Option<Advice> {
+        let pick = |list: &[GiftId]| -> Vec<GiftId> {
+            let here = |g: &&GiftId| bonus.contains(g);
+            list.iter().filter(here).copied().collect()
+        };
+        let hits = pick(self.needed(floor));
+        if !hits.is_empty() {
+            return Some(Advice {
+                rank: Rank::Pick,
+                score: MUST + 100 * hits.len() as i32 + bonus.len() as i32,
+                why: format!("{} 떴음", self.names(&hits)),
+                gifts: hits,
+            });
+        }
+        let next: Vec<GiftId> = self
+            .stops(floor)
+            .filter(|s| s.any)
+            .flat_map(|s| pick(&s.gifts))
+            .collect();
+        (!next.is_empty()).then(|| Advice {
+            rank: Rank::Extra,
+            score: next.len() as i32,
+            why: format!("차선. {}만 있음", self.names(&next)),
+            gifts: next,
+        })
+    }
+
     /// 테마팩 하나. `bonus`는 클리어 보너스로 보이는 기프트.
     fn pack(&self, id: PackId, floor: u8, bonus: &[GiftId]) -> Option<Advice> {
         let hit = |list: &[u8]| list.is_empty() || list.contains(&floor);
@@ -237,6 +302,9 @@ impl Advisor<'_> {
             .find(|a| a.pack == id && hit(&a.floors))
         {
             return Some(avoid(&a.why));
+        }
+        if !self.needed(floor).is_empty() {
+            return self.hunted(floor, bonus);
         }
         let mut good: Vec<(i32, GiftId)> = bonus
             .iter()
@@ -313,7 +381,8 @@ impl Advisor<'_> {
             .iter()
             .map(|(p, bonus)| self.pack(*p, floor, bonus))
             .collect();
-        if !out.iter().flatten().any(|a| a.rank == Rank::Pick) {
+        let hunting = !self.needed(floor).is_empty();
+        if !hunting && !out.iter().flatten().any(|a| a.rank == Rank::Pick) {
             let wanted = |p: PackId| {
                 self.data
                     .pack(p)
@@ -334,7 +403,7 @@ impl Advisor<'_> {
                     why: if count > 0 {
                         format!("노릴 한정 기프트 {count}개")
                     } else if self.stops(floor).any(|s| s.any) {
-                        "이 층은 아무 팩이나 가능".into()
+                        "정해진 팩 없음. 덱에 맞는 팩 권장".into()
                     } else {
                         "공략 팩 안 보임. 새로고침 권장".into()
                     },

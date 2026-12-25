@@ -73,6 +73,8 @@ struct Pack {
     #[serde(default)]
     gifts: Vec<String>,
     #[serde(default)]
+    need: Vec<String>,
+    #[serde(default)]
     why: String,
 }
 
@@ -260,9 +262,13 @@ fn one(file: File, body: &mut String, mut check: Check) {
         }
         let floors = check.floors(&p.floors);
         let gifts = check.gifts(&p.gifts);
+        let need = check.gifts(&p.need);
+        if !p.need.is_empty() && !p.any {
+            check.bad("need는 any인 칸에만 가능");
+        }
         let plan = plan(&mut check, &p.plan);
         line(format!(
-            "F\t{floors}\t{}\t{}\t{}\t{}\t{plan}\t{gifts}\t{}",
+            "F\t{floors}\t{}\t{}\t{}\t{}\t{plan}\t{gifts}\t{}\t{need}",
             p.best,
             p.names.join(";"),
             flag(p.any),

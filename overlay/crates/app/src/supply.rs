@@ -111,6 +111,7 @@ pub struct Received {
 
 /// 인터넷에서 새 데이터를 본다. 오래 걸릴 수 있어 화면 스레드에서 부르지 않는다.
 pub fn fetch(now: &Supply) -> Fresh {
+    // 앱보다 옛 형식이면 앱에 든 것이 더 새것이다.
     let mut same = false;
     let got = net::get(HOST, &format!("{FOLDER}{TEXT}"), 8 << 20, |so_far| {
         // 첫 줄만 보고 이미 가진 것이면 바로 그만 받는다.
@@ -119,8 +120,9 @@ pub fn fetch(now: &Supply) -> Fresh {
             && let Some(h) = data::header(first)
         {
             let d = &now.data;
-            same = h.format == FORMAT
-                && (h.version, h.icons, h.notes) == (&*d.version, &*d.icons, &*d.notes);
+            same = h.format < FORMAT
+                || (h.format, h.version, h.icons, h.notes)
+                    == (FORMAT, &*d.version, &*d.icons, &*d.notes);
         }
         !same
     });
@@ -194,12 +196,12 @@ pub fn newer_app() -> Option<String> {
     newest(&text).filter(|v| numbers(v) > numbers(VERSION))
 }
 
-/// 릴리스 목록에서 가장 높은 `geodeon-v1.2.3`의 번호.
+/// 릴리스 목록에서 가장 높은 `mephistopheles-v1.2.3`의 번호.
 fn newest(json: &str) -> Option<String> {
     json.split("\"tag_name\"")
         .skip(1)
         .filter_map(|rest| rest.split('"').nth(1))
-        .filter_map(|tag| tag.strip_prefix("geodeon-v"))
+        .filter_map(|tag| tag.strip_prefix("mephistopheles-v"))
         .max_by_key(|v| numbers(v))
         .map(str::to_owned)
 }
@@ -277,7 +279,7 @@ mod tests {
 
     #[test]
     fn release_numbers_are_compared_as_numbers() {
-        let json = r#"[{"tag_name": "geodeon-v0.9.0"},{"tag_name":"geodeon-v0.10.0"},{"tag_name":"other"}]"#;
+        let json = r#"[{"tag_name": "mephistopheles-v0.9.0"},{"tag_name":"mephistopheles-v0.10.0"},{"tag_name":"other"}]"#;
         assert_eq!(newest(json).as_deref(), Some("0.10.0"));
         assert!(numbers("0.10.0") > numbers("0.9.9"));
         assert_eq!(newest("[]"), None);

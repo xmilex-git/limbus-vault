@@ -20,6 +20,11 @@ pub struct Progress {
 }
 
 impl Progress {
+    /// 이미 등반 중인지. 던전 입장 화면이 나왔는데 이러면 옛 등반의 기록이다.
+    pub fn started(&self) -> bool {
+        self.floor > 0 || !self.owned.is_empty() || !self.visited.is_empty()
+    }
+
     pub fn has_visited(&self, pack: PackId) -> bool {
         self.visited
             .iter()
@@ -45,11 +50,9 @@ impl Progress {
         old
     }
 
-    /// 새 등반을 시작한다. 공략과 편성은 이어서 쓴다.
+    /// 새 등반을 시작한다. 편성만 이어서 쓴다.
     pub fn restart(&mut self) -> Progress {
         let fresh = Progress {
-            guide: self.guide,
-            plan: self.plan,
             lineup: self.lineup.clone(),
             ..Progress::default()
         };

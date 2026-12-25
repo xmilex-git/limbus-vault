@@ -1,7 +1,7 @@
 //! 가짜 게임. 모아 둔 화면을 게임 창처럼 띄워 앱 전체를 시험한다. 게임이 필요 없다.
 //!
 //! `fakegame <폴더> <번호,번호…> <너비>x<높이> <초> <결과 폴더> [창]`
-//! 앱은 `geodeon --exe fakegame.exe --folder <시험용 폴더> --visible --tray --offline`으로 켠다.
+//! 앱은 `mephistopheles --exe fakegame.exe --folder <시험용 폴더> --visible --tray --offline`으로 켠다.
 //! 화면마다 `<초>`만큼 보여 주고, 넘기기 직전에 창 자리의 화면을 결과 폴더에 저장한다.
 //! 창으로 들어온 클릭은 `clicks.txt`에 적는다 (표시가 클릭을 통과시키는지 본다).
 

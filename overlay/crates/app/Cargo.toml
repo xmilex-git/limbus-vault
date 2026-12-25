@@ -7,7 +7,7 @@ license = "MIT"
 build = "build.rs"
 
 [[bin]]
-name = "geodeon"
+name = "mephistopheles"
 path = "src/main.rs"
 
 [dependencies]

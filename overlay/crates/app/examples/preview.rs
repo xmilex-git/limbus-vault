@@ -68,7 +68,8 @@ fn main() {
             guide: &data.guides[g],
             progress: &progress,
         };
-        marks::Tips::read(&screen, &advisor)
+        let left = std::env::var("LEFT").ok().and_then(|n| n.parse().ok());
+        marks::Tips::read(&screen, &advisor, left.or(screen.refresh.map(|r| r.0)))
     });
     println!("{:?} {:?}", screen.kind, screen.floor);
     for t in tips.iter().flat_map(|t| &t.list) {
@@ -97,6 +98,7 @@ fn main() {
         kind: screen.kind,
         tips: tips.as_ref(),
         packs: &offered,
+        picked: &screen.picked,
         tab: match tab {
             "기프트" => ui::Tab::Gifts,
             "합성" => ui::Tab::Crafts,

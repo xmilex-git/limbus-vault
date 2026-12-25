@@ -48,6 +48,8 @@ pub struct Settings {
     pub panel: bool,
     /// 스크린샷에 본 창이 나오게 한다. 그러면 유리 뒤를 계속 볼 수 없다.
     pub capture: bool,
+    /// 본 창을 닫아도 알림 영역에 남아 오버레이를 계속 띄운다.
+    pub stay: bool,
     /// 사용자가 끌어서 옮긴 만큼 (게임 너비를 1로 본 비율).
     pub moved: (f32, f32),
 }
@@ -62,6 +64,7 @@ impl Default for Settings {
             marks: true,
             panel: true,
             capture: false,
+            stay: false,
             moved: (0.0, 0.0),
         }
     }
@@ -71,12 +74,13 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let on = |b| if b { "켬" } else { "끔" };
         format!(
-            "단축키\t{}\t{}\n표시\t{}\n패널\t{}\n캡처\t{}\n옮김\t{}\t{}\n",
+            "단축키\t{}\t{}\n표시\t{}\n패널\t{}\n캡처\t{}\n트레이\t{}\n옮김\t{}\t{}\n",
             self.hotkey.mods,
             self.hotkey.key,
             on(self.marks),
             on(self.panel),
             on(self.capture),
+            on(self.stay),
             self.moved.0,
             self.moved.1
         )
@@ -98,6 +102,7 @@ impl Settings {
                 ["표시", v] => s.marks = v != "끔",
                 ["패널", v] => s.panel = v != "끔",
                 ["캡처", v] => s.capture = v == "켬",
+                ["트레이", v] => s.stay = v == "켬",
                 ["옮김", x, y] => {
                     let read = |v: &str| v.parse().ok().filter(|v: &f32| v.abs() <= 1.0);
                     if let (Some(x), Some(y)) = (read(x), read(y)) {
@@ -125,6 +130,7 @@ mod tests {
             marks: false,
             panel: true,
             capture: true,
+            stay: true,
             moved: (0.25, -0.1),
         };
         assert_eq!(Settings::from_text(&s.to_text()), s);

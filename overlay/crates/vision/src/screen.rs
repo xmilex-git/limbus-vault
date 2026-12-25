@@ -15,7 +15,7 @@ pub trait Reader {
     fn read(&mut self, picture: &Frame) -> Vec<Line>;
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Default)]
 pub enum Kind {
     Formation,
     StartKeyword,
@@ -36,6 +36,7 @@ pub enum Kind {
     SkillSwap,
     BattleReward,
     /// 전투, 로딩, 확인 창처럼 도울 것이 없는 화면.
+    #[default]
     Other,
 }
 
@@ -92,11 +93,19 @@ pub struct Item {
     pub read: String,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct Screen {
     pub kind: Kind,
     pub floor: Option<u8>,
     pub items: Vec<Item>,
+    /// 확인을 누르면 얻을 기프트. 관측에서 고른 것과 시작 키워드가 주는 것.
+    pub picked: Vec<GiftId>,
+    /// 남은 테마팩 새로고침 횟수와 그 단추의 자리.
+    pub refresh: Option<(u8, Area)>,
+    /// 던전에 들어가기 전의 편성 화면.
+    pub entry: bool,
+    /// 읽은 그림의 크기.
+    pub size: (u32, u32),
 }
 
 /// 시작 키워드. 게임에 나오는 순서다.
@@ -336,7 +345,20 @@ impl Seer {
             Kind::Observe => look.grid(&layout::OBSERVE_COLUMNS, 440, 1186, 145.0),
             _ => Vec::new(),
         };
-        Screen { kind, floor, items }
+        let picked = match kind {
+            Kind::Observe => look.picked(&layout::OBSERVE_PICKS),
+            Kind::StartKeyword => look.start_gifts(),
+            _ => Vec::new(),
+        };
+        Screen {
+            kind,
+            floor,
+            items,
+            picked,
+            refresh: (kind == Kind::Packs).then(|| look.refresh()).flatten(),
+            entry: kind == Kind::Formation && look.entry(),
+            size: (frame.width, frame.height),
+        }
     }
 }
 
@@ -355,6 +377,21 @@ fn floor_of(text: &str) -> Option<u8> {
         .collect();
     let floor: u8 = digits.chars().rev().collect::<String>().parse().ok()?;
     (1..=15).contains(&floor).then_some(floor)
+}
+
+/// "새로고침 4/5" → (4, 5). 이 글꼴의 4는 위가 트여 있어 9로 읽힌다.
+fn count_of(text: &str) -> Option<(u8, u8)> {
+    let (left, total) = text.rsplit_once('/')?;
+    let digit = |c: Option<char>| match c? {
+        'O' | 'o' => Some(0),
+        c => c.to_digit(10).map(|d| d as u8),
+    };
+    let total = digit(total.trim_start().chars().next())?;
+    let left = match digit(left.trim_end().chars().last())? {
+        9 if total < 9 => 4,
+        n => n,
+    };
+    (left <= total && total > 0).then_some((left, total))
 }
 
 struct Look<'a> {
@@ -789,6 +826,58 @@ impl Look<'_> {
             .collect()
     }
 
+    /// 이름만 적힌 자리들의 기프트. 확실한 것만.
+    fn picked(&mut self, names: &[Area]) -> Vec<GiftId> {
+        let slots = names.iter().map(|a| Slot {
+            name: *a,
+            frame: *a,
+        });
+        self.gifts(slots.collect(), 1.6)
+            .into_iter()
+            .filter(|i| i.sure)
+            .filter_map(|i| match i.what {
+                What::Gift(id) => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 셋 다 고를 수 있으면(별의 가호) 보여 주는 셋이 다 내 것이 된다. 덜 고르는 판이면 무엇을
+    /// 골랐는지 모르므로 획득 창에 맡긴다.
+    fn start_gifts(&mut self) -> Vec<GiftId> {
+        let count = self.read_cells(&[layout::START_COUNT], 1.0, Ink::Bright);
+        match count_of(&count[0]) {
+            Some((_, 3..)) => self.picked(&layout::START_GIFTS),
+            _ => Vec::new(),
+        }
+    }
+
+    fn refresh(&mut self) -> Option<(u8, Area)> {
+        let a = layout::REFRESH;
+        let text = Area::new(a.x + 66, a.y + 12, a.width - 72, a.height - 24);
+        // 위쪽 막대가 창 위에 붙는지 가운데 배치를 따라가는지는 창 비율에 따라 다르다.
+        let l = self.layout;
+        let places = [(l.area(text), l.area(a)), (l.pinned(text), l.pinned(a))];
+        let places = &places[..if l.top.abs() < 4.0 { 1 } else { 2 }];
+        for zoom in [0.6, 1.0, 1.4] {
+            for (text, whole) in places {
+                let read = self.read_sheet(&[(*text, zoom)], |_| Ink::Bright);
+                if let Some((left, _)) = count_of(&read[0]) {
+                    return Some((left, *whole));
+                }
+            }
+        }
+        None
+    }
+
+    fn entry(&mut self) -> bool {
+        let known = Key::new("보너스");
+        [2.0, 1.0].into_iter().any(|zoom| {
+            let text = self.read_cells(&[layout::STARLIGHT], zoom, Ink::Bright);
+            contained(&known, &Key::new(&text[0])) > 0.8
+        })
+    }
+
     fn acquired(&mut self) -> Vec<Item> {
         let slot = Slot {
             name: Area::new(640, 805, 360, 100),
@@ -1009,6 +1098,15 @@ fn is_skill_swap(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refreshes_left_survive_common_misreads() {
+        assert_eq!(count_of("새로고침 4/5"), Some((4, 5)));
+        assert_eq!(count_of("세로고참 9/5Jl"), Some((4, 5)));
+        assert_eq!(count_of("O / 5"), Some((0, 5)));
+        assert_eq!(count_of("새로고침 k/5"), None);
+        assert_eq!(count_of("3452 1150"), None);
+    }
 
     #[test]
     fn floor_survives_common_misreads() {

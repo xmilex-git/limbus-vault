@@ -1,7 +1,7 @@
 //! 앱이 아는 것과, 화면·사용자의 입력에 따라 그것이 바뀌는 규칙. 창과는 상관없어서 시험할 수 있다.
 
 use guide::advise::{Advisor, Fit, suggest};
-use guide::data::{Data, PackId};
+use guide::data::{Data, GiftId, PackId};
 use guide::names::Index;
 use guide::progress::Progress;
 use guide::store::Store;
@@ -20,10 +20,12 @@ pub const RUNS: &str = "등반 기록";
 const MISTAKES: &str = "잘못 읽음";
 /// 편성에서 이만큼은 읽혀야 믿는다.
 const ENOUGH: usize = 5;
+/// 별의 가호가 다 있을 때의 테마팩 새로고침 횟수.
+const REFRESHES: u8 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
-    /// 게임이 앞에 없다.
+    /// 게임이 안 켜져 있다.
     Waiting,
     Watching,
     /// 한국어 글자 읽기가 설치돼 있지 않다.
@@ -55,6 +57,13 @@ pub struct State {
     pub tips: Option<Tips>,
     pub fits: Vec<Fit>,
     packs: Vec<PackId>,
+    /// 시작 키워드가 주는 기프트와 관측에서 고른 기프트. 다음 화면으로 넘어가면 얻은 것이 된다.
+    /// 획득 창은 하나씩 빨리 넘겨서 놓칠 때가 많다.
+    coming: [Vec<GiftId>; 2],
+    /// 마지막으로 본 팩들과, 이 층에서 팩이 바뀐 횟수. 새로고침 횟수가 안 읽힐 때 쓴다.
+    rolled: (Vec<PackId>, u8),
+    /// 공략을 이번 등반에서 골랐다. 새 등반으로 넘어가도 남긴다.
+    fresh: bool,
     pub tab: Tab,
     pub open: bool,
     pub fix: Option<Fix>,
@@ -91,6 +100,9 @@ impl State {
             tips: None,
             fits: Vec::new(),
             packs: Vec::new(),
+            coming: Default::default(),
+            rolled: Default::default(),
+            fresh: false,
             tab: Tab::Now,
             open: false,
             fix: None,
@@ -131,6 +143,7 @@ impl State {
             kind: self.kind(),
             tips: self.tips.as_ref(),
             packs: &self.packs,
+            picked: self.screen.as_ref().map_or(&[], |s| &s.picked),
             tab: self.tab,
             open: self.open,
             fix: self.fix.as_ref(),
@@ -177,8 +190,24 @@ impl State {
         self.keep_settings();
     }
 
+    /// 옛 등반을 기록에 남기고 비운다. 이번에 새로 고른 공략만 이어서 쓴다.
+    fn start_over(&mut self) {
+        let chosen = self
+            .fresh
+            .then_some((self.progress.guide, self.progress.plan));
+        let old = self.progress.restart();
+        if let Some((guide, plan)) = chosen {
+            (self.progress.guide, self.progress.plan) = (guide, plan);
+        }
+        self.coming = Default::default();
+        self.rolled = Default::default();
+        self.log_run(&old);
+        self.say("새 등반 시작함");
+    }
+
     fn log_run(&mut self, old: &Progress) {
-        if old.floor == 0 {
+        // 1층 팩도 안 고르고 나온 것은 리세다. 남길 것이 없다.
+        if old.floor == 0 || old.floor == 1 && old.visited.is_empty() {
             return;
         }
         let line = old.summary(&self.supply.data, &(self.clock)());
@@ -201,20 +230,18 @@ impl State {
         // 등반을 시작하는 화면이 나왔는데 이미 몇 층에 있다고 알고 있으면 새 등반이다.
         let floor = match kind {
             Kind::StartKeyword | Kind::Observe if self.progress.floor > 0 => Some(0),
+            Kind::Formation if screen.entry && self.progress.started() => Some(0),
             _ => screen.floor,
         };
         let mut again = false;
         if let Some(f) = floor {
             if f == 0 || self.progress.is_odd(f) {
                 if self.odd.take() == Some(f) {
-                    let old = if f == 0 {
-                        Some(self.progress.restart())
-                    } else {
-                        self.progress.jump(f)
-                    };
-                    if let Some(old) = old {
-                        self.log_run(&old);
-                        self.say("새 등반 시작함");
+                    if f == 0 || f == 1 && self.progress.floor > 1 {
+                        self.start_over();
+                    }
+                    if f > 0 {
+                        self.progress.floor = f;
                     }
                 } else {
                     self.odd = Some(f);
@@ -224,6 +251,9 @@ impl State {
                 self.odd = None;
                 self.progress.at_floor(f);
             }
+        }
+        if self.progress.floor > 0 {
+            self.fresh = false;
         }
         self.learn(&screen, again);
         self.keep(&start);
@@ -237,6 +267,22 @@ impl State {
         let data = self.supply.data.clone();
         let sure = || screen.items.iter().filter(|i| i.sure).map(|i| &i.what);
         self.packs.clear();
+        let [start, observed] = &mut self.coming;
+        let got = match screen.kind {
+            Kind::Other | Kind::Formation => Vec::new(),
+            Kind::StartKeyword => {
+                start.clone_from(&screen.picked);
+                Vec::new()
+            }
+            Kind::Observe => {
+                observed.clone_from(&screen.picked);
+                std::mem::take(start)
+            }
+            _ => [std::mem::take(start), std::mem::take(observed)].concat(),
+        };
+        for g in got {
+            self.progress.has(g);
+        }
         match screen.kind {
             Kind::Formation => {
                 let lineup: Vec<u16> = sure()
@@ -257,10 +303,13 @@ impl State {
                     }
                 }
             }
-            Kind::Packs => self.packs.extend(sure().filter_map(|w| match w {
-                What::Pack { id, .. } => Some(*id),
-                _ => None,
-            })),
+            Kind::Packs => {
+                self.packs.extend(sure().filter_map(|w| match w {
+                    What::Pack { id, .. } => Some(*id),
+                    _ => None,
+                }));
+                self.roll();
+            }
             Kind::Acquired | Kind::GiftList | Kind::Fuse | Kind::Upgrade | Kind::Sell => {
                 let fused = screen.kind == Kind::Acquired && self.before == Kind::Fuse;
                 for w in sure() {
@@ -273,17 +322,39 @@ impl State {
         }
     }
 
+    /// 같은 층에서 팩이 여럿 바뀌었으면 새로고침한 것이다.
+    fn roll(&mut self) {
+        // 하나쯤은 잘못 읽어서 달라진 것일 수 있다.
+        if self.packs.len() < 3 {
+            return;
+        }
+        let (last, count) = &mut self.rolled;
+        let kept = self.packs.iter().filter(|p| last.contains(p)).count();
+        if !last.is_empty() && kept + 1 < self.packs.len() {
+            *count += 1;
+        }
+        last.clone_from(&self.packs);
+    }
+
+    /// 남은 테마팩 새로고침. 화면에서 못 읽었으면 센 것으로 다 썼는지만 안다.
+    fn refreshes_left(&self) -> Option<u8> {
+        let read = self.screen.as_ref().and_then(|s| s.refresh);
+        read.map(|r| r.0)
+            .or((self.rolled.1 >= REFRESHES).then_some(0))
+    }
+
     /// 진행이나 공략이 바뀌었으니 의견을 다시 낸다.
     pub fn refresh(&mut self) {
+        let left = self.refreshes_left();
         let tips = self
             .screen
             .as_ref()
             .zip(self.advisor())
-            .map(|(screen, advisor)| Tips::read(screen, &advisor));
+            .map(|(screen, advisor)| Tips::read(screen, &advisor, left));
         self.tips = tips;
     }
 
-    /// 게임이 앞에서 사라졌다.
+    /// 게임이 꺼졌다.
     pub fn rest(&mut self) {
         self.screen = None;
         self.tips = None;
@@ -305,6 +376,7 @@ impl State {
                     self.progress.guide = Some(g);
                     self.progress.plan = (!self.data().guides[g].plans.is_empty()).then_some(0);
                 }
+                self.fresh = self.progress.floor == 0;
                 self.open = false;
                 self.tab = Tab::Now;
             }
@@ -336,9 +408,8 @@ impl State {
                 self.capturing = false;
             }
             Act::NewRun => {
-                let old = self.progress.restart();
-                self.log_run(&old);
-                self.say("새 등반 시작함");
+                self.fresh = false;
+                self.start_over();
             }
             Act::Wrong(i) => self.wrong(usize::from(i)),
             Act::Answer(id) => self.answer(Some(id)),
@@ -347,6 +418,7 @@ impl State {
             Act::ShowMarks => self.change_settings(|s| s.marks = !s.marks),
             Act::ShowPanel => self.change_settings(|s| s.panel = !s.panel),
             Act::ShowCapture => self.change_settings(|s| s.capture = !s.capture),
+            Act::Stay => self.change_settings(|s| s.stay = !s.stay),
             Act::ResetPlace => {
                 self.change_settings(|s| s.moved = (0.0, 0.0));
                 self.say("안내 띠 자리 되돌림");
@@ -535,6 +607,7 @@ mod tests {
                     read: String::new(),
                 })
                 .collect(),
+            ..Screen::default()
         }
     }
 
@@ -563,9 +636,87 @@ mod tests {
         assert!(s.seen(screen(Kind::StartKeyword, None, &[])));
         assert!(!s.seen(screen(Kind::StartKeyword, None, &[])));
         assert_eq!(s.progress.floor, 0);
-        assert_eq!(s.progress.guide, Some(0));
+        assert_eq!(s.progress.guide, None);
         assert_eq!(s.runs().len(), 1);
         assert!(s.runs()[0].contains("\t7\t"));
+    }
+
+    fn picking(s: &State, kind: Kind, names: &[&str]) -> Screen {
+        let picked = names.iter().map(|n| s.data().gift_id(n).unwrap());
+        Screen {
+            picked: picked.collect(),
+            ..screen(kind, None, &[])
+        }
+    }
+
+    /// 시작 키워드 셋과 관측 셋. 획득 창은 하나만 봤다.
+    #[test]
+    fn starting_gifts_are_counted_without_every_window() {
+        let mut s = state();
+        s.act(Act::Choose(0));
+        s.seen(picking(
+            &s,
+            Kind::StartKeyword,
+            &["상처붙이", "작고 나쁠 인형", "경외심"],
+        ));
+        assert!(s.progress.owned.is_empty(), "아직 확인 전");
+        s.seen(screen(Kind::Other, None, &[]));
+        s.seen(picking(&s, Kind::Observe, &["프레스티지 카드"]));
+        assert_eq!(s.progress.owned.len(), 3);
+        s.seen(picking(
+            &s,
+            Kind::Observe,
+            &["프레스티지 카드", "깨진 안경", "안식처"],
+        ));
+        let one = gift(&s, "깨진 안경");
+        s.seen(screen(Kind::Acquired, None, &[one]));
+        assert_eq!(s.progress.owned.len(), 6);
+    }
+
+    /// 1층에서 나갔다 다시 들어오면 공략과 기프트를 비운다.
+    #[test]
+    fn entering_the_dungeon_again_clears_the_old_run() {
+        let mut s = state();
+        s.act(Act::Choose(0));
+        s.progress.has(3);
+        s.seen(screen(Kind::Packs, Some(1), &[]));
+        let entry = || Screen {
+            entry: true,
+            ..screen(Kind::Formation, None, &[])
+        };
+        // 던전 안의 편성 화면은 상관없다.
+        assert!(!s.seen(screen(Kind::Formation, None, &[])));
+        assert_eq!(s.progress.owned, [3]);
+        assert!(s.seen(entry()));
+        assert!(!s.seen(entry()));
+        assert_eq!((s.progress.guide, s.progress.floor), (None, 0));
+        assert!(s.progress.owned.is_empty());
+        assert!(s.runs().is_empty(), "리세는 기록에 안 남긴다");
+        // 새로 고른 공략은 남는다.
+        s.act(Act::Choose(1));
+        assert!(!s.seen(entry()));
+        s.seen(screen(Kind::StartKeyword, None, &[]));
+        assert_eq!(s.progress.guide, Some(1));
+    }
+
+    #[test]
+    fn five_new_sets_of_packs_mean_no_refreshes_left() {
+        let mut s = state();
+        s.act(Act::Choose(0));
+        let packs = |from: u16| -> Vec<What> {
+            let pack = |id| What::Pack {
+                id,
+                bonus: Vec::new(),
+            };
+            (from..from + 5).map(pack).collect()
+        };
+        for n in 0..5 {
+            s.seen(screen(Kind::Packs, Some(1), &packs(n * 5)));
+            s.seen(screen(Kind::Packs, Some(1), &packs(n * 5)));
+            assert_eq!(s.refreshes_left(), None);
+        }
+        s.seen(screen(Kind::Packs, Some(1), &packs(25)));
+        assert_eq!(s.refreshes_left(), Some(0));
     }
 
     #[test]

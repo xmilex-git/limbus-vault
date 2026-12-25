@@ -137,6 +137,35 @@ pub const LIST_COLUMNS: [i32; 5] = [1344, 1526, 1708, 1888, 2068];
 /// 관측 화면의 열들.
 pub const OBSERVE_COLUMNS: [i32; 8] = [264, 432, 600, 764, 930, 1098, 1262, 1428];
 
+/// 관측 화면의 키워드 칸. `KEYWORDS` 차례이고 마지막은 범용이다.
+pub fn observe_tab(i: usize) -> Area {
+    Area::new(173 + 124 * i as i32, 291, 110, 105)
+}
+/// 관측 화면 오른쪽, 고른 기프트 셋의 이름.
+pub const OBSERVE_PICKS: [Area; 3] = [
+    Area::new(1853, 392, 520, 50),
+    Area::new(1853, 613, 520, 50),
+    Area::new(1853, 834, 520, 50),
+];
+
+/// 관측 화면의 "선택 1/3" 단추.
+pub const OBSERVE_DONE: Area = Area::new(2040, 1066, 330, 106);
+
+/// 시작 키워드 화면 오른쪽, 그 키워드가 주는 기프트 셋의 이름.
+pub const START_GIFTS: [Area; 3] = [
+    Area::new(1728, 404, 600, 54),
+    Area::new(1728, 618, 600, 54),
+    Area::new(1728, 830, 600, 54),
+];
+/// 시작 키워드 화면의 "선택 0/3".
+pub const START_COUNT: Area = Area::new(2040, 1096, 300, 84);
+
+/// 테마팩 화면의 "새로고침 4/5" 단추.
+pub const REFRESH: Area = Area::new(2000, 54, 330, 87);
+
+/// 편성 화면 오른쪽 아래의 "별빛 보너스". 던전에 들어가기 전에만 있다.
+pub const STARLIGHT: Area = Area::new(2160, 1008, 130, 66);
+
 #[cfg(test)]
 mod tests {
     use super::*;

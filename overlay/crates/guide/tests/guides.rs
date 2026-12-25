@@ -1,6 +1,6 @@
 //! 실제 묶음(`pack/data.tsv`)으로 추천이 공략 노트와 같은 답을 내는지 본다.
 
-use guide::advise::{Advisor, Rank, suggest};
+use guide::advise::{Advisor, Hunt, Rank, suggest};
 use guide::data::{Data, GiftId, LoadError};
 use guide::progress::Progress;
 
@@ -196,6 +196,48 @@ fn packs_follow_the_route() {
     assert!(later[1] > later[0], "{later:?}");
 }
 
+/// 1층은 황금색 항아리나 게걸스러운 망치가 떠야 간다.
+#[test]
+fn the_first_floor_hunts_for_a_cost_gift() {
+    let data = data();
+    let g = &data.guides[guide(&data, "르누아르 진동·충전덱")];
+    let mut progress = Progress {
+        floor: 1,
+        ..Progress::default()
+    };
+    let [jar, sign, other] =
+        ["황금색 항아리", "생존의 이정표", "부적 묶음"].map(|n| gift(&data, n));
+    let packs = ["레이크 월드", "신앙과 침식"].map(|n| data.pack_id(n).unwrap());
+    let with = [(packs[0], &[jar, other][..]), (packs[1], &[sign][..])];
+    let without = [(packs[0], &[other][..]), (packs[1], &[sign][..])];
+    let a = Advisor {
+        data: &data,
+        guide: g,
+        progress: &progress,
+    };
+    assert_eq!(a.hunt(1, &with, Some(0)), Some(Hunt::Found(vec![jar])));
+    assert_eq!(a.hunt(1, &without, Some(2)), Some(Hunt::Refresh));
+    assert_eq!(a.hunt(1, &without, None), Some(Hunt::Refresh));
+    assert_eq!(a.hunt(1, &without, Some(0)), Some(Hunt::Reset));
+    assert_eq!(a.hunt(2, &without, Some(0)), None);
+    let ranks = |seen| {
+        let all = a.packs(1, seen);
+        all.into_iter()
+            .map(|a| a.map(|a| a.rank))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ranks(&with), [Some(Rank::Pick), Some(Rank::Extra)]);
+    assert_eq!(ranks(&without), [None, Some(Rank::Extra)]);
+    // 이미 얻었으면 더 찾지 않는다.
+    progress.has(jar);
+    let a = Advisor {
+        data: &data,
+        guide: g,
+        progress: &progress,
+    };
+    assert_eq!(a.hunt(1, &without, Some(0)), None);
+}
+
 #[test]
 fn guides_are_suggested_by_core_identities_first() {
     let data = data();
@@ -228,7 +270,7 @@ fn progress_survives_saving_and_new_runs_start_clean() {
     assert_eq!(p.floor, 2);
     let old = p.jump(1).unwrap();
     assert_eq!((old.floor, old.owned.len()), (2, 1));
-    assert_eq!((p.owned.len(), p.guide), (0, Some(1)));
+    assert_eq!((p.owned.len(), p.guide, p.lineup), (0, None, vec![3, 7]));
 }
 
 #[test]

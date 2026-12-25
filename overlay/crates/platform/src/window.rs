@@ -6,11 +6,13 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_HWNDPREV, GWL_EXSTYLE, GetClientRect, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_TRANSPARENT,
+    EnumWindows, GW_HWNDPREV, GWL_EXSTYLE, GetClientRect, GetWindow, GetWindowDisplayAffinity,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -82,6 +84,40 @@ pub(crate) fn visible_bounds(hwnd: HWND) -> windows::core::Result<Area> {
     })
 }
 
+fn is_ours(hwnd: HWND) -> bool {
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        pid == GetCurrentProcessId()
+    }
+}
+
+fn has(hwnd: HWND, style: WINDOW_EX_STYLE) -> bool {
+    unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & style.0 != 0 }
+}
+
+/// 우리가 게임 위에 얹은 표시인지. 본 창은 아니다.
+fn is_overlay(hwnd: HWND) -> bool {
+    is_ours(hwnd) && has(hwnd, WS_EX_NOACTIVATE)
+}
+
+/// 화면을 뜰 때 안 찍히게 해 둔 우리 창인지.
+fn is_unseen(hwnd: HWND) -> bool {
+    let mut how = 0;
+    is_ours(hwnd)
+        && unsafe { GetWindowDisplayAffinity(hwnd, &mut how) }.is_ok()
+        && how == WDA_EXCLUDEFROMCAPTURE.0
+}
+
+/// `hwnd` 바로 위에 있는 창. 우리 표시는 건너뛴다. 없거나 항상 위에 있는 창이면 `None`이다.
+pub fn just_above(hwnd: HWND) -> Option<HWND> {
+    let mut above = unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok()?;
+    while !above.is_invalid() && is_overlay(above) {
+        above = unsafe { GetWindow(above, GW_HWNDPREV) }.ok()?;
+    }
+    (!above.is_invalid() && !has(above, WS_EX_TOPMOST)).then_some(above)
+}
+
 /// 다른 창이 게임 화면 위에 겹쳐 있는지 본다. 화면에서 직접 복사하기 전에 확인해야
 /// 메신저 알림 같은 남의 창이 그림에 들어가지 않는다. 클릭이 통과하는 오버레이는 세지 않는다.
 pub fn is_covered(hwnd: HWND, area: Area) -> bool {
@@ -90,7 +126,7 @@ pub fn is_covered(hwnd: HWND, area: Area) -> bool {
         if w.is_invalid() {
             break;
         }
-        if blocks(w, area) {
+        if !is_overlay(w) && !is_unseen(w) && blocks(w, area) {
             return true;
         }
         above = unsafe { GetWindow(w, GW_HWNDPREV) };
@@ -103,7 +139,7 @@ fn blocks(hwnd: HWND, area: Area) -> bool {
     let mut cloaked = 0u32;
     unsafe {
         if !IsWindowVisible(hwnd).as_bool()
-            || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0
+            || has(hwnd, WS_EX_TRANSPARENT)
             || GetWindowRect(hwnd, &mut r).is_err()
         {
             return false;
@@ -117,7 +153,7 @@ fn blocks(hwnd: HWND, area: Area) -> bool {
         && r.bottom > area.y
 }
 
-/// 실행 파일 이름으로 보이는 창을 찾는다. 창을 전부 훑으므로 반복해서 부르지 않는다.
+/// 실행 파일 이름으로 보이는 창을 찾는다. 창을 전부 훑으므로 자주 부르지 않는다.
 pub fn find(exe: &str) -> Option<HWND> {
     struct Search<'a> {
         exe: &'a str,
@@ -125,10 +161,12 @@ pub fn find(exe: &str) -> Option<HWND> {
     }
     unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> BOOL {
         let search = unsafe { &mut *(param.0 as *mut Search) };
-        if unsafe { IsWindowVisible(hwnd) }.as_bool()
-            && client_area(hwnd).is_some()
-            && belongs_to(hwnd, search.exe)
-        {
+        // 시작할 때 잠깐 뜨는 작은 창은 게임 화면이 아니다. 최소화된 게임은 게임이다.
+        let whole = || {
+            unsafe { IsIconic(hwnd) }.as_bool()
+                || client_area(hwnd).is_some_and(|a| a.width >= 600 && a.height >= 300)
+        };
+        if unsafe { IsWindowVisible(hwnd) }.as_bool() && whole() && belongs_to(hwnd, search.exe) {
             search.found = Some(hwnd);
         }
         BOOL::from(search.found.is_none())

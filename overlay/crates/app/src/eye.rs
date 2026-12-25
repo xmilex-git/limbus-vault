@@ -1,7 +1,7 @@
 //! 게임 화면을 지켜보는 스레드. 바뀌어서 멈춘 화면만 읽는다.
 //!
 //! 1초에 두 번 축소판(64×36)만 비교하고, 달라졌을 때만 원본을 한 장 떠서 읽은 뒤 버린다.
-//! 게임이 앞에 없으면 아무것도 하지 않고 기다린다.
+//! 게임이 다른 창에 가려져 있으면 읽지 않고 마지막 결과를 둔다.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
@@ -13,10 +13,13 @@ use vision::change::{THUMB_H, THUMB_W, Thumb};
 use vision::screen::{Kind, Screen, Seer};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::supply::Supply;
 
 const TICK: Duration = Duration::from_millis(500);
+/// 얻는 것을 고르고 확인하는 화면은 빨리 지나가므로 두 배로 자주 본다.
+const HASTY: Duration = Duration::from_millis(250);
 /// 이보다 오래 쉬면 글자 읽기 도구를 버린다.
 const DROP_READER: Duration = Duration::from_secs(60);
 /// 연속한 두 장에서 이만큼 이하로 바뀌면 멈춘 것이다.
@@ -92,7 +95,7 @@ struct Eye<F> {
     mirrored: bool,
 }
 
-/// 게임이 앞에 있는 동안만 있다.
+/// 게임이 켜져 있는 동안만 있다.
 struct Watch {
     game: HWND,
     canvas: Canvas,
@@ -108,11 +111,24 @@ struct Watch {
     drawn: bool,
 }
 
+impl Watch {
+    fn pace(&self) -> Duration {
+        let hasty = |(_, s): &(Thumb, Screen)| {
+            matches!(s.kind, Kind::StartKeyword | Kind::Observe | Kind::Acquired)
+        };
+        if self.seen.as_ref().is_some_and(hasty) {
+            HASTY
+        } else {
+            TICK
+        }
+    }
+}
+
 impl<F: Fn(News)> Eye<F> {
     fn run(&mut self, orders: &Receiver<Order>) {
         loop {
-            let order = if self.watch.is_some() {
-                orders.recv_timeout(TICK)
+            let order = if let Some(w) = &self.watch {
+                orders.recv_timeout(w.pace())
             } else if self.reader.is_some() || self.seer.is_some() {
                 orders.recv_timeout(DROP_READER)
             } else {
@@ -182,6 +198,11 @@ impl<F: Fn(News)> Eye<F> {
             w.seen = None;
             w.wait = Duration::ZERO;
             (self.tell)(News::Moved(area));
+            return;
+        }
+        // 화면을 그대로 뜨므로 위에 덮인 창이 있으면 그 창을 게임으로 잘못 읽는다.
+        if unsafe { GetForegroundWindow() } != w.game && window::is_covered(w.game, area) {
+            w.previous = None;
             return;
         }
         let Ok(pixels) = w.canvas.grab(area) else {

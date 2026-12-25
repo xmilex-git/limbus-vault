@@ -20,6 +20,8 @@ struct Lens {
     /// 255면 흐리지 않은 그림.
     clear: u8,
     light: u8,
+    /// 유리가 이 점을 얼마나 덮는지. 0이면 뚫린 곳이라 클릭도 아래 창으로 간다.
+    cover: u8,
 }
 
 pub struct Glass {
@@ -35,23 +37,16 @@ pub struct Glass {
 }
 
 impl Glass {
-    /// `panes` 밖은 창 전체를 덮는 유리 한 장이다. `scale`은 글자 배율이다.
+    /// `panes` 밖은 뚫려 있다. `scale`은 글자 배율이다.
     pub fn new(size: (i32, i32), scale: f32, panes: &[Pane]) -> Self {
         let size = (size.0.max(1) as usize, size.1.max(1) as usize);
         let half = (size.0.div_ceil(2), size.1.div_ceil(2));
-        let whole = Pane {
-            area: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32),
-            radius: 8.0 * scale,
-        };
         let mut lens = Vec::with_capacity(size.0 * size.1);
         for y in 0..size.1 {
             for x in 0..size.0 {
                 let at = (x as f32 + 0.5, y as f32 + 0.5);
-                let pane = panes.iter().find(|p| depth(p, at).0 > 0.0);
-                lens.push(match pane {
-                    Some(p) => bend(p, at, 24.0 * scale),
-                    None => bend(&whole, at, 9.0 * scale),
-                });
+                let pane = panes.iter().find(|p| depth(p, at).0 > -0.5);
+                lens.push(pane.map_or(Lens::default(), |p| bend(p, at, 24.0 * scale)));
             }
         }
         Self {
@@ -125,9 +120,13 @@ impl Glass {
         let (layer, _) = layer.as_chunks::<4>();
         let (out, _) = out.as_chunks_mut::<4>();
         for (i, ((out, over), lens)) in out.iter_mut().zip(layer).zip(&self.lens).enumerate() {
+            if lens.cover == 0 {
+                *out = [0; 4];
+                continue;
+            }
             let over = u32::from_le_bytes(*over);
             let see = 255 - (over >> 24);
-            if see == 0 {
+            if see == 0 && lens.cover == 255 {
                 *out = over.to_le_bytes();
                 continue;
             }
@@ -141,7 +140,9 @@ impl Glass {
             if lens.light > 0 {
                 c = mix(c, 0x00FF_FFFF, u32::from(lens.light));
             }
-            *out = (over + scaled(c, see + (see >> 7))).to_le_bytes();
+            let done = (over + scaled(c, see + (see >> 7))) | 0xFF00_0000;
+            let cover = u32::from(lens.cover);
+            *out = scaled(done, cover + (cover >> 7)).to_le_bytes();
         }
     }
 
@@ -198,8 +199,12 @@ fn depth(p: &Pane, at: (f32, f32)) -> (f32, (f32, f32)) {
 fn bend(p: &Pane, at: (f32, f32), band: f32) -> Lens {
     let (d, n) = depth(p, at);
     let t = (1.0 - d / band).clamp(0.0, 1.0);
+    let cover = ((d + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
     if t == 0.0 {
-        return Lens::default();
+        return Lens {
+            cover,
+            ..Lens::default()
+        };
     }
     let push = t * t * band * 1.5;
     // 왼쪽 위와 오른쪽 아래 모서리가 빛을 받는다.
@@ -210,6 +215,7 @@ fn bend(p: &Pane, at: (f32, f32), band: f32) -> Lens {
         dy: step(n.1),
         clear: (t.sqrt() * 235.0) as u8,
         light: (t.powi(5) * (14.0 + 66.0 * facing * facing)) as u8,
+        cover,
     }
 }
 
@@ -241,6 +247,34 @@ fn blur_and_turn(from: &[u32], to: &mut [u32], (w, h): (usize, usize), r: usize)
 mod tests {
     use super::*;
 
+    fn whole(size: (i32, i32)) -> [Pane; 1] {
+        [Pane {
+            area: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32),
+            radius: 0.0,
+        }]
+    }
+
+    #[test]
+    fn outside_the_panes_is_a_hole() {
+        let size = (40, 20);
+        let pane = Pane {
+            area: Rect::new(10.0, 0.0, 30.0, 20.0),
+            radius: 8.0,
+        };
+        let mut glass = Glass::new(size, 0.5, &[pane]);
+        glass.look(&flat(size, [90, 90, 90, 0]));
+        let mut out = flat(size, [7; 4]);
+        glass.paint(&flat(size, [0; 4]), &mut out);
+        let at = |x: usize, y: usize| out[(y * 40 + x) * 4 + 3];
+        assert_eq!((at(5, 10), at(10, 0)), (0, 0), "틈과 둥근 모서리 밖");
+        assert_eq!(at(25, 10), 255);
+        assert!(
+            (1..255).contains(&at(12, 2)),
+            "모서리는 부드럽게 {}",
+            at(12, 2)
+        );
+    }
+
     fn flat(size: (i32, i32), colour: [u8; 4]) -> Vec<u8> {
         colour.repeat((size.0 * size.1) as usize)
     }
@@ -248,7 +282,7 @@ mod tests {
     #[test]
     fn a_flat_screen_stays_flat_away_from_the_edges() {
         let size = (61, 41);
-        let mut glass = Glass::new(size, 0.5, &[]);
+        let mut glass = Glass::new(size, 0.5, &whole(size));
         assert!(glass.look(&flat(size, [200, 200, 200, 0])));
         assert!(!glass.look(&flat(size, [200, 200, 200, 0])), "그대로임");
         let mut out = flat(size, [0; 4]);
@@ -263,7 +297,7 @@ mod tests {
     #[test]
     fn solid_drawing_hides_the_glass() {
         let size = (20, 20);
-        let mut glass = Glass::new(size, 1.0, &[]);
+        let mut glass = Glass::new(size, 1.0, &whole(size));
         glass.look(&flat(size, [255, 255, 255, 0]));
         let mut out = flat(size, [0; 4]);
         glass.paint(&flat(size, [1, 2, 3, 255]), &mut out);

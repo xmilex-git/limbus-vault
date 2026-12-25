@@ -2,6 +2,7 @@
 //!
 //! 큰 그림은 보이는 동안만 메모리에 푼다.
 
+use guide::advise::Advisor;
 use guide::data::{Data, GiftId, PackId};
 use guide::note::{Block, Line, Link, Note, Piece, Tone};
 use guide::shelf::Shelf;
@@ -9,6 +10,7 @@ use platform::image;
 use platform::laid::{Laid, Run};
 use platform::paint::{Align, Color, Fill, Painter, Pen, Rect, Weight};
 
+use crate::card;
 use crate::state::State;
 use crate::supply;
 use crate::ui::*;
@@ -178,15 +180,27 @@ impl Reader {
         }
         area.cut_top(sheet.tall);
         if let Some((at, spot)) = over {
-            spot.explain(ui, s.data(), at, view);
+            let advisor = Advisor {
+                data: s.data(),
+                guide: &s.data().guides[self.guide],
+                progress: &s.progress,
+            };
+            match spot {
+                Spot::Gift(g) | Spot::Icon(g) => {
+                    card::float_gift(ui, s.data(), Some(&advisor), g, at, view);
+                }
+                Spot::Pack(p) => card::float_pack(ui, s.data(), p, at, view),
+                Spot::Face(_) | Spot::Web(_) => {}
+            }
         }
     }
 
     /// 창을 다 쓰는 큰 그림. 다 안 들어가면 마우스 쪽을 보여 준다.
-    pub fn zoom(&mut self, ui: &mut Ui, n: u16, window: Rect) {
+    pub fn zoom(&mut self, ui: &mut Ui, n: u16, window: Rect, radius: f32) {
         ui.hot.clear();
-        ui.touch(window, Act::Unzoom);
-        ui.pen.fill(window, 0.0, Color(0x06_090C, 0.94));
+        // 옆 판을 눌러도 닫힌다.
+        ui.touch(window.inset(-10_000.0), Act::Unzoom);
+        ui.pen.fill(window, radius, Color(0x06_090C, 0.94));
         let key = WHOLE + u32::from(n);
         if !self.loaded.contains(&key) {
             self.loaded.push(key);
@@ -194,7 +208,9 @@ impl Reader {
         // 원본 한 점이 화면 한 점이 되게. 창이 더 크면 창에 맞춘다.
         let w = (1600.0 / ui.pen.scale).max(window.w - 24.0);
         let h = w * SHAPE;
-        let mouse = ui.mouse.unwrap_or((window.w / 2.0, window.h / 2.0));
+        let mouse = ui.mouse.map_or((window.w / 2.0, window.h / 2.0), |m| {
+            (m.0 - window.x, m.1 - window.y)
+        });
         let slide = |room: f32, size: f32, at: f32| {
             let spare = size + 24.0 - room;
             if spare <= 0.0 {
@@ -205,15 +221,18 @@ impl Reader {
             }
         };
         let at = Rect::new(
-            slide(window.w, w, mouse.0),
-            slide(window.h, h, mouse.1),
+            window.x + slide(window.w, w, mouse.0),
+            window.y + slide(window.h, h, mouse.1),
             w,
             h,
         );
-        ui.pen.picture(key, at, 1.0, || {
-            image::unpack(self.shelf.get(n.into())).ok()
+        ui.pen.clip(window, || {
+            ui.pen.picture(key, at, 1.0, || {
+                image::unpack(self.shelf.get(n.into())).ok()
+            });
         });
-        let tag = Rect::new(window.w / 2.0 - 110.0, window.h - 44.0, 220.0, 28.0);
+        let middle = window.x + window.w / 2.0;
+        let tag = Rect::new(middle - 110.0, window.bottom() - 44.0, 220.0, 28.0);
         ui.pen.fill(tag, 14.0, Color(0x0E_151C, 0.9));
         ui.pen.stroke(tag.inset(0.5), 14.0, 1.0, WHITE.fade(0.2));
         let text = "마우스로 이동 · 누르면 닫힘";
@@ -287,67 +306,6 @@ impl Spot {
             ui.pen.fill(at, 4.0, LINK.fade(0.14));
         }
         over
-    }
-
-    /// 마우스 가까이에 뜨는 설명.
-    fn explain(self, ui: &Ui, data: &Data, at: Rect, view: Rect) {
-        let names = |all: &[GiftId]| {
-            let all: Vec<&str> = all.iter().map(|g| data.gift(*g).name.as_str()).collect();
-            all.join(" + ")
-        };
-        let (icon, title, mut lines) = match self {
-            Self::Gift(g) | Self::Icon(g) => {
-                let gift = data.gift(g);
-                let grade = ["", "Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ", "EX"]
-                    .get(usize::from(gift.grade))
-                    .unwrap_or(&"");
-                let mut lines = vec![format!("{} {grade}", gift.keyword)];
-                if !gift.recipe.is_empty() {
-                    lines.push(format!("합성: {}", names(&gift.recipe)));
-                }
-                if !gift.packs.is_empty() {
-                    let packs = gift.packs.iter().map(|p| data.pack(*p).name.as_str());
-                    let packs: Vec<&str> = packs.collect();
-                    lines.push(format!("{} 한정", packs.join(" · ")));
-                }
-                lines.push(gift.effect.clone());
-                (Some(g), &gift.name, lines)
-            }
-            Self::Pack(p) => {
-                let pack = data.pack(p);
-                let floors: Vec<String> = pack.floors.iter().map(u8::to_string).collect();
-                let floors = if floors.is_empty() {
-                    "익스트림 11~15층".into()
-                } else {
-                    format!("하드 {}층", floors.join("·"))
-                };
-                let gifts = names(&pack.gifts).replace(" + ", " · ");
-                (None, &pack.name, vec![floors, gifts])
-            }
-            Self::Face(_) | Self::Web(_) => return,
-        };
-        lines.retain(|l| !l.trim().is_empty());
-        let text = lines.join("\n");
-        let left = if icon.is_some() { 52.0 } else { 0.0 };
-        let room = 300.0;
-        let (_, h) = ui.pen.measure(&text, SMALL, room);
-        let (w, h) = (room + left + 28.0, (h + 44.0).max(64.0));
-        let x = at.x.min(view.right() - w - 8.0).max(view.x + 8.0);
-        let below = at.bottom() + 8.0;
-        let y = if below + h < view.bottom() {
-            below
-        } else {
-            (at.y - h - 8.0).max(view.y)
-        };
-        let r = Rect::new(x, y, w, h);
-        ui.pen.fill(r, 14.0, Color(0x10_171E, 0.97));
-        ui.rim(r, 14.0);
-        if let Some(g) = icon {
-            ui.gift(Rect::new(x + 14.0, y + 12.0, 40.0, 40.0), g, false);
-        }
-        let mut inner = Rect::new(x + 14.0 + left, y + 11.0, room, h);
-        ui.text(inner.cut_top(20.0), title, STRONG, TEXT);
-        ui.para(&mut inner, &text, SMALL, DIM);
     }
 }
 

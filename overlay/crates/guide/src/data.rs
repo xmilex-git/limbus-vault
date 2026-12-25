@@ -6,7 +6,8 @@
 use std::collections::HashMap;
 
 /// 앱이 읽을 수 있는 묶음 형식. 앱보다 큰 번호면 앱을 새로 받아야 한다.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
+/// 앱의 옛 이름. 이미 나간 앱이 새 묶음을 알아보게 그대로 둔다.
 const MAGIC: &str = "geodeon";
 
 pub type GiftId = u16;
@@ -137,6 +138,18 @@ pub struct Stop {
     pub plan: Option<u8>,
     pub gifts: Vec<GiftId>,
     pub why: String,
+    /// 이 중 하나는 떠야 한다. 안 뜨면 새로고침하고, 다 써도 없으면 던전에 다시 들어간다.
+    pub need: Vec<GiftId>,
+}
+
+impl Stop {
+    pub fn name<'a>(&self, data: &'a Data) -> &'a str {
+        match self.pack {
+            Some(p) => &data.pack(p).name,
+            None if self.need.is_empty() => "덱에 맞는 팩",
+            None => "코스트 기프트가 뜬 팩",
+        }
+    }
 }
 
 pub struct AvoidPack {
@@ -265,7 +278,7 @@ impl<'a> Row<'a> {
 impl Data {
     pub fn parse(text: &str) -> Result<Self, LoadError> {
         let head =
-            header(text).ok_or_else(|| LoadError::Broken("거던 길잡이 데이터 아님".into()))?;
+            header(text).ok_or_else(|| LoadError::Broken("메피스토펠레스 데이터 아님".into()))?;
         if head.format > FORMAT {
             return Err(LoadError::Newer);
         }
@@ -404,6 +417,7 @@ impl Data {
                         plan: plan(6)?,
                         gifts: r.ids(&gift_ids, 7)?,
                         why: r.text(8),
+                        need: r.ids(&gift_ids, 9)?,
                     }),
                     "X" => g.avoid_packs.push(AvoidPack {
                         pack: r.find(&pack_ids, r.cell(1))?,

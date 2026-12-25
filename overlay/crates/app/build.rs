@@ -80,10 +80,10 @@ fn version() -> Vec<u8> {
         fixed.extend(u32::to_le_bytes(v));
     }
     let strings: Vec<u8> = [
-        ("FileDescription", "거던 길잡이"),
-        ("ProductName", "거던 길잡이"),
-        ("InternalName", "geodeon"),
-        ("OriginalFilename", "geodeon.exe"),
+        ("FileDescription", "메피스토펠레스"),
+        ("ProductName", "메피스토펠레스"),
+        ("InternalName", "mephistopheles"),
+        ("OriginalFilename", "mephistopheles.exe"),
         ("FileVersion", &text),
         ("ProductVersion", &text),
         ("LegalCopyright", "MIT"),

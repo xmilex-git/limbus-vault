@@ -33,7 +33,7 @@ pub fn get(
 ) -> Result<Option<Vec<u8>>> {
     unsafe {
         let session = Handle::new(WinHttpOpen(
-            w!("geodeon"),
+            w!("mephistopheles"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),

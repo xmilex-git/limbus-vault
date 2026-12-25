@@ -103,6 +103,8 @@ pub enum Act {
     ShowMarks,
     ShowPanel,
     ShowCapture,
+    /// 창을 닫아도 알림 영역에 남을지.
+    Stay,
     ChangeKey,
     Update,
     OpenReleases,
@@ -130,8 +132,8 @@ pub struct Ui<'a> {
     pub limit: Option<Rect>,
     /// 이보다 위에서 구르면 본문이 움직인다. 본문 전체 높이를 적어 둔다.
     pub tall: f32,
-    /// 마우스가 올라간 기프트.
-    pub over: Option<GiftId>,
+    /// 마우스가 올라간 기프트와 그 자리.
+    pub over: Option<(GiftId, Rect)>,
     /// 펼쳐 둔 공략 글. 다음에 그릴 때 다시 넣어 주면 새로 놓지 않는다.
     pub reader: Option<Reader>,
 }

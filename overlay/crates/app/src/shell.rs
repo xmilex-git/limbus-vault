@@ -25,12 +25,10 @@ use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DwmFlush, DwmSetWindowAttribute,
+    DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmFlush, DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, EndPaint, GetDC, HDC, InvalidateRect, PAINTSTRUCT, ReleaseDC, SRCCOPY,
-    ScreenToClient,
-};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -52,21 +50,26 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::tray;
 
-const CLASS: PCWSTR = w!("geodeon");
-const OVERLAY: PCWSTR = w!("geodeon-overlay");
-const HOME: PCWSTR = w!("geodeon-home");
-const NAME: PCWSTR = w!("거던 길잡이");
+const CLASS: PCWSTR = w!("mephistopheles");
+const OVERLAY: PCWSTR = w!("mephistopheles-overlay");
+const HOME: PCWSTR = w!("mephistopheles-home");
+const NAME: PCWSTR = w!("메피스토펠레스");
 
 const WM_MAIL: u32 = WM_APP + 1;
 const WM_FRONT: u32 = WM_APP + 2;
 const WM_TRAY: u32 = WM_APP + 3;
 const WM_OPEN: u32 = WM_APP + 4;
+/// 본 창을 다시 그린다. 점마다 투명도가 있는 창에는 `WM_PAINT`가 안 온다.
+const WM_DRAW: u32 = WM_APP + 5;
 const HOTKEY: i32 = 1;
 /// 도울 것이 없는 화면(전투, 로딩)이 이어지면 안내 띠를 치운다.
 const QUIET: usize = 1;
 const QUIET_MS: u32 = 1500;
 const NOTICE: usize = 2;
 const NOTICE_MS: u32 = 4000;
+/// 게임이 켜지거나 꺼졌는지 보는 간격. 창을 옮겨 다닐 때는 바로 안다.
+const CHECK: usize = 3;
+const CHECK_MS: u32 = 2000;
 /// 이만큼 움직여야 누른 것이 아니라 끈 것이다.
 const DRAG: i32 = 6;
 
@@ -92,8 +95,6 @@ struct Options {
     /// 본 창 없이 켠다.
     tray: bool,
     offline: bool,
-    /// 게임이 뒤에 있어도 있는 것으로 친다.
-    behind: bool,
 }
 
 impl Options {
@@ -104,7 +105,6 @@ impl Options {
             visible: false,
             tray: false,
             offline: false,
-            behind: false,
         };
         while let Some(a) = args.next() {
             match a.as_str() {
@@ -113,7 +113,6 @@ impl Options {
                 "--visible" => o.visible = true,
                 "--tray" => o.tray = true,
                 "--offline" => o.offline = true,
-                "--behind" => o.behind = true,
                 _ => {}
             }
         }
@@ -157,6 +156,8 @@ struct HomeWindow {
     solid: bool,
     /// 지금 그려진 쪽. 바뀌면 맨 위로 올린다.
     showing: (Page, Option<usize>, bool),
+    /// 그리라고 이미 알렸다.
+    dirty: bool,
     /// 펼쳐 둔 공략 글. `painter`의 색과 그림을 쓰므로 같이 버려야 한다.
     reader: Option<Reader>,
 }
@@ -241,8 +242,15 @@ impl HomeWindow {
             && b.canvas.grab(area).is_ok_and(|p| b.glass.look(p))
     }
 
-    /// 유리 위에 글과 단추를 얹어 창에 옮긴다.
-    fn show(&mut self, dc: HDC) {
+    /// 곧 다시 그린다. 여러 번 불러도 한 번만 그린다.
+    fn redraw(&mut self) {
+        if !std::mem::replace(&mut self.dirty, true) {
+            let _ = unsafe { PostMessageW(Some(self.hwnd), WM_DRAW, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    /// 유리 위에 글과 단추를 얹어 창에 올린다.
+    fn show(&mut self) {
         let Some(layer) = &mut self.layer else { return };
         let done = match &mut self.glass {
             Some(b) if b.canvas.size() == layer.size() => {
@@ -251,8 +259,12 @@ impl HomeWindow {
             }
             _ => &*layer,
         };
-        let (w, h) = done.size();
-        let _ = unsafe { BitBlt(dc, 0, 0, w, h, Some(done.dc()), 0, 0, SRCCOPY) };
+        // 그리는 사이에 크기가 바뀌었으면 곧 새 크기로 다시 그린다.
+        if let Some(area) = window::client_area(self.hwnd)
+            && (area.width, area.height) == done.size()
+        {
+            let _ = layered::show(self.hwnd, done, area.x, area.y);
+        }
     }
 }
 
@@ -264,16 +276,29 @@ impl App {
         self.painter.clone()
     }
 
-    /// 앞에 있는 창이 바뀌었다.
+    /// 게임을 하는 중인지. 게임이 켜져 있어도 다른 창을 쓰고 있으면 거짓이다.
+    fn playing(&self) -> bool {
+        self.game == Some(unsafe { GetForegroundWindow() })
+    }
+
+    /// 앞에 있는 창이 바뀌었거나, 게임이 아직 있는지 볼 때가 됐다.
     fn front(&mut self) {
         let front = unsafe { GetForegroundWindow() };
-        let game = Some(front).filter(|w| window::belongs_to(*w, &self.options.exe));
-        let game = game.or_else(|| {
-            let behind = self.options.behind;
-            behind.then(|| window::find(&self.options.exe)).flatten()
-        });
+        let exe = &self.options.exe;
+        let alive = |w: &HWND| unsafe { IsWindow(Some(*w)) }.as_bool();
+        let game = Some(front)
+            .filter(|w| window::belongs_to(*w, exe) && window::client_area(*w).is_some())
+            .or(self.game.filter(alive))
+            .or_else(|| window::find(exe));
         if game == self.game {
-            self.refresh_home(true);
+            // 최소화하면 같이 사라지고, 다시 펴면 같이 나온다.
+            let area = game.and_then(window::client_area).unwrap_or_default();
+            if (area.width == 0) != (self.area.width == 0) {
+                self.area = area;
+                self.gone = true;
+                self.draw();
+            }
+            self.stack();
             return;
         }
         self.game = game;
@@ -296,9 +321,39 @@ impl App {
             }
         }
         self.draw();
-        self.refresh_home(true);
         if game.is_none() && self.home.is_none() {
             self.painter = None;
+        }
+    }
+
+    /// 표시와 띠를 게임 바로 위에 둔다. 게임을 하는 중이면 맨 위에, 다른 창을 쓰는 중이면
+    /// 그 창보다는 아래에 둬서 게임과 한 몸처럼 보이게 한다.
+    fn stack(&self) {
+        for w in [self.marks, self.band_window] {
+            if unsafe { IsWindowVisible(w) }.as_bool() {
+                self.place(w);
+            }
+        }
+    }
+
+    fn place(&self, hwnd: HWND) {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        let put = |after: HWND| {
+            let _ = unsafe { SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, flags) };
+        };
+        if self.playing() {
+            return put(HWND_TOPMOST);
+        }
+        put(HWND_NOTOPMOST);
+        put(self.game.and_then(window::just_above).unwrap_or(HWND_TOP));
+    }
+
+    /// 초점을 뺏지 않고 보이거나 숨긴다.
+    fn show(&self, hwnd: HWND, shown: bool) {
+        if shown {
+            self.place(hwnd);
+        } else if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
         }
     }
 
@@ -310,7 +365,7 @@ impl App {
                 Mail::NewVersion(v) => {
                     if let Some(v) = &v {
                         let text = format!("새 버전 {v} 나옴. 설정에서 다운로드 가능");
-                        self.tray.say("거던 길잡이", &text);
+                        self.tray.say(app::NAME, &text);
                     }
                     self.state.new_version = v;
                 }
@@ -432,7 +487,8 @@ impl App {
                         let _ = unsafe { ShowWindow(h.hwnd, SW_MINIMIZE) };
                     }
                 }
-                Act::Close => self.close_home(),
+                Act::Close if self.state.settings.stay => self.close_home(),
+                Act::Close => unsafe { PostQuitMessage(0) },
                 Act::Quit => unsafe { PostQuitMessage(0) },
                 _ => {}
             }
@@ -476,8 +532,8 @@ impl App {
     fn draw(&mut self) {
         self.draw_marks();
         self.draw_band();
-        if let Some(h) = &self.home {
-            let _ = unsafe { InvalidateRect(Some(h.hwnd), None, false) };
+        if let Some(h) = &mut self.home {
+            h.redraw();
         }
         if self.state.notice.is_some() {
             unsafe { SetTimer(Some(self.main), NOTICE, NOTICE_MS, None) };
@@ -501,7 +557,7 @@ impl App {
             let (x, y) = (self.area.x + plan.area.x, self.area.y + plan.area.y);
             layered::show(self.marks, &canvas, x, y).ok()
         });
-        show(self.marks, drawn.is_some());
+        self.show(self.marks, drawn.is_some());
     }
 
     fn draw_band(&mut self) {
@@ -510,7 +566,7 @@ impl App {
         let shown =
             self.game.is_some() && self.area.width > 0 && wanted && self.paint_band().is_some();
         self.band.shown = shown;
-        show(self.band_window, shown);
+        self.show(self.band_window, shown);
     }
 
     fn paint_band(&mut self) -> Option<()> {
@@ -648,8 +704,10 @@ impl App {
                 exposed: false,
                 solid,
                 showing: (self.state.page, self.state.looking, self.state.reading),
+                dirty: false,
                 reader: None,
             });
+            self.paint_home();
             unsafe {
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(hwnd);
@@ -674,8 +732,10 @@ impl App {
     fn paint_home(&mut self) {
         let painter = self.painter();
         let Some(h) = &mut self.home else { return };
-        let mut paint = PAINTSTRUCT::default();
-        let dc = unsafe { BeginPaint(h.hwnd, &mut paint) };
+        h.dirty = false;
+        if unsafe { IsIconic(h.hwnd) }.as_bool() {
+            return;
+        }
         let (w, height) = client_size(h.hwnd);
         let s = scale_of(h.hwnd);
         let size = (w as f32 / s, height as f32 / s);
@@ -723,14 +783,13 @@ impl App {
             h.look();
             unsafe { SetTimer(Some(h.hwnd), LOOK, SOON, None) };
         }
-        h.show(dc);
-        let _ = unsafe { EndPaint(h.hwnd, &paint) };
+        h.show();
     }
 
     /// 창 뒤를 다시 본다. `moved`면 바로, 아니면 타이머가 부른 것이다.
     fn refresh_home(&mut self, moved: bool) {
         let still = self.options.visible || self.state.settings.capture;
-        let playing = self.game.is_some();
+        let playing = self.playing();
         let Some(h) = &mut self.home else { return };
         if h.solid || h.glass.is_none() {
             return;
@@ -743,11 +802,7 @@ impl App {
         }
         let changed = h.look();
         if changed {
-            unsafe {
-                let dc = GetDC(Some(h.hwnd));
-                h.show(dc);
-                ReleaseDC(Some(h.hwnd), dc);
-            }
+            h.show();
         }
         let front = unsafe { GetForegroundWindow() } == h.hwnd;
         let Some(behind) = &mut h.glass else { return };
@@ -809,9 +864,7 @@ impl App {
         }
         match act {
             Some(act) => self.perform(act),
-            None => {
-                let _ = unsafe { InvalidateRect(Some(h.hwnd), None, false) };
-            }
+            None => h.redraw(),
         }
         true
     }
@@ -865,7 +918,8 @@ impl App {
                 let act = match (self.state.zoom, self.state.looking) {
                     (Some(_), _) => Act::Unzoom,
                     (_, Some(_)) => Act::Page(Page::Guides),
-                    _ => Act::Close,
+                    // 앱까지 꺼질 수 있어 Esc로는 창을 닫지 않는다.
+                    _ => return true,
                 };
                 self.perform(act);
                 return true;
@@ -907,18 +961,6 @@ fn watch_leaving(hwnd: HWND) {
     let _ = unsafe { TrackMouseEvent(&mut track) };
 }
 
-/// 초점을 뺏지 않고 맨 위에 보이거나 숨긴다.
-fn show(hwnd: HWND, shown: bool) {
-    unsafe {
-        if shown {
-            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
-        } else if IsWindowVisible(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-        }
-    }
-}
-
 fn open(target: &str) {
     let target = HSTRING::from(target);
     let none = PCWSTR::null();
@@ -957,7 +999,10 @@ unsafe extern "system" fn main_proc(
             with(App::open_mail);
         }
         WM_FRONT => {
-            with(App::front);
+            with(|a| {
+                a.front();
+                a.refresh_home(true);
+            });
         }
         WM_OPEN => {
             with(App::open_home);
@@ -966,6 +1011,10 @@ unsafe extern "system" fn main_proc(
             with(App::hotkey);
         }
         WM_TIMER => {
+            if wparam.0 == CHECK {
+                with(App::front);
+                return LRESULT(0);
+            }
             let _ = unsafe { KillTimer(Some(hwnd), wparam.0) };
             with(|a| {
                 match wparam.0 {
@@ -1021,19 +1070,13 @@ unsafe extern "system" fn home_proc(
 ) -> LRESULT {
     let default = || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
     match message {
-        // 제목 표시줄만 없앤다. 양옆과 아래 테두리는 남겨 크기를 바꿀 수 있게 한다.
-        WM_NCCALCSIZE if wparam.0 != 0 => {
-            let sizes = lparam.0 as *mut NCCALCSIZE_PARAMS;
-            let top = unsafe { (*sizes).rgrc[0].top };
-            let out = default();
-            unsafe { (*sizes).rgrc[0].top = top };
-            return out;
-        }
+        // 테두리와 제목 표시줄이 없다. 창 전체가 우리 그림이다.
+        WM_NCCALCSIZE if wparam.0 != 0 => return LRESULT(0),
+        WM_NCPAINT => return LRESULT(0),
+        // -1이면 Windows가 켜지고 꺼진 제목 표시줄을 그리지 않는다.
+        WM_NCACTIVATE => return unsafe { DefWindowProcW(hwnd, message, wparam, LPARAM(-1)) },
+        // 뚫린 곳은 여기까지 오지 않는다.
         WM_NCHITTEST => {
-            let hit = default();
-            if hit.0 != HTCLIENT as isize {
-                return hit;
-            }
             let (x, y) = point(lparam);
             let mut at = POINT {
                 x: x as i32,
@@ -1043,10 +1086,12 @@ unsafe extern "system" fn home_proc(
             let s = scale_of(hwnd);
             let here = (at.x as f32 / s, at.y as f32 / s);
             let on_button = with(|a| a.home.as_ref().and_then(|h| Ui::hit(&h.hot, here))).flatten();
-            return LRESULT(match here.1 {
-                y if y < 5.0 => HTTOP as isize,
-                y if y < home::CAPTION && on_button.is_none() => HTCAPTION as isize,
-                _ => HTCLIENT as isize,
+            let (w, h) = client_size(hwnd);
+            let edge = grip(here, (w as f32 / s, h as f32 / s));
+            return LRESULT(match edge {
+                Some(e) => e as isize,
+                None if here.1 < home::CAPTION && on_button.is_none() => HTCAPTION as isize,
+                None => HTCLIENT as isize,
             });
         }
         WM_GETMINMAXINFO => {
@@ -1069,7 +1114,7 @@ unsafe extern "system" fn home_proc(
         }
         WM_ERASEBKGND => return LRESULT(1),
         WM_SIZE => {
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            with(|a| a.home.as_mut().map(HomeWindow::redraw));
         }
         WM_MOVE => {
             with(|a| a.refresh_home(true));
@@ -1078,13 +1123,12 @@ unsafe extern "system" fn home_proc(
             with(|a| a.refresh_home(false));
             return LRESULT(0);
         }
-        WM_PAINT => {
-            if with(App::paint_home).is_some() {
-                return LRESULT(0);
-            }
+        WM_DRAW => {
+            with(App::paint_home);
+            return LRESULT(0);
         }
         WM_CLOSE => {
-            with(App::close_home);
+            with(|a| a.perform(Act::Close));
             return LRESULT(0);
         }
         WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEWHEEL
@@ -1096,6 +1140,30 @@ unsafe extern "system" fn home_proc(
         _ => {}
     }
     default()
+}
+
+/// 잡아서 창 크기를 바꾸는 가장자리.
+fn grip((x, y): (f32, f32), (w, h): (f32, f32)) -> Option<u32> {
+    const EDGE: f32 = 6.0;
+    /// 모서리는 둥글게 깎여 있어 넉넉히 잡는다.
+    const CORNER: f32 = 18.0;
+    let (left, right) = (x < CORNER, x >= w - CORNER);
+    let (top, bottom) = (y < CORNER, y >= h - CORNER);
+    let near = x < EDGE || y < EDGE || x >= w - EDGE || y >= h - EDGE;
+    let corner = (left || right) && (top || bottom);
+    if !near && !corner {
+        return None;
+    }
+    Some(match (left, right, top, bottom) {
+        (true, _, true, _) => HTTOPLEFT,
+        (_, true, true, _) => HTTOPRIGHT,
+        (true, _, _, true) => HTBOTTOMLEFT,
+        (_, true, _, true) => HTBOTTOMRIGHT,
+        (true, ..) => HTLEFT,
+        (_, true, ..) => HTRIGHT,
+        (_, _, true, _) => HTTOP,
+        _ => HTBOTTOM,
+    })
 }
 
 type Proc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
@@ -1150,14 +1218,17 @@ fn create(
 fn create_home() -> Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
-        // `WS_SYSMENU`를 빼야 Windows가 제 닫기 단추를 우리 그림 뒤에 그리지 않는다.
-        let style = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX;
-        let hwnd = create(instance, HOME, style, WS_EX_APPWINDOW)?;
-        let on = 1i32;
-        let set = |attribute, value: *const i32| {
-            DwmSetWindowAttribute(hwnd, attribute, value.cast(), size_of::<i32>() as u32)
-        };
-        let _ = set(DWMWA_USE_IMMERSIVE_DARK_MODE, &on);
+        // `WS_THICKFRAME`이 있어야 가장자리를 끌어 크기를 바꿀 수 있다. 보이는 테두리와 그림자,
+        // Windows 11의 둥근 네모는 아래에서 끈다.
+        let style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX;
+        let hwnd = create(instance, HOME, style, WS_EX_APPWINDOW | WS_EX_LAYERED)?;
+        for (attribute, value) in [
+            (DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0 as u32),
+            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0 as u32),
+            (DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE),
+        ] {
+            let _ = DwmSetWindowAttribute(hwnd, attribute, (&raw const value).cast(), 4);
+        }
         let s = GetDpiForSystem().max(96) as f32 / 96.0;
         let (screen_w, screen_h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let w = ((home::SIZE.0 * s) as i32).min(screen_w - 40);
@@ -1175,7 +1246,7 @@ pub fn run() -> Result<()> {
         // 매니페스트에도 있다. 이미 정해졌으면 실패해도 된다.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         RoInitialize(RO_INIT_MULTITHREADED)?;
-        let _single = CreateMutexW(None, true, w!("Local\\geodeon"))?;
+        let _single = CreateMutexW(None, true, w!("Local\\mephistopheles"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             // 이미 켜져 있으면 그 앱의 본 창을 연다.
             if let Ok(first) = FindWindowW(CLASS, None) {
@@ -1199,8 +1270,13 @@ pub fn run() -> Result<()> {
                 .all(|w| layered::hide_from_capture(w).is_ok());
 
         let folder = options.folder.clone().unwrap_or_else(|| {
-            let local = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
-            PathBuf::from(local).join("geodeon")
+            let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
+            let folder = local.join("mephistopheles");
+            // 이름이 「거던 길잡이」였을 때의 기록을 이어받는다.
+            if !folder.exists() {
+                let _ = std::fs::rename(local.join("geodeon"), &folder);
+            }
+            folder
         });
         let files = Files::open(folder.clone());
         let broken = files.is_err();
@@ -1259,6 +1335,7 @@ pub fn run() -> Result<()> {
                 a.open_home();
             }
             a.front();
+            SetTimer(Some(a.main), CHECK, CHECK_MS, None);
         });
 
         let mut message = MSG::default();

@@ -2,39 +2,42 @@
 
 use guide::advise::{Advisor, Fit};
 use guide::data::{GiftId, Guide, SINNERS};
+use platform::image;
 use platform::paint::{Align, Color, Fill, Font, Rect, Weight};
 
+use crate::card::{self, sentences};
 use crate::panel::{fit_text, floor_label, gift_grid, grade};
 use crate::reader::{self, Reader};
 use crate::state::{State, Status};
 use crate::supply::VERSION;
 use crate::ui::*;
 
-pub const SIZE: (f32, f32) = (1000.0, 680.0);
-pub const SMALLEST: (f32, f32) = (820.0, 540.0);
+pub const SIZE: (f32, f32) = (980.0, 660.0);
+pub const SMALLEST: (f32, f32) = (800.0, 520.0);
 /// 이 높이까지는 끌어서 창을 옮긴다.
 pub const CAPTION: f32 = 56.0;
-const SIDE: f32 = 206.0;
+const SIDE: f32 = 196.0;
 const GAP: f32 = 14.0;
 pub const RADIUS: f32 = 22.0;
 const BIG: Font = Font(26, Weight::Bold);
 const ICON: Font = Font(15, Weight::Symbol);
 
-/// 떠 있는 유리판 두 장의 자리.
+/// 떠 있는 유리판 두 장의 자리. 창에는 이 둘만 있고 나머지는 뚫려 있다.
 pub fn panes(size: (f32, f32)) -> [Rect; 2] {
-    let h = size.1 - 2.0 * GAP;
+    let x = SIDE + GAP;
     [
-        Rect::new(GAP, GAP, SIDE - GAP, h),
-        Rect::new(SIDE + GAP, GAP, size.0 - SIDE - 2.0 * GAP, h),
+        Rect::new(0.0, 0.0, SIDE, size.1),
+        Rect::new(x, 0.0, size.0 - x, size.1),
     ]
 }
 
 /// 창 전체를 그린다. `solid`면 뒤를 볼 수 없는 PC라 바탕을 칠한다.
 pub fn paint(ui: &mut Ui, s: &State, size: (f32, f32), scroll: f32, solid: bool) {
-    if solid {
-        background(ui, Rect::new(0.0, 0.0, size.0, size.1));
-    }
     let [side, pane] = panes(size);
+    if solid {
+        background(ui, side);
+        background(ui, pane);
+    }
     sidebar(ui, s, side);
     ui.glass(pane, RADIUS);
     let mut top = Rect::new(pane.x + 26.0, pane.y, pane.w - 52.0, 62.0);
@@ -82,6 +85,15 @@ pub fn paint(ui: &mut Ui, s: &State, size: (f32, f32), scroll: f32, solid: bool)
         let bar = Rect::new(pane.right() - 9.0, y, 4.0, h);
         ui.pen.fill(bar, 2.0, WHITE.fade(0.28));
     }
+    if let Some((g, at)) = ui.over.filter(|_| !s.reading) {
+        let guide = s.looking.or(s.progress.guide);
+        let advisor = guide.map(|g| Advisor {
+            data: s.data(),
+            guide: &s.data().guides[g],
+            progress: &s.progress,
+        });
+        card::float_gift(ui, s.data(), advisor.as_ref(), g, at, pane);
+    }
     if let Some(n) = &s.notice {
         let w = ui.pen.measure(n, STRONG, 600.0).0 + 36.0;
         let r = Rect::new(pane.x + (pane.w - w) / 2.0, pane.bottom() - 54.0, w, 36.0);
@@ -91,7 +103,7 @@ pub fn paint(ui: &mut Ui, s: &State, size: (f32, f32), scroll: f32, solid: bool)
     }
     if let Some(mut r) = ui.reader.take() {
         match s.zoom {
-            Some(n) => r.zoom(ui, n, Rect::new(0.0, 0.0, size.0, size.1)),
+            Some(n) => r.zoom(ui, n, pane, RADIUS),
             None => r.unzoom(ui.pen),
         }
         ui.reader = Some(r);
@@ -100,32 +112,26 @@ pub fn paint(ui: &mut Ui, s: &State, size: (f32, f32), scroll: f32, solid: bool)
 
 /// 굴릴 수 있는 만큼.
 pub fn deepest(size: (f32, f32), tall: f32) -> f32 {
-    (tall - (size.1 - 2.0 * GAP - 74.0)).max(0.0)
+    (tall - (size.1 - 74.0)).max(0.0)
 }
 
-fn background(ui: &Ui, whole: Rect) {
-    let (top, bottom) = (Color(0x0E_151C, 1.0), Color(0x0A_0E13, 1.0));
-    ui.pen.fill(whole, 0.0, Fill::Down(top, bottom));
-    // 유리판 뒤에서 은은하게 비치는 빛. 유리가 유리로 보이는 것은 이 색 때문이다.
-    let (w, h) = (whole.w, whole.h);
-    ui.pen.glow((w * 0.12, h * 0.05), w * 0.42, MINT.fade(0.20));
-    ui.pen
-        .glow((w * 0.95, h * 0.18), w * 0.40, Color(0x5B_7CFA, 0.20));
-    ui.pen
-        .glow((w * 0.55, h * 1.05), w * 0.45, Color(0xB0_6BF2, 0.13));
+fn background(ui: &Ui, pane: Rect) {
+    let (top, bottom) = (Color(0x15_2A2B, 1.0), Color(0x14_1628, 1.0));
+    let middle = Color(0x0C_1117, 1.0);
+    ui.pen.fill(pane, RADIUS, Fill::Slant(top, middle, bottom));
 }
 
 fn sidebar(ui: &mut Ui, s: &State, area: Rect) {
     ui.glass(area, RADIUS);
     let mut inner = Rect::new(area.x + 12.0, area.y + 18.0, area.w - 24.0, area.h);
     let brand = inner.cut_top(44.0);
-    let mark = Rect::new(brand.x + 6.0, brand.y + 6.0, 32.0, 32.0);
+    let mark = Rect::new(brand.x + 2.0, brand.y + 3.0, 38.0, 38.0);
     logo(ui, mark);
     let x = mark.right() + 10.0;
     let w = brand.right() - x;
     ui.text(
         Rect::new(x, brand.y + 4.0, w, 20.0),
-        "거던 길잡이",
+        crate::NAME,
         HEAD,
         TEXT,
     );
@@ -196,28 +202,39 @@ fn sidebar(ui: &mut Ui, s: &State, area: Rect) {
     ui.text(Rect::new(x, card.y + 35.0, w, 18.0), &text, SMALL, DIM);
 }
 
-/// 거울 조각을 나타내는 마름모. 실행 파일 아이콘도 이것을 쓴다.
+/// 로고 그림을 기억하는 번호. 처음 그린 크기로 풀어 두므로 크기를 바꾸면 잊어야 한다.
+pub const LOGO: u32 = u32::MAX;
+
+/// 버스 메피스토펠레스의 앞모습. 실행 파일 아이콘도 이것을 쓴다.
+/// 작으면 가늘어서 안 보이므로 시계가 있는 얼굴을 키운다.
 pub fn logo(ui: &Ui, area: Rect) {
-    let r = area.h * 0.28;
-    let deep = Color(0x14_7E68, 1.0);
-    ui.pen
-        .fill(area, r, Fill::Slant(Color(0x7D_F5D6, 1.0), MINT, deep));
-    ui.pen
-        .stroke(area.inset(area.h * 0.02), r, area.h * 0.04, WHITE.fade(0.5));
-    // 길을 따라 이어지는 세 칸.
-    let at = |x: f32, y: f32| (area.x + area.w * x, area.y + area.h * y);
-    let steps = [at(0.27, 0.70), at(0.50, 0.44), at(0.74, 0.28)];
-    for pair in steps.windows(2) {
-        ui.pen.line(pair[0], pair[1], area.h * 0.08, INK.fade(0.85));
-    }
-    for (i, (x, y)) in steps.into_iter().enumerate() {
-        let d = area.h * if i == 2 { 0.30 } else { 0.20 };
-        let dot = Rect::new(x - d / 2.0, y - d / 2.0, d, d);
-        ui.pen.fill(dot, d / 2.0, INK);
-        if i == 2 {
-            ui.pen.fill(dot.inset(d * 0.28), d, WHITE);
-        }
-    }
+    const PICTURE: &[u8] = include_bytes!("../logo.png");
+    /// 원본 그림의 한 변.
+    const SIDE: f32 = 256.0;
+    let r = area.h * 0.24;
+    let (top, bottom) = (Color(0x34_1A1A, 1.0), Color(0x0E_0A0C, 1.0));
+    ui.pen.fill(area, r, Fill::Down(top, bottom));
+    // 원본에서 보여 줄 네모: 왼쪽, 위, 한 변.
+    let (x, y, side) = if area.h * ui.pen.scale < 60.0 {
+        (74.0, 82.0, 108.0)
+    } else {
+        (0.0, 0.0, SIDE)
+    };
+    let zoom = area.w * 0.96 / side;
+    let at = Rect::new(
+        area.x + area.w * 0.02 - x * zoom,
+        area.y + area.h * 0.02 - y * zoom,
+        SIDE * zoom,
+        SIDE * zoom,
+    );
+    let most = (at.w * ui.pen.scale).ceil() as u32;
+    ui.pen.clip(area.inset(area.h * 0.02), || {
+        ui.pen
+            .picture(LOGO, at, 1.0, || image::unpack_within(PICTURE, most).ok());
+    });
+    let edge = Fill::Down(Color(0xF2_C14E, 0.55), Color(0xB0_2A2A, 0.45));
+    let line = (area.h * 0.03).max(1.0 / ui.pen.scale);
+    ui.pen.stroke(area.inset(line / 2.0), r, line, edge);
 }
 
 fn window_buttons(ui: &mut Ui, pane: Rect) {
@@ -418,7 +435,7 @@ fn guide(ui: &mut Ui, s: &State, id: usize, area: &mut Rect) {
     section(ui, area, "층마다 갈 팩");
     for stop in &g.stops {
         let floors = floors(&stop.floors);
-        let pack = stop.pack.map_or("아무 팩이나", |p| &s.data().pack(p).name);
+        let pack = stop.name(s.data());
         let mut label = format!("{floors}  {pack}");
         if stop.spare {
             label += " (대신)";
@@ -454,17 +471,17 @@ fn guide(ui: &mut Ui, s: &State, id: usize, area: &mut Rect) {
     for w in g.wants.iter().filter(|w| w.must) {
         let gift = s.data().gift(w.gift);
         let why = if w.why.is_empty() {
-            &gift.effect
+            sentences(&gift.effect).join("\n")
         } else {
-            &w.why
+            w.why.clone()
         };
-        gift_line(ui, area, &gift.name, why, &[w.gift]);
+        gift_line(ui, area, &gift.name, &why, &[w.gift]);
     }
     let rest: Vec<GiftId> = g.wants.iter().filter(|w| !w.must).map(|w| w.gift).collect();
     if !rest.is_empty() {
         section(ui, area, "있으면 좋은 기프트");
         plain_grid(ui, area, &rest);
-        hovered(ui, &advisor, area);
+        hint(ui, area);
     }
 }
 
@@ -523,7 +540,7 @@ fn gift_line(ui: &mut Ui, area: &mut Rect, label: &str, why: &str, gifts: &[Gift
     let under = if why.is_empty() {
         0.0
     } else {
-        ui.pen.measure(why, SMALL, room).1
+        ui.pen.measure(why, SMALL, room).1 + 4.0
     };
     let title = ui.pen.measure(label, STRONG, room).1;
     let h = (title + under + 24.0).max(if icons > 0.0 { 52.0 } else { 42.0 });
@@ -532,6 +549,7 @@ fn gift_line(ui: &mut Ui, area: &mut Rect, label: &str, why: &str, gifts: &[Gift
     let mut text = Rect::new(r.x, r.y + (r.h - title - under) / 2.0, room, r.h);
     ui.para(&mut text, label, STRONG, TEXT);
     if !why.is_empty() {
+        text.cut_top(4.0);
         ui.para(&mut text, why, SMALL, DIM);
     }
     let first = r.right() - icons + 6.0;
@@ -544,7 +562,7 @@ fn gift_line(ui: &mut Ui, area: &mut Rect, label: &str, why: &str, gifts: &[Gift
         );
         ui.gift(at, *g, false);
         if ui.hovered(at) {
-            ui.over = Some(*g);
+            ui.over = Some((*g, at));
         }
     }
 }
@@ -558,32 +576,16 @@ fn plain_grid(ui: &mut Ui, area: &mut Rect, gifts: &[GiftId]) {
             let at = Rect::new(line.x + i as f32 * 44.0, line.y, 38.0, 38.0);
             ui.gift(at, *g, false);
             if ui.hovered(at) {
-                ui.over = Some(*g);
+                ui.over = Some((*g, at));
             }
         }
     }
 }
 
-/// 마우스가 올라간 기프트 설명.
-fn hovered(ui: &mut Ui, a: &Advisor, area: &mut Rect) {
-    let Some(g) = ui.over else {
-        ui.text(
-            area.cut_top(24.0),
-            "그림에 마우스 올리면 설명 표시됨",
-            SMALL,
-            DIM,
-        );
-        return;
-    };
-    let gift = a.data.gift(g);
-    let why = a.worth(g).map_or(String::new(), |w| w.why);
-    ui.text(
-        area.cut_top(22.0),
-        &format!("{} · {why}", gift.name),
-        STRONG,
-        TEXT,
-    );
-    ui.para(area, &gift.effect, SMALL, DIM);
+/// 그림만 늘어놓은 곳 아래의 한마디.
+fn hint(ui: &Ui, area: &mut Rect) {
+    let text = "그림에 마우스 올리면 설명 표시됨";
+    ui.text(area.cut_top(24.0), text, SMALL, DIM);
 }
 
 fn run(ui: &mut Ui, s: &State, area: &mut Rect) {
@@ -695,7 +697,7 @@ fn run(ui: &mut Ui, s: &State, area: &mut Rect) {
             gift_grid(ui, &a, area, list);
         }
     }
-    hovered(ui, &a, area);
+    hint(ui, area);
 }
 
 fn log(ui: &mut Ui, s: &State, area: &mut Rect) {
@@ -808,7 +810,14 @@ fn settings(ui: &mut Ui, s: &State, area: &mut Rect) {
     let text = "진행·설정·등반 기록·잘못 읽은 그림. 이 PC에만 저장함";
     let r = row(ui, area, "저장 폴더", text, 100.0);
     ui.button(r, "열기", Act::OpenFolder, Style::Quiet);
-    let text = "창을 닫아도 작업 표시줄 오른쪽 아이콘으로 남음";
+    let text = if s.settings.stay {
+        "창을 닫아도 오버레이 유지. 작업 표시줄 오른쪽 아이콘으로 다시 엶"
+    } else {
+        "끄면 창을 닫을 때 오버레이까지 같이 꺼짐"
+    };
+    let r = row(ui, area, "창 닫아도 트레이에 유지", text, 60.0);
+    ui.switch(on_off(r), s.settings.stay, Act::Stay);
+    let text = "본 창과 오버레이 모두 끔";
     let r = row(ui, area, "앱 끝내기", text, 100.0);
     ui.button(r, "끝내기", Act::Quit, Style::Danger);
 

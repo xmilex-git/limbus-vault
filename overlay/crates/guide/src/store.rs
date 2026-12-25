@@ -157,7 +157,8 @@ mod tests {
 
     #[test]
     fn files() {
-        let folder = std::env::temp_dir().join(format!("geodeon-store-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("mephistopheles-store-{}", std::process::id()));
         keeps_the_promises(|_| Files::open(folder.clone()).unwrap());
         fs::remove_dir_all(folder).unwrap();
     }

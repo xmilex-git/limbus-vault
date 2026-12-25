@@ -60,7 +60,11 @@ fn main() {
     Painter::new()
         .unwrap()
         .draw(&canvas, scale, |pen| {
-            let mut ui = Ui::new(pen, &icons, None);
+            let mouse = std::env::var("MOUSE").ok().and_then(|m| {
+                let (x, y) = m.split_once(',')?;
+                Some((x.parse().ok()?, y.parse().ok()?))
+            });
+            let mut ui = Ui::new(pen, &icons, mouse);
             home::paint(&mut ui, &state, home::SIZE, scroll, args.len() < 4);
             println!("높이 {}, 눌리는 곳 {}", ui.tall, ui.hot.len());
         })
@@ -80,7 +84,16 @@ fn main() {
     let time = std::time::Instant::now();
     glass.look(&behind.pixels);
     let looked = time.elapsed();
-    glass.paint(&canvas.frame().pixels, &mut behind.pixels);
+    let mut done = vec![0; behind.pixels.len()];
+    glass.paint(&canvas.frame().pixels, &mut done);
+    for (under, over) in
+        (behind.pixels.as_chunks_mut::<4>().0.iter_mut()).zip(done.as_chunks::<4>().0)
+    {
+        let see = 255 - u32::from(over[3]);
+        for (u, o) in under.iter_mut().zip(over) {
+            *u = (u32::from(*u) * see / 255 + u32::from(*o)).min(255) as u8;
+        }
+    }
     println!("흐리기 {looked:?}, 전부 {:?}", time.elapsed());
     behind
         .pixels

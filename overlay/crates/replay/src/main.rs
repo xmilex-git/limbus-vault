@@ -84,7 +84,18 @@ fn main() {
             .map(|i| (name(&data, i), i.sure))
             .collect();
         if !only.is_empty() || std::env::var_os("REPLAY_ALL").is_some() {
-            println!("{id} {} {:?} {millis}ms", screen.kind.label(), screen.floor);
+            let picked: Vec<&str> = screen
+                .picked
+                .iter()
+                .map(|g| data.gift(*g).name.as_str())
+                .collect();
+            println!(
+                "{id} {} {:?} {millis}ms 고름 {picked:?} 새로고침 {:?} 입장 전 {}",
+                screen.kind.label(),
+                screen.floor,
+                screen.refresh.map(|r| r.0),
+                screen.entry
+            );
             for (i, (n, sure)) in screen.items.iter().zip(&names) {
                 println!(
                     "   {}{n}  ← {:?} {:?}",
@@ -92,6 +103,11 @@ fn main() {
                     i.read,
                     i.area
                 );
+                if let What::Pack { bonus, .. } = &i.what {
+                    let names: Vec<&str> =
+                        bonus.iter().map(|g| data.gift(*g).name.as_str()).collect();
+                    println!("      보너스 {names:?}");
+                }
             }
         }
         let Some((kind, wanted)) = truth.get(&id) else {

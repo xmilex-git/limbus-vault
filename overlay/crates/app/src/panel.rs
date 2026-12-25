@@ -8,6 +8,7 @@ use platform::paint::{Align, Color, Font, Rect, Weight};
 use vision::layout::{HEIGHT, WIDTH};
 use vision::screen::{Kind, What};
 
+use crate::card;
 use crate::marks::{Look, Tips, lines};
 use crate::state::{Fix, what_name, with};
 use crate::ui::*;
@@ -27,6 +28,8 @@ pub struct View<'a> {
     pub tips: Option<&'a Tips>,
     /// 화면에 나와 있는 팩.
     pub packs: &'a [PackId],
+    /// 이 화면에서 이미 고른 기프트.
+    pub picked: &'a [GiftId],
     pub tab: Tab,
     pub open: bool,
     /// 잘못 읽은 것을 고치는 중.
@@ -46,7 +49,12 @@ impl View<'_> {
     pub fn shape(&self) -> Shape {
         if self.open {
             Shape::Open
-        } else if self.kind == Kind::Formation && self.progress.guide.is_none() {
+        } else if self.progress.guide.is_none()
+            && matches!(
+                self.kind,
+                Kind::Formation | Kind::StartKeyword | Kind::Observe
+            )
+        {
             Shape::Tray
         } else {
             Shape::Bar
@@ -70,7 +78,8 @@ impl View<'_> {
         // 가로로 긴 창에서는 위아래가 잘려 맨 위 빈자리가 없어진다.
         let tight = top < -60.0 * k;
         let (x, y) = match (self.kind, self.shape()) {
-            (_, Shape::Tray) => (w / 2.0 - size.0 as f32 / 2.0, top + 1100.0 * k),
+            (Kind::Formation, Shape::Tray) => (w / 2.0 - size.0 as f32 / 2.0, top + 1100.0 * k),
+            (_, Shape::Tray) => (w / 2.0 - size.0 as f32 / 2.0, top + 1244.0 * k),
             // 지도 위쪽에는 죄악 자원이 있다. 대신 왼쪽 층 이름 밑이 비어 있다.
             (Kind::Map, _) => (80.0 * k, 312.0 * k),
             // 펼치면 카드를 덮는다. 카드 왼쪽이 비어 있다.
@@ -110,7 +119,7 @@ fn summary(v: &View, a: &Advisor) -> (String, Vec<GiftId>) {
     let stops = |floor: u8| -> String {
         let mut names: Vec<&str> = Vec::new();
         for s in a.stops(floor).filter(|s| !s.spare) {
-            names.push(s.pack.map_or("아무 팩이나", |p| &v.data.pack(p).name));
+            names.push(s.name(v.data));
         }
         match names.len() {
             0 => String::new(),
@@ -118,6 +127,13 @@ fn summary(v: &View, a: &Advisor) -> (String, Vec<GiftId>) {
             n => format!("{} 외 {}개", names[..2].join(", "), n - 2),
         }
     };
+    if let Some(say) = v.tips.and_then(|t| t.say.clone()) {
+        let gifts = match v.kind {
+            Kind::Observe => a.observed(),
+            _ => a.needed(floor.max(1)),
+        };
+        return (say, gifts.to_vec());
+    }
     let ready = || a.craftable().into_iter().find(|(_, m)| m.is_empty());
     match v.kind {
         Kind::Observe => (
@@ -201,7 +217,8 @@ fn bar(ui: &mut Ui, v: &View) -> (f32, f32) {
     ui.text(Rect::new(x, 31.0, text, 17.0), &under, SMALL, ink);
     for (i, g) in gifts.iter().take(4).enumerate() {
         let r = Rect::new(x + text + 12.0 + i as f32 * 34.0, 15.0, 30.0, 30.0);
-        ui.gift(r, *g, v.progress.owned.contains(g) && v.kind != Kind::Fuse);
+        let have = v.progress.owned.contains(g) || v.picked.contains(g);
+        ui.gift(r, *g, have && v.kind != Kind::Fuse);
     }
     let r = Rect::new(area.w - 38.0, 0.0, 26.0, BAR);
     ui.pen.text(r, sign::DOWN, SYMBOL, Align::Centre, DIM);
@@ -351,22 +368,40 @@ struct Line<'a> {
     color: Color,
 }
 
+/// 이름과 이유가 길면 그만큼 키가 커진다.
 fn line(ui: &Ui, area: &mut Rect, l: &Line) {
-    let mut r = area.cut_top(44.0);
+    let icon = if l.gift.is_some() { 40.0 } else { 0.0 };
+    let badge = if l.letter.is_empty() { 0.0 } else { 34.0 };
+    let room = area.w - 16.0 - icon - badge;
+    let name = ui.pen.measure(l.name, STRONG, room).1;
+    let why = if l.why.is_empty() {
+        0.0
+    } else {
+        // 넉 줄이 넘는 것은 앱에서 본다.
+        ui.pen.measure(l.why, SMALL, room).1.min(64.0) + 2.0
+    };
+    let tall = (name + why + 14.0).max(44.0);
+    let mut r = area.cut_top(tall);
     ui.pen.fill(r, 11.0, l.color.fade(0.07));
     r = Rect::new(r.x + 8.0, r.y, r.w - 16.0, r.h);
     if let Some(g) = l.gift {
         let icon = r.cut_left(30.0);
-        ui.gift(Rect::new(icon.x, r.y + 7.0, 30.0, 30.0), g, false);
+        let y = r.y + (tall - 30.0) / 2.0;
+        ui.gift(Rect::new(icon.x, y, 30.0, 30.0), g, false);
         r.cut_left(10.0);
     }
     if !l.letter.is_empty() {
         let b = r.cut_right(26.0);
-        ui.badge(Rect::new(b.x, r.y + 9.0, 26.0, 26.0), l.letter, l.color);
+        let y = r.y + (tall - 26.0) / 2.0;
+        ui.badge(Rect::new(b.x, y, 26.0, 26.0), l.letter, l.color);
         r.cut_right(8.0);
     }
-    ui.text(Rect::new(r.x, r.y + 4.0, r.w, 19.0), l.name, STRONG, TEXT);
-    ui.text(Rect::new(r.x, r.y + 22.0, r.w, 17.0), l.why, SMALL, DIM);
+    let y = r.y + (tall - name - why) / 2.0;
+    ui.text(Rect::new(r.x, y, r.w, name + 1.0), l.name, STRONG, TEXT);
+    if why > 0.0 {
+        let at = Rect::new(r.x, y + name + 2.0, r.w, why - 1.0);
+        ui.text(at, l.why, SMALL, DIM);
+    }
     area.cut_top(5.0);
 }
 
@@ -378,17 +413,25 @@ fn now(ui: &mut Ui, v: &View, a: &Advisor, area: &mut Rect) {
     }
     if let Some(tips) = v.tips.filter(|t| t.kind != Kind::StartKeyword) {
         for tip in tips.list.iter().filter(|t| t.look != Look::Plain).take(6) {
-            let mut r = area.cut_top(48.0);
+            let icon = if tip.gift.is_some() { 42.0 } else { 0.0 };
+            let room = area.w - 16.0 - icon - 34.0;
+            let why = ui.pen.measure(&tip.why, SMALL, room).1.min(64.0);
+            let tall = (why + 40.0).max(56.0);
+            let mut r = area.cut_top(tall);
             ui.pen.fill(r, 11.0, tip.look.color().fade(0.07));
             r = Rect::new(r.x + 8.0, r.y, r.w - 16.0, r.h);
             if let Some(g) = tip.gift {
                 let icon = r.cut_left(32.0);
-                ui.gift(Rect::new(icon.x, r.y + 8.0, 32.0, 32.0), g, false);
+                ui.gift(
+                    Rect::new(icon.x, r.y + (tall - 32.0) / 2.0, 32.0, 32.0),
+                    g,
+                    false,
+                );
                 r.cut_left(10.0);
             }
             let b = r.cut_right(26.0);
             ui.badge(
-                Rect::new(b.x, r.y + 11.0, 26.0, 26.0),
+                Rect::new(b.x, r.y + (tall - 26.0) / 2.0, 26.0, 26.0),
                 tip.look.letter(),
                 tip.look.color(),
             );
@@ -438,7 +481,7 @@ fn now(ui: &mut Ui, v: &View, a: &Advisor, area: &mut Rect) {
             };
             let l = Line {
                 gift: left.first().copied(),
-                name: s.pack.map_or("아무 팩이나", |p| &v.data.pack(p).name),
+                name: s.name(v.data),
                 why: &why,
                 letter,
                 color,
@@ -521,14 +564,14 @@ fn gifts(ui: &mut Ui, a: &Advisor, area: &mut Rect) {
             gift_grid(ui, a, area, &list[..most]);
         }
     }
-    let text = match ui.over {
-        Some(g) => {
-            let why = a.worth(g).map_or(String::new(), |a| a.why);
-            format!("{} · {why}", a.data.gift(g).name)
-        }
-        None => "얻은 것은 자동 표시. 눌러서 수정 가능".into(),
-    };
-    ui.text(area.cut_top(24.0), &text, SMALL, DIM);
+    if let Some((g, _)) = ui.over {
+        area.cut_top(6.0);
+        card::gift(ui, a, g, area);
+        area.cut_top(8.0);
+    } else {
+        let text = "얻은 것은 자동 표시. 눌러서 수정 가능";
+        ui.text(area.cut_top(24.0), text, SMALL, DIM);
+    }
 }
 
 /// 눌러서 얻음을 바꾸는 그림 표.
@@ -542,7 +585,7 @@ pub fn gift_grid(ui: &mut Ui, a: &Advisor, area: &mut Rect, list: &[GiftId]) {
             let r = Rect::new(r.x, r.y, 34.0, 34.0);
             let over = ui.touch(r, Act::Toggle(*g));
             if ui.hovered(r) {
-                ui.over = Some(*g);
+                ui.over = Some((*g, r));
             }
             let have = a.progress.owned.contains(g);
             ui.gift(r, *g, have);
@@ -651,8 +694,7 @@ fn choose(ui: &mut Ui, v: &View, area: &mut Rect) {
     };
     for (id, fit) in list {
         let g = &v.data.guides[id];
-        let r = Rect::new(area.x, area.y, area.w, 44.0);
-        let over = ui.touch(r, Act::Choose(id));
+        let top = area.y;
         let (letter, color) = fit.map_or(("", GREY), grade);
         let room = area.w - 110.0;
         let under = fit.map_or(g.keywords.join(" · "), |f| {
@@ -666,7 +708,8 @@ fn choose(ui: &mut Ui, v: &View, area: &mut Rect) {
             color,
         };
         line(ui, area, &l);
-        if over {
+        let r = Rect::new(area.x, top, area.w, area.y - top - 5.0);
+        if ui.touch(r, Act::Choose(id)) {
             ui.pen.stroke(r.inset(0.5), 11.0, 1.0, MINT.fade(0.8));
         }
     }
