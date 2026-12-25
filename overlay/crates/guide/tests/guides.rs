@@ -222,7 +222,6 @@ fn the_first_floor_hunts_for_a_cost_gift() {
     assert_eq!(a.hunt(1, &without, Some(2)), Some(Hunt::Refresh));
     assert_eq!(a.hunt(1, &without, None), Some(Hunt::Refresh));
     assert_eq!(a.hunt(1, &without, Some(0)), Some(Hunt::Reset));
-    assert_eq!(a.hunt(11, &without, Some(0)), None);
     let ranks = |seen| {
         let all = a.packs(1, seen);
         all.into_iter()
@@ -363,6 +362,82 @@ fn every_pack_of_the_route_is_hunted() {
     progress.at_floor(10);
     let both = ["번잡한 색채", "보존의 신념"];
     assert_eq!(see(&progress, 10, &both, Some(5)).0, [false, true]);
+}
+
+/// 11~14층도 공략 팩부터 간다. 12층까지만 갈 만한 것이 남았으면 그것이 먼저다.
+#[test]
+fn the_climb_hunts_for_its_packs() {
+    let data = data();
+    let id = |n: &str| data.pack_id(n).unwrap();
+    let deck = &data.guides[guide(&data, "르누아르 진동·충전덱")];
+    let see = |progress: &Progress, floor, packs: &[&str]| {
+        let a = Advisor {
+            data: &data,
+            guide: deck,
+            progress,
+        };
+        let seen: Vec<(PackId, &[GiftId])> = packs.iter().map(|p| (id(p), &[][..])).collect();
+        (a.packs(floor, &seen), a.hunt(floor, &seen, Some(3)))
+    };
+    let score = |a: &Option<Advice>| a.as_ref().map_or(0, |a| a.score);
+    let mut progress = Progress {
+        floor: 11,
+        ..Progress::default()
+    };
+    let (all, hunt) = see(
+        &progress,
+        11,
+        &["3호선", "즉결처형의 시간", "축복의 카니발", "영겁의 굴레"],
+    );
+    assert_eq!(hunt, Some(Hunt::Found(Vec::new())));
+    assert!(score(&all[1]) > score(&all[0]) && all[0].is_some());
+    assert!(all[1].as_ref().unwrap().why.contains("12층까지만"));
+    assert!(all[2].is_none());
+    assert_eq!(all[3].as_ref().unwrap().rank, Rank::Avoid);
+    assert_eq!(
+        see(&progress, 11, &["축복의 카니발"]).1,
+        Some(Hunt::Refresh)
+    );
+    progress.picked(id("3호선"));
+    progress.at_floor(12);
+    assert_eq!(see(&progress, 12, &["페어리테일"]).1, Some(Hunt::Refresh));
+    progress.picked(id("즉결처형의 시간"));
+    progress.at_floor(13);
+    let (all, hunt) = see(&progress, 13, &["핏물진 비린내", "페어리테일"]);
+    assert_eq!(hunt, Some(Hunt::Found(Vec::new())));
+    assert!(score(&all[1]) > score(&all[0]) && all[0].is_some());
+}
+
+/// 15층은 어느 공략이든 영겁의 굴레가 먼저고, 공략에 없는 팩은 전부 피한다.
+#[test]
+fn the_last_floor_takes_only_easy_packs() {
+    let data = data();
+    let progress = Progress {
+        floor: 15,
+        ..Progress::default()
+    };
+    let id = |n: &str| data.pack_id(n).unwrap();
+    let packs = ["즉결처형의 시간", "페어리테일", "영겁의 굴레", "3호선"].map(id);
+    for guide in data.guides.iter().filter(|g| g.level == "15층") {
+        let a = Advisor {
+            data: &data,
+            guide,
+            progress: &progress,
+        };
+        let seen = packs.map(|p| (p, &[][..]));
+        let all: Vec<Advice> = a.packs(15, &seen).into_iter().flatten().collect();
+        let ranks: Vec<Rank> = all.iter().map(|a| a.rank).collect();
+        let expected = [Rank::Avoid, Rank::Pick, Rank::Pick, Rank::Avoid];
+        assert_eq!(ranks, expected, "{}", guide.deck);
+        assert!(all[2].score > all[1].score, "{}", guide.deck);
+        assert_eq!(a.hunt(15, &seen[..1], Some(1)), Some(Hunt::Refresh));
+        assert_eq!(a.hunt(15, &seen[..1], Some(0)), Some(Hunt::Reset));
+        // 15층에 갈 것을 그 전에 써 버리지 않는다.
+        for floor in 11..=14 {
+            let early = a.packs(floor, &seen[2..3]);
+            assert_eq!(early[0].as_ref().unwrap().rank, Rank::Avoid);
+        }
+    }
 }
 
 /// 어느 공략이든 1층의 코스트 기프트를 빼면 10층까지 층마다 꼭 갈 팩이 있다.

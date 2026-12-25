@@ -141,37 +141,39 @@ gifts = ["심장 리액트 모듈", "의체관절 서보모터", "생체 발전�
 why = "영구동력·과충전 먼저"
 
 [[pack]]
-floors = [11, 12, 13, 14, 15]
+floors = [11, 12, 13, 14]
 best = 11
 names = ["페어리테일"]
 gifts = ["한 잔 더!"]
 why = "빨리 갈수록 좋음"
 
 [[pack]]
-floors = [11, 12, 13, 14, 15]
+floors = [11, 12, 13, 14]
 best = 11
 names = ["라만차랜드의 주인"]
 gifts = ["가족의 원망"]
 why = "가족의 원망. 출혈 피해로 회복"
 
 [[pack]]
-floors = [11, 12, 13, 14, 15]
+floors = [11, 12, 13, 14]
 best = 11
 names = ["3호선"]
 gifts = ["부화하지 않은 불씨"]
 why = "부화하지 않은 불씨. 1회 부활"
 
 [[pack]]
-floors = [11, 12, 13, 14, 15]
+floors = [11, 12, 13, 14]
 best = 11
 names = ["5호선"]
+spare = true
 gifts = ["탐하는 가시", "깨어질 화포"]
 why = "선택. 관통·출혈 보조"
 
 [[pack]]
-floors = [11, 12, 13, 14, 15]
+floors = [11, 12, 13, 14]
 best = 11
 names = ["축복의 카니발"]
+spare = true
 gifts = ["회전 목마 모형"]
 why = "댓글: 뜨면 가도 됨"
 
@@ -201,8 +203,20 @@ why = "대안 공략글 루트"
 floors = [15]
 best = 15
 names = ["영겁의 굴레"]
+gifts = []
+why = "제일 쉬움. 11층부터 아껴 둔 것"
+
+[[pack]]
+floors = [15]
+best = 15
+names = ["페어리테일"]
 spare = true
-why = "대안 공략글 15층. 그나마 쉬움"
+why = "영겁의 굴레 안 뜰 때"
+
+[[avoid_pack]]
+name = "영겁의 굴레"
+floors = [11, 12, 13, 14]
+why = "15층용으로 아껴 둠"
 
 [[avoid_pack]]
 name = "오픈런"

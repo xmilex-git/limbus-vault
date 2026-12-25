@@ -46,8 +46,12 @@ impl Advice {
 }
 
 const MUST: i32 = 1000;
-/// 이 층까지는 공략에 적힌 팩을 다 들른다. 11층부터는 익스트림이라 골라 간다.
-const LAST_ROUTE: u8 = 10;
+/// 여기까지가 상점에서 사는 층이다. 11층부터는 익스트림이라 클리어해야 준다.
+const LAST_SHOP: u8 = 10;
+/// 이 층까지는 공략에 적힌 팩을 다 들른다.
+const LAST_ROUTE: u8 = 14;
+/// 마지막 층은 어려워서 공략에 적힌 쉬운 팩 말고는 가면 안 된다.
+const LAST: u8 = 15;
 const MUST_PART: i32 = 800;
 const PART: i32 = 550;
 /// 공략에 따로 없는 덱 키워드 4단계의 재료와 완성품.
@@ -346,15 +350,28 @@ impl Advisor<'_> {
         self.progress.has_visited(pack) || from.any(|g| !self.observed().contains(g))
     }
 
-    /// 10층까지 공략에 적힌 팩은 다 들러야 한다. 어느 층까지 갈 팩이 남은 층만큼 있으면 그것이
+    /// 14층까지 공략에 적힌 팩은 다 들러야 한다. 10층까지와 그 뒤는 나오는 팩이 달라 따로 센다.
+    /// 15층은 공략에 적힌 것 중 아무거나 된다.
+    ///
+    /// 어느 층까지 갈 팩이 남은 층만큼 있으면 그것이
     /// 먼저다. 예: 3·4층에만 나오는 오픈런과 탄환이 찍은 마침표. 그런 것이 없으면 이 층에 나오는
     /// 남은 팩 아무거나.
     fn route(&self, floor: u8) -> Option<Quarry> {
-        if !(1..=LAST_ROUTE).contains(&floor) {
-            return None;
-        }
+        let until = match floor {
+            1..=LAST_SHOP => LAST_SHOP,
+            ..=LAST_ROUTE => LAST_ROUTE,
+            _ => {
+                let mut stops: Vec<&Stop> = self.stops(floor).collect();
+                stops.sort_by_key(|s| s.spare);
+                let packs: Vec<PackId> = stops.iter().filter_map(|s| s.pack).collect();
+                return (!packs.is_empty()).then(|| Quarry {
+                    packs,
+                    gifts: Vec::new(),
+                });
+            }
+        };
         let plan = self.progress.plan.unwrap_or(0);
-        let left: Vec<(u8, PackId, &Stop)> = self
+        let mut left: Vec<(u8, PackId, &Stop)> = self
             .guide
             .stops
             .iter()
@@ -366,12 +383,14 @@ impl Advisor<'_> {
                 Some((*real.max()?, pack, s))
             })
             .filter(|(last, pack, s)| {
-                (floor..=LAST_ROUTE).contains(last) && !self.been(*pack) && !self.is_done(s)
+                (floor..=until).contains(last) && !self.been(*pack) && !self.is_done(s)
             })
             .collect();
+        // 이 층에 가라고 적힌 것부터.
+        left.sort_by_key(|(_, _, s)| s.best.abs_diff(floor));
         // 끝까지 봐도 빠듯하지 않으면 남은 것 전부를 본다.
-        let ends = (floor..=LAST_ROUTE).map(|end| (end, usize::from(end - floor + 1)));
-        ends.chain([(LAST_ROUTE, 0)]).find_map(|(end, floors)| {
+        let ends = (floor..=until).map(|end| (end, usize::from(end - floor + 1)));
+        ends.chain([(until, 0)]).find_map(|(end, floors)| {
             let due = left.iter().filter(|(last, ..)| *last <= end);
             if due.clone().count() < floors {
                 return None;
@@ -405,7 +424,7 @@ impl Advisor<'_> {
             .map(|p| self.data.pack(*p).name.as_str())
             .collect();
         if packs.len() > 3 {
-            return format!("남은 공략 팩 {}개", packs.len());
+            return format!("{} 외 {}개", packs[..2].join("·"), packs.len() - 2);
         }
         if packs.len() > 1 || q.gifts.is_empty() || q.gifts.len() > 2 {
             return packs.join("·");
@@ -435,6 +454,26 @@ impl Advisor<'_> {
         })
     }
 
+    /// 11층부터의 공략 팩에 붙일 까닭. 언제까지 가야 하고 무엇을 주는지.
+    fn climb(&self, s: &Stop, floor: u8, gifts: &[GiftId]) -> String {
+        if floor >= LAST {
+            return match s.spare {
+                true => s.why.clone(),
+                false => format!("15층은 여기. {}", s.why),
+            };
+        }
+        let end = s.floors.iter().copied().max().unwrap_or(floor);
+        let when = match end {
+            _ if end <= floor => "필수. 이 층이 마지막".to_owned(),
+            LAST_ROUTE => "필수".to_owned(),
+            _ => format!("필수. {end}층까지만"),
+        };
+        match gifts {
+            [] => format!("{when}. {}", s.why),
+            _ => format!("{when}. 클리어하면 {}", self.names(gifts)),
+        }
+    }
+
     /// 꼭 떠야 하는 것을 찾는 중의 팩 하나. 나머지 코스트 기프트는 차선일 뿐이다.
     fn hunted(&self, q: &Quarry, id: PackId, floor: u8, bonus: &[GiftId]) -> Option<Advice> {
         if !q.packs.is_empty() {
@@ -450,7 +489,9 @@ impl Advisor<'_> {
             }
             let must: Vec<GiftId> = gifts.iter().filter(|g| self.is_key(**g)).copied().collect();
             let stop = self.stops(floor).find(|s| s.pack == Some(id));
-            let why = if must.is_empty() {
+            let why = if floor > LAST_SHOP {
+                stop.map_or(String::new(), |s| self.climb(s, floor, &gifts))
+            } else if must.is_empty() {
                 let end = stop.and_then(|s| s.floors.iter().max()).copied();
                 let end = match end {
                     // 아직 여러 층이 남았으면 급하지 않다.
@@ -472,9 +513,15 @@ impl Advisor<'_> {
             let first = stop.is_some_and(|s| s.best == floor);
             let sure = q.gifts.iter().filter(|g| bonus.contains(g)).count() as i32;
             let turn = q.packs.iter().position(|p| *p == id).unwrap_or(0) as i32;
+            // 15층에서 대신 갈 팩은 제일 쉬운 것이 없을 때만.
+            let first_choice = MUST + 100;
+            let base = match stop {
+                Some(s) if s.spare => PART_GOAL + 100,
+                _ => first_choice,
+            };
             return Some(Advice {
                 rank: Rank::Pick,
-                score: MUST + 100 + i32::from(first) * 50 + sure * 20 - turn,
+                score: base + i32::from(first) * 50 + sure * 20 - turn,
                 why,
                 gifts,
             });
@@ -517,7 +564,11 @@ impl Advisor<'_> {
             return Some(avoid(&a.why));
         }
         if let Some(q) = self.quarry(floor) {
-            return self.hunted(&q, id, floor, bonus);
+            let only = q.packs.first().filter(|_| floor >= LAST);
+            return self.hunted(&q, id, floor, bonus).or_else(|| {
+                let best = &self.data.pack(*only?).name;
+                Some(avoid(&format!("15층은 너무 어려움. {best} 권장")))
+            });
         }
         let mut good: Vec<(i32, GiftId)> = bonus
             .iter()

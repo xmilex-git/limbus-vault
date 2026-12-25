@@ -493,7 +493,6 @@ fn now(ui: &mut Ui, v: &View, a: &Advisor, area: &mut Rect) {
     let now = a.here().filter(|_| !choosing);
     let new = |s: &&Stop| s.pack.is_none() || s.pack != now;
     let stops: Vec<&Stop> = a.stops(floor).filter(fits).filter(new).collect();
-    limits(ui, v, a, area, floor);
     if (1..=15).contains(&floor) && !stops.is_empty() {
         head(ui, area, &format!("{floor}층에서 갈 만한 팩"));
         for s in stops.iter().take(4) {
@@ -523,7 +522,37 @@ fn now(ui: &mut Ui, v: &View, a: &Advisor, area: &mut Rect) {
             };
             line(ui, area, &l);
         }
+        if floor > 10 {
+            shunned(ui, a, area, floor);
+        }
     }
+    limits(ui, v, a, area, floor);
+}
+
+/// 11층부터는 가면 안 되는 팩도 알려 준다. 15층은 갈 팩 말고는 전부다.
+fn shunned(ui: &mut Ui, a: &Advisor, area: &mut Rect, floor: u8) {
+    let avoid = &a.guide.avoid_packs;
+    let names: Vec<&str> = avoid
+        .iter()
+        .filter(|p| p.floors.contains(&floor))
+        .map(|p| a.data.pack(p.pack).name.as_str())
+        .collect();
+    let (name, why) = match floor {
+        15 => (
+            "나머지 팩 전부 피하기",
+            "15층은 너무 어려움. 안 뜨면 새로고침".to_owned(),
+        ),
+        _ if names.is_empty() => return,
+        _ => ("피할 팩", names.join(" · ")),
+    };
+    let l = Line {
+        gift: None,
+        name,
+        why: &why,
+        letter: "✕",
+        color: RED,
+    };
+    line(ui, area, &l);
 }
 
 /// 지금 있는 팩에서만 나오는 것 중 아직 못 얻은 것과 얻는 길.

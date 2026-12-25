@@ -179,7 +179,7 @@ floors = [15]
 best = 15
 names = ["영겁의 굴레"]
 gifts = []
-why = "11층부터 아껴 두기"
+why = "제일 쉬움. 11층부터 아껴 둔 것"
 
 [[pack]]
 floors = [3, 4]
