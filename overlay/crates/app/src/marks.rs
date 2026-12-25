@@ -431,7 +431,8 @@ fn shopping(list: &[Tip], advisor: &Advisor, drawn: Option<GiftId>) -> Option<St
     }
     let mut left = advisor.local_left();
     // 새로고침으로 뽑으라고 이미 말한 것.
-    left.retain(|g| Some(*g) != drawn);
+    let free = |g: GiftId| !KEYWORDS.contains(&advisor.data.gift(g).keyword.as_str());
+    left.retain(|g| drawn.is_none_or(|d| *g != d && (free(*g) || free(d))));
     if !left.is_empty() {
         parts.push(format!("이 층 한정 먼저: {}", advisor.names(&left)));
     }
@@ -444,31 +445,66 @@ fn shopping(list: &[Tip], advisor: &Advisor, drawn: Option<GiftId>) -> Option<St
 /// 꼭 뽑아야 하는 이 층 한정 기프트가 진열돼 있지 않으면 누를 새로고침 단추와 그 말.
 /// 키워드가 없는 기프트는 키워드 새로고침으로 나오지 않는다.
 fn draw(screen: &Screen, advisor: &Advisor, shelf: &[GiftId]) -> Option<(Tip, String)> {
-    let left = advisor.must_draw();
+    let must = advisor.must_draw();
+    let left = match must.is_empty() {
+        true => advisor.local_left(),
+        false => must,
+    };
+    // 공략이 콕 집은 것이 남았으면 그것부터.
+    let key: Vec<GiftId> = left
+        .iter()
+        .filter(|g| advisor.is_key(**g))
+        .copied()
+        .collect();
+    let left = if key.is_empty() { left } else { key };
+    // 새로고침하면 진열된 것이 사라진다. 있는 것부터 산다.
     if left.iter().any(|g| shelf.contains(g)) {
         return None;
     }
-    let first = *left.first()?;
+    // 필수인데 키워드가 없는 것만 일반 새로고침이 먼저다.
+    let keyed = |g: &GiftId| KEYWORDS.contains(&advisor.data.gift(*g).keyword.as_str());
+    let free = left.iter().find(|g| !keyed(g)).copied();
+    if !free.is_some_and(|g| advisor.is_key(g)) && left.iter().any(keyed) {
+        return Some(draw_keyword(screen, advisor, shelf));
+    }
+    let first = free?;
     let gift = advisor.data.gift(first);
     let layout = Layout::new(screen.size.0, screen.size.1);
-    let (area, button, why) = if KEYWORDS.contains(&gift.keyword.as_str()) {
-        let why = format!("{} 뽑기. {}", gift.name, gift.keyword);
-        (layout::SHOP_KEYWORD, "키워드 새로고침", why)
-    } else {
-        let why = format!("{} 뽑기. 키워드 없는 기프트", gift.name);
-        (layout::SHOP_REFRESH, "일반 새로고침", why)
-    };
     let tip = Tip {
-        area: layout.area(area),
+        area: layout.area(layout::SHOP_REFRESH),
         look: Look::Press,
-        name: format!("{button} 권장"),
-        why,
+        name: "일반 새로고침 권장".into(),
+        why: format!("{} 뽑기. 키워드 없는 기프트", gift.name),
         gift: Some(first),
         spot: Spot::Above,
         safety: None,
         have: None,
     };
-    Some((tip, format!("{} 먼저. {button} 권장", gift.name)))
+    Some((tip, format!("{} 먼저. 일반 새로고침 권장", gift.name)))
+}
+
+/// 필수는 아니어도 이 층에서만 나오는 노릴 기프트를 키워드 새로고침으로 뽑는다. 많은 키워드부터.
+fn draw_keyword(screen: &Screen, advisor: &Advisor, shelf: &[GiftId]) -> (Tip, String) {
+    let all = advisor.rerolls(shelf);
+    let keyed = |r: &&Reroll| !r.local.is_empty() && KEYWORDS.contains(&r.keyword.as_str());
+    let local: Vec<&Reroll> = all.iter().filter(keyed).collect();
+    let lines: Vec<String> = local
+        .iter()
+        .map(|r| format!("{}: {}", r.keyword, advisor.names(&r.local)))
+        .collect();
+    let keys: Vec<&str> = local.iter().map(|r| r.keyword.as_str()).collect();
+    let tip = Tip {
+        area: Layout::new(screen.size.0, screen.size.1).area(layout::SHOP_KEYWORD),
+        look: Look::Press,
+        name: format!("{} 새로고침 권장", keys.join("·")),
+        why: lines.join("\n"),
+        gift: local.first().and_then(|r| r.local.first().copied()),
+        spot: Spot::Above,
+        safety: None,
+        have: None,
+    };
+    let say = format!("이 층 한정은 키워드 새로고침 {}", keys.join(" 또는 "));
+    (tip, say)
 }
 
 /// 상점 키워드 새로고침: 어느 키워드로 할지.

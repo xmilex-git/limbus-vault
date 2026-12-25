@@ -483,12 +483,16 @@ fn now(ui: &mut Ui, v: &View, a: &Advisor, area: &mut Rect) {
             }
         }
     }
+    here(ui, v, a, area);
     let choosing = matches!(v.kind, Kind::Packs | Kind::PackObserve);
     let floor = v.progress.floor + u8::from(!choosing);
     // 꼭 가야 할 팩이 있으면 다른 팩은 늘어놓지 않는다.
     let must = a.quarry(floor).map_or(Vec::new(), |q| q.packs);
     let fits = |s: &&Stop| must.is_empty() || s.pack.is_some_and(|p| must.contains(&p));
-    let stops: Vec<&Stop> = a.stops(floor).filter(fits).collect();
+    // 다음 층 이야기니 지금 있는 팩은 뺀다.
+    let now = a.here().filter(|_| !choosing);
+    let new = |s: &&Stop| s.pack.is_none() || s.pack != now;
+    let stops: Vec<&Stop> = a.stops(floor).filter(fits).filter(new).collect();
     limits(ui, v, a, area, floor);
     if (1..=15).contains(&floor) && !stops.is_empty() {
         head(ui, area, &format!("{floor}층에서 갈 만한 팩"));
@@ -519,6 +523,33 @@ fn now(ui: &mut Ui, v: &View, a: &Advisor, area: &mut Rect) {
             };
             line(ui, area, &l);
         }
+    }
+}
+
+/// 지금 있는 팩에서만 나오는 것 중 아직 못 얻은 것과 얻는 길.
+fn here(ui: &mut Ui, v: &View, a: &Advisor, area: &mut Rect) {
+    if matches!(v.kind, Kind::Packs | Kind::PackObserve | Kind::Formation) {
+        return;
+    }
+    let Some(pack) = a.here() else {
+        return;
+    };
+    let left = a.local_goals();
+    if left.is_empty() {
+        return;
+    }
+    let name = &a.data.pack(pack).name;
+    head(ui, area, &format!("{name}에서 먹을 것 {}개", left.len()));
+    for (id, how) in left.iter().take(6) {
+        let must = a.is_must(*id);
+        let l = Line {
+            gift: Some(*id),
+            name: &a.data.gift(*id).name,
+            why: how,
+            letter: if must { "S" } else { "A" },
+            color: if must { TIER_S } else { TIER_A },
+        };
+        line(ui, area, &l);
     }
 }
 
@@ -602,6 +633,7 @@ fn gifts(ui: &mut Ui, a: &Advisor, area: &mut Rect) {
         .filter(|w| w.must)
         .map(|w| w.gift)
         .collect();
+    // 층마다 먹을 것도 필수지만 다 늘어놓으면 길어서 이 층과 다음 층 것만 따로 보인다.
     let mut here: Vec<GiftId> = a
         .stops(a.progress.floor.max(1))
         .chain(a.stops(a.progress.floor + 1))
@@ -610,15 +642,20 @@ fn gifts(ui: &mut Ui, a: &Advisor, area: &mut Rect) {
         .collect();
     here.sort_unstable();
     here.dedup();
+    let now = a.stop_here().map_or(Vec::new(), |s| s.gifts.clone());
+    here.retain(|g| !now.contains(g));
+    let (due, here): (Vec<GiftId>, Vec<GiftId>) = here.into_iter().partition(|g| a.is_must(*g));
     let mut parts: Vec<GiftId> = a
         .crafts()
         .flat_map(|c| a.data.gift(c.to).recipe.iter().copied())
-        .filter(|g| !must.contains(g) && !here.contains(g))
+        .filter(|g| !must.contains(g) && !now.contains(g) && !due.contains(g) && !here.contains(g))
         .collect();
     parts.sort_unstable();
     parts.dedup();
     for (label, list) in [
         ("필수", &must),
+        ("이 층 필수", &now),
+        ("이 층과 다음 층에 갈 만한 팩의 필수", &due),
         ("이 층과 다음 층에서", &here),
         ("합성 재료", &parts),
     ] {

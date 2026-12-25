@@ -6,7 +6,7 @@
 use std::cmp::Reverse;
 
 use crate::advise::{Advice, Advisor, KEY, KEY_GOAL, PART_GOAL, Rank};
-use crate::data::{GiftId, PackId};
+use crate::data::{GiftId, PackId, Stop};
 
 /// 아직 없는 4단계 기프트 하나.
 #[derive(Clone, PartialEq, Debug)]
@@ -93,12 +93,27 @@ pub fn swaps(now: [u8; 3], goal: [u8; 3]) -> [u8; 3] {
 }
 
 impl Advisor<'_> {
-    /// 지금 있는 테마팩.
-    fn here(&self) -> Option<PackId> {
-        let now = self.progress.visited.iter().rev();
-        now.into_iter()
-            .find(|(f, _)| *f == self.progress.floor)
-            .map(|v| v.1)
+    /// 지금 있는 테마팩. 들어가는 것을 못 봤으면 그 팩에서만 나오는 기프트를 얻었는지로 알아내고,
+    /// 그것도 없으면 이 층에 꼭 가야 할 팩이 하나뿐일 때 거기로 갔다고 본다.
+    pub fn here(&self) -> Option<PackId> {
+        let floor = self.progress.floor;
+        let mut seen = self.progress.visited.iter().rev();
+        if let Some(v) = seen.find(|v| v.0 == floor) {
+            return Some(v.1);
+        }
+        let from = |p: &PackId| {
+            let only = |g: &&GiftId| self.data.gift(**g).packs[..] == [*p];
+            let mut found = self.progress.owned.iter().filter(only);
+            found.any(|g| !self.observed().contains(g))
+        };
+        let undone = |s: &&Stop| !self.is_done(s);
+        let mut packs = self.stops(floor).filter(undone).filter_map(|s| s.pack);
+        packs
+            .find(from)
+            .or_else(|| match self.quarry(floor)?.packs[..] {
+                [only] => Some(only),
+                _ => None,
+            })
     }
 
     fn has(&self, id: GiftId) -> bool {
@@ -231,9 +246,14 @@ impl Advisor<'_> {
         goals
     }
 
+    /// 상점에서 뽑을 것이 있는 지금 팩. 11층부터는 팩의 기프트를 클리어하면 주니 상점에서 안 찾는다.
+    fn shop_pack(&self) -> Option<PackId> {
+        self.here().filter(|_| self.progress.floor <= 10)
+    }
+
     /// 이 층 테마팩에서만 나오는데 아직 못 얻은, 상점에서 살 수 있는 기프트.
     pub fn local_left(&self) -> Vec<GiftId> {
-        let Some(pack) = self.here() else {
+        let Some(pack) = self.shop_pack() else {
             return Vec::new();
         };
         let left = |id: &GiftId| {
@@ -243,13 +263,71 @@ impl Advisor<'_> {
                 && self.gift(*id).is_some_and(|a| a.rank == Rank::Pick)
                 && !self.spent(*id)
                 // 층을 깨면 받는다. 상점에서 찾을 까닭이 없다.
-                && !(self.is_must(*id) && self.progress.bonus.contains(id))
+                && !self.progress.bonus.contains(id)
         };
         (0..self.data.gifts.len() as GiftId).filter(left).collect()
     }
 
-    pub(crate) fn is_must(&self, id: GiftId) -> bool {
+    /// 지금 있는 테마팩에서만 나오는 노릴 기프트와 얻는 길. 상점에 안 나오는 것도 넣는다.
+    pub fn local_goals(&self) -> Vec<(GiftId, String)> {
+        let Some(pack) = self.here() else {
+            return Vec::new();
+        };
+        let left = |id: &GiftId| {
+            self.data.gift(*id).packs.contains(&pack)
+                && self.gift(*id).is_some_and(|a| a.rank == Rank::Pick)
+                && !self.spent(*id)
+        };
+        let mut out: Vec<GiftId> = (0..self.data.gifts.len() as GiftId).filter(left).collect();
+        out.sort_by_key(|id| Reverse((self.is_must(*id), self.data.gift(*id).grade)));
+        let how = |id: GiftId| {
+            let g = self.data.gift(id);
+            if self.progress.floor > 10 {
+                let shop = if g.sold {
+                    ". 상점에 뜨면 구매"
+                } else {
+                    ""
+                };
+                return format!("클리어하면 받음{shop}");
+            }
+            let mut ways = Vec::new();
+            if self.progress.bonus.contains(&id) {
+                ways.push("클리어 보너스에 있음".to_owned());
+            }
+            for e in self.data.events.iter().filter(|e| e.packs.contains(&pack)) {
+                if e.choices.iter().any(|c| c.gifts.contains(&id)) {
+                    ways.push(format!("이벤트 {}", e.name));
+                }
+            }
+            if g.sold {
+                ways.push(match g.keyword.as_str() {
+                    "범용" => "상점 일반 새로고침".into(),
+                    k => format!("상점 {k} 새로고침"),
+                });
+            }
+            ways.join(" · ")
+        };
+        out.into_iter().map(|id| (id, how(id))).collect()
+    }
+
+    /// 이 팩을 꼭 가야 하는 까닭이 되는 기프트. 공략이 따로 필수라고 적은 것.
+    pub fn is_key(&self, id: GiftId) -> bool {
         self.guide.wants.iter().any(|w| w.must && w.gift == id)
+    }
+
+    /// 필수 기프트. 공략이 층마다 갈 팩에서 먹으라고 한 것은 전부 들어간다.
+    /// 팩을 안 정한 칸과 대신 갈 팩은 골라 먹는 것이라 뺀다.
+    pub fn is_must(&self, id: GiftId) -> bool {
+        let plan = |s: &Stop| s.plan.is_none_or(|p| p == self.progress.plan.unwrap_or(0));
+        let on = |s: &Stop| s.pack.is_some() && !s.spare && plan(s) && s.gifts.contains(&id);
+        self.is_key(id) || self.guide.stops.iter().any(on)
+    }
+
+    /// 공략에서 지금 있는 팩의 칸. 이미 들어간 팩이라 `stops`에는 안 나온다.
+    pub fn stop_here(&self) -> Option<&Stop> {
+        let here = self.here()?;
+        let mut stops = self.guide.stops.iter();
+        stops.find(|s| s.pack == Some(here) && self.plan_ok(s.plan))
     }
 
     /// 이 층 테마팩에서만 나오는 필수 기프트 중, 클리어 보너스에도 없어서 상점에서 뽑아야 하는 것.
@@ -262,7 +340,7 @@ impl Advisor<'_> {
     /// 어느 키워드로 새로고침할지. 나은 것부터. 이 층에서만 나오는 것이 남았으면 그것이 많은 키워드,
     /// 다 얻었으면 못 만든 4단계가 많은 키워드다. `shelf`는 지금 진열돼 있어 새로고침할 까닭이 안 되는 것.
     pub fn rerolls(&self, shelf: &[GiftId]) -> Vec<Reroll> {
-        let here = self.here();
+        let here = self.shop_pack();
         let comes = |id: &GiftId| {
             let g = self.data.gift(*id);
             g.sold

@@ -112,6 +112,7 @@ fn must_beats_parts_beats_wants_and_avoid_is_marked() {
     let data = data();
     let g = &data.guides[guide(&data, "거미집의 검 료슈 1인클")];
     let mut progress = Progress::default();
+    // 붉은 색술은 재료이면서 층별 필수라 필수로 친다.
     let ids = ["생강꽃 가지", "붉은 색술", "안식처"].map(|n| gift(&data, n));
     let scores = |progress: &Progress| {
         let a = Advisor {
@@ -123,7 +124,7 @@ fn must_beats_parts_beats_wants_and_avoid_is_marked() {
     };
     let [must, part, want] = scores(&progress).map(Option::unwrap);
     assert!(
-        must.1 > part.1 && part.1 > want.1,
+        must.1 == part.1 && part.1 > want.1,
         "{must:?} {part:?} {want:?}"
     );
     // 본국검보를 만들고 나면 붉은 색술은 더 필요 없다.
@@ -644,4 +645,38 @@ fn skills_move_towards_the_guide() {
     let other = data.identities.iter().position(|i| i.sinner == 6).unwrap();
     progress.lineup = vec![other as u16];
     assert_eq!(goal(&progress, 6), None);
+}
+
+/// 공략이 층마다 먹으라고 한 것은 전부 필수다. 11층부터는 클리어하면 주니 상점에서 안 뽑는다.
+#[test]
+fn every_gift_on_a_floor_is_a_must() {
+    let data = data();
+    for guide in &data.guides {
+        let progress = Progress::default();
+        let a = Advisor {
+            data: &data,
+            guide,
+            progress: &progress,
+        };
+        let plan = |s: &&guide::data::Stop| s.plan.is_none_or(|p| p == 0);
+        let named = guide.stops.iter().filter(|s| s.pack.is_some() && !s.spare);
+        for id in named.filter(plan).flat_map(|s| &s.gifts) {
+            assert!(a.is_must(*id), "{} {}", guide.deck, data.gift(*id).name);
+        }
+    }
+    let (g, mut progress) = shopper(&data, "르누아르 진동·충전덱", "3호선", &[]);
+    let see = |progress: &Progress| {
+        let a = Advisor {
+            data: &data,
+            guide: &data.guides[g],
+            progress,
+        };
+        let local = a.rerolls(&[]).iter().any(|r| !r.local.is_empty());
+        (a.local_left().len(), local, a.local_goals())
+    };
+    progress.floor = 12;
+    progress.visited = vec![(12, data.pack_id("3호선").unwrap())];
+    let (left, local, goals) = see(&progress);
+    assert_eq!((left, local, goals.len()), (0, false, 2));
+    assert!(goals[0].1.starts_with("클리어하면 받음"), "{}", goals[0].1);
 }

@@ -774,6 +774,44 @@ mod tests {
         assert!(cards(coin, 2).contains(&"황금색 항아리".to_owned()));
     }
 
+    /// 탄환이 찍은 마침표에 들어가는 것을 못 봤어도, 거기서만 나오는 노릴 기프트를 키워드로 뽑으라고 한다.
+    #[test]
+    fn local_gifts_are_drawn_by_keyword() {
+        let mut s = state();
+        s.act(Act::Choose(deck(&s, "르누아르 진동·충전덱")));
+        s.progress.floor = 4;
+        s.progress.visited = vec![(3, s.data().pack_id("오픈런").unwrap())];
+        let shop = |s: &State, name: &str| Screen {
+            size: (2560, 1369),
+            ..screen(Kind::Shop, None, &[gift(s, name)])
+        };
+        let press = |s: &State| {
+            let tips = s.tips.as_ref().unwrap();
+            let tip = tips
+                .list
+                .iter()
+                .find(|t| t.look == crate::marks::Look::Press);
+            tip.map(|t| (t.name.clone(), t.why.clone()))
+        };
+        s.seen(shop(&s, "형광색 램프"));
+        let (name, why) = press(&s).unwrap();
+        assert_eq!(name, "호흡·관통 새로고침 권장");
+        assert!(
+            why.contains("관통: 흑염 파이프") && why.contains("근접 전술 교본"),
+            "{why}"
+        );
+        // 진열돼 있으면 그것부터 산다.
+        s.seen(shop(&s, "흑염 파이프"));
+        assert_eq!(press(&s), None);
+        // 키워드 고르는 화면에서도 같은 키워드다.
+        s.seen(shop(&s, "형광색 램프"));
+        let keys: Vec<What> = (0..10).map(What::Keyword).collect();
+        s.seen(screen(Kind::Keyword, None, &keys));
+        let tips = s.tips.as_ref().unwrap();
+        assert_eq!(tips.list[0].name, "호흡");
+        assert_eq!(tips.list[1].name, "관통");
+    }
+
     /// 교체 창에서 이름을 못 읽어도 상점에서 누른 칸이나 비슷한 글자로 누구인지 안다.
     #[test]
     fn a_swap_is_known_by_the_cell_that_was_pressed() {
@@ -870,6 +908,7 @@ mod tests {
         assert_eq!(s.progress.visited.last(), Some(&(2, fall)));
         // 클리어 보너스로 받으면 뽑을 까닭이 없다.
         s.progress.bonus = s.data().gift_id("생강꽃 가지").into_iter().collect();
+        s.progress.has(mirror);
         s.seen(shop(&s, "모조발전기"));
         let tips = s.tips.as_ref().unwrap();
         assert!(!tips.list.iter().any(|t| t.name.contains("새로고침")));

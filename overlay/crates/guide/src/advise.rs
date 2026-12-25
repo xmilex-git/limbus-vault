@@ -121,24 +121,36 @@ impl Advisor<'_> {
         if self.observed().contains(&id) {
             return pick(MUST, "관측으로 노리는 기프트".into());
         }
+        // 공략이 층마다 먹으라고 한 것은 전부 필수다.
+        let floor_must = self.is_must(id) && !self.spent(id);
         if let Some((to, must)) = self.part_of(id) {
             let name = &self.data.gift(to).name;
-            let score = if must { MUST_PART } else { PART };
+            let score = match (floor_must, must) {
+                (true, _) => MUST,
+                (false, true) => MUST_PART,
+                (false, false) => PART,
+            };
             return pick(score, format!("{name} 재료")).map(|a| Advice {
                 gifts: vec![to],
                 ..a
             });
         }
+        let want_score = if floor_must { MUST } else { WANT };
         if let Some(w) = want {
-            return pick(WANT, says(&w.why, "있으면 좋은 기프트"));
+            return pick(want_score, says(&w.why, "있으면 좋은 기프트"));
         }
         if let Some(c) = craft {
-            return pick(WANT, says(&c.why, "합성 목표 기프트"));
+            return pick(want_score, says(&c.why, "합성 목표 기프트"));
         }
         let stop = self
             .stops(self.progress.floor)
-            .find(|s| s.gifts.contains(&id))?;
-        pick(WANT, says(&stop.why, "이 층에서 노리는 기프트"))
+            .chain(self.stop_here())
+            .find(|s| s.gifts.contains(&id));
+        match stop {
+            Some(s) => pick(want_score, says(&s.why, "이 층에서 노리는 기프트")),
+            None if floor_must => pick(MUST, says("", "공략 층별 필수")),
+            None => None,
+        }
     }
 
     /// 여러 기프트 중 고르기. 공략 것이 하나도 없으면 공략 밖에서 하나 권한다.
@@ -197,7 +209,7 @@ impl Advisor<'_> {
         keyword + i32::from(gift.grade) * 10
     }
 
-    fn plan_ok(&self, plan: Option<u8>) -> bool {
+    pub(crate) fn plan_ok(&self, plan: Option<u8>) -> bool {
         plan.is_none() || self.progress.plan.is_none() || plan == self.progress.plan
     }
 
@@ -298,7 +310,7 @@ impl Advisor<'_> {
         // 테마팩에서만 나오는 필수 기프트인데 공략에서 이 층이 마지막 기회다.
         let last = |g: &GiftId| {
             let later = |s: &Stop| drops(s, *g) && s.floors.iter().any(|f| *f > floor);
-            self.guide.wants.iter().any(|w| w.must && w.gift == *g)
+            self.is_key(*g)
                 && !self.data.gift(*g).packs.is_empty()
                 && !has(g)
                 && !self.spent(*g)
@@ -358,17 +370,13 @@ impl Advisor<'_> {
         })
     }
 
-    /// 그 팩에서 얻을 것을 다 얻었는지. 필수가 있으면 필수만 본다.
-    fn is_done(&self, s: &Stop) -> bool {
-        let must: Vec<GiftId> = s
-            .gifts
-            .iter()
-            .filter(|g| self.is_must(**g))
-            .copied()
-            .collect();
-        let want = if must.is_empty() { &s.gifts } else { &must };
+    /// 그 팩을 꼭 찾을 까닭이 없어졌는지. 콕 집은 필수가 있으면 그것만 본다.
+    /// 던전을 다시 들어갈지가 걸려 있어 나머지까지 따지지는 않는다.
+    pub(crate) fn is_done(&self, s: &Stop) -> bool {
+        let key = s.gifts.iter().any(|g| self.is_key(*g));
         let got = |g: &GiftId| self.progress.owned.contains(g) || self.spent(*g);
-        !want.is_empty() && want.iter().all(got)
+        let mut want = s.gifts.iter().filter(|g| !key || self.is_key(**g));
+        !s.gifts.is_empty() && want.all(got)
     }
 
     /// 꼭 떠야 하는 것의 이름. 팩이면 "낙화 (생강꽃 가지)", 여럿이면 "오픈런·탄환이 찍은 마침표".
@@ -422,11 +430,7 @@ impl Advisor<'_> {
             if !q.packs.contains(&id) {
                 return None;
             }
-            let must: Vec<GiftId> = gifts
-                .iter()
-                .filter(|g| self.is_must(**g))
-                .copied()
-                .collect();
+            let must: Vec<GiftId> = gifts.iter().filter(|g| self.is_key(**g)).copied().collect();
             let stop = self.stops(floor).find(|s| s.pack == Some(id));
             let why = if must.is_empty() {
                 let end = stop.and_then(|s| s.floors.iter().max()).copied();

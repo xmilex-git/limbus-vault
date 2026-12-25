@@ -434,7 +434,7 @@ fn guide(ui: &mut Ui, s: &State, id: usize, area: &mut Rect) {
         gift_line(ui, area, &format!("관측 {}", p.name), &p.why, &p.observe);
     }
 
-    section(ui, area, "층마다 갈 팩");
+    section(ui, area, "층마다 갈 팩. 기프트 전부 필수");
     for stop in &g.stops {
         let floors = floors(&stop.floors);
         let pack = stop.name(s.data());
@@ -470,7 +470,7 @@ fn guide(ui: &mut Ui, s: &State, id: usize, area: &mut Rect) {
     }
 
     section(ui, area, "꼭 얻을 기프트");
-    for w in g.wants.iter().filter(|w| w.must) {
+    for w in g.wants.iter().filter(|w| advisor.is_must(w.gift)) {
         let gift = s.data().gift(w.gift);
         let why = if w.why.is_empty() {
             sentences(&gift.effect).join("\n")
@@ -479,7 +479,12 @@ fn guide(ui: &mut Ui, s: &State, id: usize, area: &mut Rect) {
         };
         gift_line(ui, area, &gift.name, &why, &[w.gift]);
     }
-    let rest: Vec<GiftId> = g.wants.iter().filter(|w| !w.must).map(|w| w.gift).collect();
+    let rest: Vec<GiftId> = g
+        .wants
+        .iter()
+        .map(|w| w.gift)
+        .filter(|id| !advisor.is_must(*id))
+        .collect();
     if !rest.is_empty() {
         section(ui, area, "있으면 좋은 기프트");
         plain_grid(ui, area, &rest);
