@@ -93,23 +93,26 @@ pub fn swaps(now: [u8; 3], goal: [u8; 3]) -> [u8; 3] {
 }
 
 impl Advisor<'_> {
-    /// 지금 있는 테마팩. 들어가는 것을 못 봤으면 그 팩에서만 나오는 기프트를 얻었는지로 알아내고,
-    /// 그것도 없으면 이 층에 꼭 가야 할 팩이 하나뿐일 때 거기로 갔다고 본다.
+    /// 이 층에 들어가는 것을 못 봤을 때, 기프트로 알아낸 팩. 한 팩에서만 나오는 기프트 중 가장 나중에
+    /// 얻은 것을 본다. 그 팩에서 먹을 것을 다 먹었어도 아직 거기 있는 것이다.
+    pub fn traced(&self) -> Option<PackId> {
+        let only = |g: &GiftId| match self.data.gift(*g).packs[..] {
+            [pack] if !self.observed().contains(g) => Some(pack),
+            _ => None,
+        };
+        let last = self.progress.owned.iter().rev().find_map(only)?;
+        let new = !self.progress.has_visited(last);
+        (new && self.data.pack(last).comes(self.progress.floor)).then_some(last)
+    }
+
+    /// 지금 있는 테마팩. 들어가는 것을 못 봤으면 얻은 기프트로 알아내고, 그것도 없으면 이 층에 꼭 가야 할 팩이 하나뿐일 때 거기로 갔다고 본다.
     pub fn here(&self) -> Option<PackId> {
         let floor = self.progress.floor;
         let mut seen = self.progress.visited.iter().rev();
         if let Some(v) = seen.find(|v| v.0 == floor) {
             return Some(v.1);
         }
-        let from = |p: &PackId| {
-            let only = |g: &&GiftId| self.data.gift(**g).packs[..] == [*p];
-            let mut found = self.progress.owned.iter().filter(only);
-            found.any(|g| !self.observed().contains(g))
-        };
-        let undone = |s: &&Stop| !self.is_done(s);
-        let mut packs = self.stops(floor).filter(undone).filter_map(|s| s.pack);
-        packs
-            .find(from)
+        self.traced()
             .or_else(|| match self.quarry(floor)?.packs[..] {
                 [only] => Some(only),
                 _ => None,

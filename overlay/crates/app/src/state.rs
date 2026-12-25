@@ -274,6 +274,10 @@ impl State {
         let deduced = floor.is_none().then(|| self.deduce(&screen)).flatten();
         let floor = floor.or(deduced.map(|d| d.0));
         let mut again = false;
+        // 다음 층으로 가면 아까 층이 어디였는지 알 길이 없어진다.
+        if floor.is_some_and(|f| f > self.progress.floor) {
+            self.settle();
+        }
         if let Some(f) = floor {
             if f == 0 || self.progress.is_odd(f) || deduced.is_some() {
                 if self.odd.take() == Some(f) {
@@ -299,6 +303,11 @@ impl State {
             self.fresh = false;
         }
         self.learn(&screen, again);
+        // 합성 재료로 써 버리기 전에 적어 둔다. 보유 목록은 언제 얻은 것인지 몰라서 뺀다.
+        let bought = matches!(kind, Kind::Acquired | Kind::Shop);
+        if bought && self.progress.owned.len() > start.owned.len() {
+            self.settle();
+        }
         self.keep(&start);
         self.screen = Some(screen);
         self.refresh();
@@ -467,6 +476,17 @@ impl State {
         self.progress.picked(pack);
         if let Some((_, bonus)) = self.bonuses.iter().find(|(p, _)| *p == pack) {
             self.progress.bonus.clone_from(bonus);
+        }
+    }
+
+    /// 이 층에 들어가는 것을 못 봤으면 얻은 기프트로 알아낸 팩을 적는다.
+    fn settle(&mut self) {
+        let floor = self.progress.floor;
+        if self.progress.visited.iter().any(|v| v.0 == floor) {
+            return;
+        }
+        if let Some(pack) = self.advisor().and_then(|a| a.traced()) {
+            self.entered(pack);
         }
     }
 
@@ -979,6 +999,25 @@ mod tests {
         assert!(!tips.list.iter().any(|t| t.name.contains("새로고침")));
         let text = s.progress.to_text(s.data());
         assert_eq!(Progress::from_text(&text, s.data()), s.progress);
+    }
+
+    /// 들어가는 것을 못 봤어도 그 팩에서만 나오는 기프트를 얻거나 다음 층으로 가면 어디였는지 적는다.
+    #[test]
+    fn an_unseen_pack_is_written_down_from_its_gifts() {
+        let mut s = state();
+        s.act(Act::Choose(deck(&s, "르누아르 진동·충전덱")));
+        let faith = s.data().pack_id("보존의 신념").unwrap();
+        s.progress.floor = 9;
+        let shoes = gift(&s, "르누아르 메리 제인");
+        s.seen(screen(Kind::Acquired, None, &[shoes]));
+        assert_eq!(s.progress.visited, [(9, faith)]);
+        // 앱을 껐다 켜서 기프트만 남은 때.
+        s.progress.visited.clear();
+        s.seen(screen(Kind::Map, Some(10), &[]));
+        assert_eq!(
+            (s.progress.floor, &s.progress.visited[..]),
+            (10, &[(9, faith)][..])
+        );
     }
 
     #[test]

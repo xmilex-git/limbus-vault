@@ -673,6 +673,42 @@ fn a_shop_recommends_everything_the_deck_can_use() {
     assert_eq!(see(&progress)[1].as_ref().unwrap().0, Rank::Pick);
 }
 
+/// 들어가는 것을 못 본 팩에서 먹을 것을 다 먹어도, 남은 공략 팩에 있다고 착각하지 않는다.
+#[test]
+fn a_finished_pack_is_still_the_pack_we_are_in() {
+    let data = data();
+    let deck = "르누아르 진동·충전덱";
+    let all = ["르누아르 메종 슬랙스", "르누아르 메리 제인"];
+    let (g, mut progress) = shopper(&data, deck, "", &all);
+    let pack = |name: &str| data.pack_id(name).unwrap();
+    let (faith, last) = (pack("보존의 신념"), pack("번잡한 색채"));
+    let mine = data.guides[g]
+        .stops
+        .iter()
+        .filter(|s| s.floors.contains(&6));
+    let rest = mine
+        .filter_map(|s| s.pack)
+        .filter(|p| ![faith, last].contains(p));
+    progress.visited = rest.map(|p| (5, p)).collect();
+    progress.floor = 9;
+    let see = |progress: &Progress| {
+        let a = Advisor {
+            data: &data,
+            guide: &data.guides[g],
+            progress,
+        };
+        let local = a.rerolls(&[]).iter().any(|r| !r.local.is_empty());
+        (a.here(), a.must_draw(), local)
+    };
+    assert_eq!(see(&progress), (Some(faith), vec![], false));
+    // 그 층을 적어 두었으면 다음 층에서는 남은 팩에 있다고 본다.
+    progress.visited.push((9, faith));
+    progress.floor = 10;
+    let (here, left, local) = see(&progress);
+    assert_eq!((here, local), (Some(last), true));
+    assert!(!left.is_empty());
+}
+
 /// 이 층 한정이 남았으면 그 키워드, 다 얻었으면 못 만든 4단계가 많은 키워드로 새로고침한다.
 #[test]
 fn a_keyword_refresh_looks_for_this_floor_first() {
