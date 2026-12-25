@@ -3,7 +3,10 @@ format = 1
 deck = "중지덱"
 level = "15층"
 core = ["거미집 중지 아비 오티스", "거미집 중지 제자 이스마엘", "중지 작은 형님 히스클리프"]
-keywords = ["출혈", "화상"]
+keywords = ["출혈", "화상", "타격"]
+# 출혈은 켜지고 화상 4단계는 인원이 모자라 꺼짐. 타격은 다 집음
+fuse = "listed"
+buy = "all"
 start_keyword = "출혈"
 start_gifts = []
 notes = [

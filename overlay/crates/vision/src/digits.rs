@@ -21,40 +21,96 @@ const SHAPES: [Shape; 10] = [
     [b"799994", b"970199", b"960199", b"995599", b"445899", b"000199", b"120199", b"973499", b"499994"],
 ];
 
+/// 스킬 교체 화면의 숫자 (0~6). 획이 더 가는 다른 글꼴이다. 1·2·3은 게임 화면에서 뽑았고,
+/// 나머지는 같은 획 굵기로 그렸다.
+#[rustfmt::skip]
+const THIN: [Shape; 7] = [
+    [b"268862", b"893398", b"990099", b"990099", b"990099", b"990099", b"990099", b"893398", b"268862"],
+    [b"002589", b"899999", b"111699", b"000699", b"000699", b"000599", b"000499", b"000499", b"000598"],
+    [b"168862", b"794398", b"670099", b"000297", b"000881", b"007930", b"069400", b"497332", b"899998"],
+    [b"268861", b"892397", b"660099", b"003496", b"008982", b"000198", b"660089", b"882398", b"278972"],
+    [b"001992", b"004992", b"008992", b"039692", b"077592", b"293592", b"799999", b"455796", b"000592"],
+    [b"699996", b"794332", b"790000", b"897796", b"781299", b"000099", b"660099", b"893397", b"268861"],
+    [b"268861", b"893397", b"990066", b"995761", b"996598", b"990099", b"990099", b"893398", b"268862"],
+];
+
+const FINE: usize = 6;
+type Cells = [i32; ROWS * COLUMNS];
+
+fn off(shape: &Shape, cells: &Cells) -> i32 {
+    let theirs = shape.iter().flat_map(|r| r.iter());
+    theirs
+        .zip(cells)
+        .map(|(a, b)| (i32::from(a - b'0') - b).abs())
+        .sum()
+}
+
+/// 밝은 획만 남긴 그림.
+struct Strokes<'a> {
+    picture: &'a Frame,
+    floor: u8,
+}
+
+impl<'a> Strokes<'a> {
+    fn new(picture: &'a Frame) -> Option<Self> {
+        let top = picture.pixels.iter().skip(2).step_by(4).max()?;
+        Some(Self {
+            picture,
+            floor: top / 2 + top / 16,
+        })
+    }
+
+    fn lit(&self, x: usize, y: usize) -> bool {
+        self.picture.pixels[(y * self.picture.width as usize + x) * 4 + 2] > self.floor
+    }
+
+    /// 빈 줄로 나뉜 숫자들의 (왼쪽, 오른쪽, 위, 아래).
+    fn boxes(&self) -> Vec<(usize, usize, usize, usize)> {
+        let (w, h) = (self.picture.width as usize, self.picture.height as usize);
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for x in (0..w).filter(|x| (0..h).filter(|y| self.lit(*x, *y)).count() * 12 > h) {
+            match runs.last_mut() {
+                Some(r) if r.1 == x => r.1 = x + 1,
+                _ => runs.push((x, x + 1)),
+            }
+        }
+        let tall = |(left, right): (usize, usize)| {
+            let row = |y: &usize| (left..right).any(|x| self.lit(x, *y));
+            Some((left, right, (0..h).find(row)?, (0..h).rfind(row)? + 1))
+        };
+        runs.into_iter().filter_map(tall).collect()
+    }
+
+    /// 칸마다 얼마나 찼는지 (0~9).
+    fn cells(&self, (left, right, top, bottom): (usize, usize, usize, usize)) -> Cells {
+        let (w, h) = (right - left, bottom - top);
+        let part = |i: usize, parts: usize, size: usize| (i * 2 + 1) * size / (parts * 2);
+        std::array::from_fn(|i| {
+            let (r, c) = (i / COLUMNS, i % COLUMNS);
+            let spots = (0..FINE * FINE).filter(|i| {
+                let y = top + part(r * FINE + i / FINE, ROWS * FINE, h);
+                let x = left + part(c * FINE + i % FINE, COLUMNS * FINE, w);
+                self.lit(x, y)
+            });
+            (spots.count() * 9) as i32 / (FINE * FINE) as i32
+        })
+    }
+}
+
 /// 어두운 바탕의 밝은 숫자들. 하나라도 어떤 숫자인지 애매하면 `None`.
 /// `picture`에는 숫자만 있어야 하고, 빨간빛으로 바탕과 가른다.
 pub fn read(picture: &Frame) -> Option<u32> {
-    let (w, h) = (picture.width as usize, picture.height as usize);
-    let red = |x: usize, y: usize| picture.pixels[(y * w + x) * 4 + 2];
-    let top = picture.pixels.iter().skip(2).step_by(4).max()?;
-    let lit = |x: usize, y: usize| red(x, y) > top / 2 + top / 16;
-    let filled: Vec<bool> = (0..w)
-        .map(|x| (0..h).filter(|y| lit(x, *y)).count() * 12 > h)
-        .collect();
-    let mut runs: Vec<(usize, usize)> = Vec::new();
-    for x in (0..w).filter(|x| filled[*x]) {
-        match runs.last_mut() {
-            Some(r) if r.1 == x => r.1 = x + 1,
-            _ => runs.push((x, x + 1)),
-        }
-    }
+    let strokes = Strokes::new(picture)?;
+    let boxes = strokes.boxes();
     let mut value = 0;
-    for (left, right) in &runs {
-        let row = |y: &usize| (*left..*right).any(|x| lit(x, *y));
-        let (from, to) = ((0..h).find(row)?, (0..h).rfind(row)? + 1);
-        value = value * 10 + digit(*left, *right, from, to, lit)?;
+    for b in &boxes {
+        value = value * 10 + digit(&strokes, *b)?;
     }
-    (!runs.is_empty()).then_some(value)
+    (!boxes.is_empty()).then_some(value)
 }
 
-fn digit(
-    left: usize,
-    right: usize,
-    top: usize,
-    bottom: usize,
-    lit: impl Fn(usize, usize) -> bool,
-) -> Option<u32> {
-    let (w, h) = (right - left, bottom - top);
+fn digit(strokes: &Strokes, place: (usize, usize, usize, usize)) -> Option<u32> {
+    let (w, h) = (place.1 - place.0, place.3 - place.2);
     // 숫자는 세로로 길다. 1은 더 좁다.
     if h < 8 || w * 10 > h * 7 {
         return None;
@@ -62,32 +118,38 @@ fn digit(
     if w * 10 < h * 3 {
         return Some(1);
     }
-    const FINE: usize = 6;
-    let part = |i: usize, parts: usize, size: usize| (i * 2 + 1) * size / (parts * 2);
-    let cell = |r: usize, c: usize| {
-        let spots = (0..FINE * FINE).filter(|i| {
-            let y = top + part(r * FINE + i / FINE, ROWS * FINE, h);
-            let x = left + part(c * FINE + i % FINE, COLUMNS * FINE, w);
-            lit(x, y)
-        });
-        (spots.count() * 9) as i32 / (FINE * FINE) as i32
-    };
-    let mine: Vec<i32> = (0..ROWS * COLUMNS)
-        .map(|i| cell(i / COLUMNS, i % COLUMNS))
-        .collect();
+    let mine = strokes.cells(place);
     let mut ranked: Vec<(i32, u32)> = (0..10)
-        .map(|d| {
-            let theirs = SHAPES[d].iter().flat_map(|r| r.iter());
-            let off = theirs
-                .zip(&mine)
-                .map(|(a, b)| (i32::from(a - b'0') - b).abs());
-            (off.sum(), d as u32)
-        })
+        .map(|d| (off(&SHAPES[d], &mine), d as u32))
         .collect();
     ranked.sort_unstable();
     let (first, second) = (ranked[0], ranked[1]);
     // 칸 하나가 평균 2 넘게 다르거나 둘째와 비슷하면 모르는 것으로 둔다.
     (first.0 < 2 * (ROWS * COLUMNS) as i32 && first.0 * 4 < second.0 * 3).then_some(first.1)
+}
+
+/// 스킬 개수 셋. 언제나 합이 여섯이라, 하나씩 정하지 않고 가장 잘 맞는 조합을 찾는다.
+/// 그림마다 앞의 "x"가 조금 걸쳐 있어도 된다.
+pub fn six(pictures: &[Frame; 3]) -> Option<[u8; 3]> {
+    let mut far = [[0i32; 7]; 3];
+    for (picture, far) in pictures.iter().zip(&mut far) {
+        let strokes = Strokes::new(picture)?;
+        // "x"는 숫자보다 낮다.
+        let tallest = |b: &(usize, usize, usize, usize)| (b.3 - b.2, b.0);
+        let place = strokes.boxes().into_iter().max_by_key(tallest)?;
+        if place.3 - place.2 < 8 {
+            return None;
+        }
+        let mine = strokes.cells(place);
+        *far = std::array::from_fn(|d| off(&THIN[d], &mine));
+    }
+    let mut all: Vec<(i32, [u8; 3])> = (0..=6u8)
+        .flat_map(|a| (0..=6 - a).map(move |b| [a, b, 6 - a - b]))
+        .map(|n| ((0..3).map(|i| far[i][usize::from(n[i])]).sum(), n))
+        .collect();
+    all.sort_unstable();
+    let size = (ROWS * COLUMNS) as i32;
+    (all[0].0 < 6 * size && all[0].0 + size / 2 < all[1].0).then_some(all[0].1)
 }
 
 #[cfg(test)]

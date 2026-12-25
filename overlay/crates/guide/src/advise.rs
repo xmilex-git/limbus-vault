@@ -39,7 +39,7 @@ impl Advice {
     pub fn tier(&self) -> Tier {
         match self.score {
             MUST.. => Tier::S,
-            PART.. => Tier::A,
+            PART_GOAL.. => Tier::A,
             _ => Tier::B,
         }
     }
@@ -47,8 +47,13 @@ impl Advice {
 
 const MUST: i32 = 1000;
 const MUST_PART: i32 = 800;
-const PART: i32 = 500;
+const PART: i32 = 550;
+/// 공략에 따로 없는 덱 키워드 4단계의 재료와 완성품.
+pub(crate) const PART_GOAL: i32 = 500;
+pub(crate) const KEY_GOAL: i32 = 540;
 const WANT: i32 = 400;
+/// 덱 키워드이기만 한 것.
+pub(crate) const KEY: i32 = 300;
 
 /// 꼭 떠야 하는 기프트를 찾는 층에서 지금 할 일.
 #[derive(Clone, PartialEq, Debug)]
@@ -181,7 +186,7 @@ impl Advisor<'_> {
     }
 
     /// 아직 필요한 재료면 (무엇의 재료인지, 필수인지).
-    fn part_of(&self, id: GiftId) -> Option<(GiftId, bool)> {
+    pub(crate) fn part_of(&self, id: GiftId) -> Option<(GiftId, bool)> {
         let wanted = self
             .guide
             .wants

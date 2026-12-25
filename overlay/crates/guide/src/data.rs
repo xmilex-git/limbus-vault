@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 /// 앱이 읽을 수 있는 묶음 형식. 앱보다 큰 번호면 앱을 새로 받아야 한다.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 /// 앱의 옛 이름. 이미 나간 앱이 새 묶음을 알아보게 그대로 둔다.
 const MAGIC: &str = "geodeon";
 
@@ -23,6 +23,10 @@ pub struct Gift {
     pub recipe: Vec<GiftId>,
     /// 노트의 한 줄 효과. 없으면 빈 글.
     pub effect: String,
+    /// 상점에 나온다.
+    pub sold: bool,
+    /// 11층부터만 나온다.
+    pub extreme: bool,
 }
 
 pub struct Pack {
@@ -246,6 +250,10 @@ pub struct Guide {
     pub avoid_gifts: Vec<(GiftId, String)>,
     pub avoid_crafts: Vec<Craft>,
     pub answers: Vec<Answer>,
+    /// 덱 키워드 4단계를 다 합성하는 덱인지. 아니면 공략에 적힌 것만 만든다.
+    pub fuse_all: bool,
+    /// 덱 키워드 기프트를 보이는 대로 사는 덱인지.
+    pub buy_all: bool,
 }
 
 pub struct Member {
@@ -253,6 +261,15 @@ pub struct Member {
     pub skill: String,
     pub bench: bool,
     pub core: bool,
+}
+
+impl Member {
+    /// `1-0-5` → 스킬마다의 개수. 언제나 여섯 개다.
+    pub fn goal(&self) -> Option<[u8; 3]> {
+        let mut cells = self.skill.split('-').map(|c| c.trim().parse().ok());
+        let goal = [cells.next()??, cells.next()??, cells.next()??];
+        (cells.next().is_none() && goal.iter().sum::<u8>() == 6).then_some(goal)
+    }
 }
 
 /// 관측 세트 하나. 1안·2안처럼 갈리면 여러 개다.
@@ -473,6 +490,8 @@ impl Data {
                     packs: r.ids(&pack_ids, 4)?,
                     recipe: r.ids(&gift_ids, 5)?,
                     effect: r.text(6),
+                    sold: r.yes(7),
+                    extreme: r.yes(8),
                 }),
                 ("P", _) => data.packs.push(Pack {
                     name: r.text(1),
@@ -544,6 +563,8 @@ impl Data {
                     avoid_gifts: Vec::new(),
                     avoid_crafts: Vec::new(),
                     answers: Vec::new(),
+                    fuse_all: r.yes(6),
+                    buy_all: r.yes(7),
                 }),
                 ("END", _) => break,
                 (kind, Some(g)) => match kind {

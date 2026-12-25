@@ -318,6 +318,20 @@ impl State {
                     }
                 }
             }
+            Kind::Shop => {
+                for g in &screen.picked {
+                    // 사자마자 합성에 썼을 수 있다.
+                    let used = |o: &GiftId| data.gift(*o).recipe.contains(g);
+                    if !self.progress.owned.iter().any(used) {
+                        self.progress.has(*g);
+                    }
+                }
+            }
+            Kind::SkillSwap => {
+                if let Some((sinner, Some(counts))) = screen.skills {
+                    self.progress.has_skills(sinner, counts);
+                }
+            }
             _ => {}
         }
     }
@@ -374,6 +388,7 @@ impl State {
             Act::Choose(g) => {
                 if self.progress.guide != Some(g) {
                     self.progress.guide = Some(g);
+                    self.progress.fuse_all = None;
                     self.progress.plan = (!self.data().guides[g].plans.is_empty()).then_some(0);
                 }
                 self.fresh = self.progress.floor == 0;
@@ -393,6 +408,7 @@ impl State {
             Act::Zoom(n) => self.zoom = Some(n),
             Act::Unzoom => self.zoom = None,
             Act::Plan(p) => self.progress.plan = Some(p),
+            Act::FuseAll(all) => self.progress.fuse_all = Some(all),
             Act::FloorDown => self.progress.floor = self.progress.floor.saturating_sub(1),
             Act::FloorUp => self.progress.floor = (self.progress.floor + 1).min(15),
             Act::Toggle(g) => self.progress.toggle(g),
@@ -736,6 +752,46 @@ mod tests {
         s.seen(screen(Kind::Other, None, &[]));
         s.seen(screen(Kind::Acquired, None, &[What::Gift(made)]));
         assert_eq!(s.progress.owned, [made]);
+    }
+
+    #[test]
+    fn a_shop_marks_every_gift_worth_buying() {
+        let mut s = state();
+        let deck = |s: &State, name: &str| {
+            let mut all = s.data().guides.iter();
+            all.position(|g| g.deck.starts_with(name)).unwrap()
+        };
+        s.act(Act::Choose(deck(&s, "르누아르")));
+        let sold = s.data().gift_id("극독성 외피").unwrap();
+        let shelf: Vec<What> = ["모조발전기", "순찰용 손전등", "흔들리는 술통"]
+            .iter()
+            .map(|n| gift(&s, n))
+            .collect();
+        s.seen(Screen {
+            picked: vec![sold],
+            size: (2560, 1440),
+            ..screen(Kind::Shop, None, &shelf)
+        });
+        assert_eq!(s.progress.owned, [sold], "산 것은 얻은 것이다");
+        let tips = s.tips.as_ref().unwrap();
+        let marked = tips.list.iter().filter(|t| t.look.pill().is_some());
+        assert_eq!(marked.count(), 3);
+        assert!(tips.say.as_ref().unwrap().starts_with("살 것 3개"));
+        assert!(!tips.goals.is_empty());
+        assert!(crate::marks::plan(tips, (2560, 1440)).is_some());
+
+        s.act(Act::Choose(deck(&s, "중지덱")));
+        s.seen(Screen {
+            skills: Some((6, Some([3, 2, 1]))),
+            size: (2560, 1440),
+            ..screen(Kind::SkillSwap, None, &[])
+        });
+        let tips = s.tips.as_ref().unwrap();
+        assert_eq!(tips.list.len(), 3);
+        assert_eq!(tips.list[0].name, "1스킬 → 3스킬");
+        assert_eq!(s.progress.skills, [(6, [3, 2, 1])]);
+        let text = s.progress.to_text(s.data());
+        assert_eq!(Progress::from_text(&text, s.data()), s.progress);
     }
 
     #[test]

@@ -4,6 +4,7 @@ use guide::advise::{Advisor, Hunt, Rank, suggest};
 use guide::data::{Choice, Data, GiftId, LoadError};
 use guide::odds::{Case, Safety, Team};
 use guide::progress::Progress;
+use guide::shop::swaps;
 
 fn data() -> Data {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../pack/data.db");
@@ -375,4 +376,134 @@ fn every_choice_says_what_happens() {
             }
         }
     }
+}
+
+fn shopper(data: &Data, deck: &str, pack: &str, owned: &[&str]) -> (usize, Progress) {
+    let mut progress = Progress {
+        floor: 6,
+        owned: owned.iter().map(|g| gift(data, g)).collect(),
+        ..Progress::default()
+    };
+    progress.visited.extend(data.pack_id(pack).map(|p| (6, p)));
+    (guide(data, deck), progress)
+}
+
+/// 이 층 한정이 없으면 덱 키워드 기프트를 전부 권하고, 4단계 재료를 앞에 둔다.
+#[test]
+fn a_shop_recommends_everything_the_deck_can_use() {
+    let data = data();
+    let (g, mut progress) = shopper(&data, "르누아르 진동·충전덱", "", &["무정전 전원장치"]);
+    let shelf = [
+        "미니어처 전봇대",
+        "모조발전기",
+        "흔들리는 술통",
+        "블러디 가젯",
+        "뒤엉킨 뼛조각",
+    ];
+    let ids: Vec<GiftId> = shelf.iter().map(|n| gift(&data, n)).collect();
+    let see = |progress: &Progress| -> Vec<Option<(Rank, String)>> {
+        let a = Advisor {
+            data: &data,
+            guide: &data.guides[g],
+            progress,
+        };
+        let all = a.shop(&ids).into_iter();
+        all.map(|a| a.map(|a| (a.rank, a.why))).collect()
+    };
+    let got = see(&progress);
+    let why = |i: usize| got[i].as_ref().map_or("", |a| a.1.as_str());
+    assert!(got[..3].iter().all(|a| a.as_ref().unwrap().0 == Rank::Pick));
+    assert!(why(0).starts_with("제 5종 영구기관 재료"), "{}", why(0));
+    assert_eq!(why(1), "충전 키워드");
+    assert!(why(2).starts_with("무진팔방종 재료"), "{}", why(2));
+    assert_eq!(got[3..], [None, None]);
+
+    // 이 층에서만 나오는 것이 남아 있으면 그것부터.
+    progress.visited = vec![(6, data.pack_id("워프특급 살인사건 BokGak").unwrap())];
+    let got = see(&progress);
+    assert_eq!(got[1].as_ref().unwrap().0, Rank::Extra);
+    let a = Advisor {
+        data: &data,
+        guide: &data.guides[g],
+        progress: &progress,
+    };
+    let left = a.local_left();
+    assert!(!left.is_empty());
+    progress.owned.extend(left);
+    assert_eq!(see(&progress)[1].as_ref().unwrap().0, Rank::Pick);
+}
+
+#[test]
+fn missing_grade_four_gifts_skip_other_floors() {
+    let data = data();
+    let names = |deck: &str, pack: &str, owned: &[&str], all: Option<bool>| -> Vec<String> {
+        let (g, mut progress) = shopper(&data, deck, pack, owned);
+        progress.fuse_all = all;
+        let a = Advisor {
+            data: &data,
+            guide: &data.guides[g],
+            progress: &progress,
+        };
+        a.goals().into_iter().map(|g| g.name).collect()
+    };
+    let deck = "르누아르 진동·충전덱";
+    let got = names(deck, "", &[], None);
+    for want in [
+        "무진팔방종",
+        "연성진동",
+        "제 1종 영구기관",
+        "제 5종 영구기관",
+        "충전식 장갑",
+    ] {
+        assert!(got.iter().any(|n| n == want), "{want}: {got:?}");
+    }
+    // 다른 층에서만 나오는 재료가 든 것은 그 층에서만.
+    let warp = "C형 정리 요원 장비 세트";
+    assert!(!got.iter().any(|n| n == warp), "{got:?}");
+    let there = names(deck, "워프특급 살인사건 BokGak", &[], None);
+    assert!(there.iter().any(|n| n == warp), "{there:?}");
+    assert!(!names(deck, "", &["무진팔방종"], None).contains(&"무진팔방종".to_owned()));
+
+    // 특정 것만 합성하는 덱은 공략에 적힌 것만. 사용자가 바꾸면 전부.
+    let few = names("거미집의 검 료슈 1인클", "", &[], None);
+    let many = names("거미집의 검 료슈 1인클", "", &[], Some(true));
+    assert!(few.len() < many.len(), "{few:?} / {many:?}");
+}
+
+#[test]
+fn a_ready_middle_ingredient_is_worth_fusing() {
+    let data = data();
+    let owned = ["무정전 전원장치", "미니어처 전봇대"];
+    let (g, progress) = shopper(&data, "르누아르 진동·충전덱", "", &owned);
+    let a = Advisor {
+        data: &data,
+        guide: &data.guides[g],
+        progress: &progress,
+    };
+    assert!(a.ready().contains(&gift(&data, "인슐레이터")));
+    assert!(a.treasure(gift(&data, "미니어처 전봇대")).is_some());
+}
+
+#[test]
+fn skills_move_towards_the_guide() {
+    assert_eq!(swaps([3, 2, 1], [0, 1, 5]), [0, 1, 3]);
+    assert_eq!(swaps([3, 2, 1], [1, 1, 4]), [0, 1, 2]);
+    assert_eq!(swaps([3, 2, 1], [0, 4, 2]), [2, 0, 1]);
+    assert_eq!(swaps([0, 1, 5], [0, 1, 5]), [0, 0, 0]);
+    let data = data();
+    let (g, mut progress) = shopper(&data, "중지덱", "", &[]);
+    let goal = |progress: &Progress, sinner| {
+        let a = Advisor {
+            data: &data,
+            guide: &data.guides[g],
+            progress,
+        };
+        a.skill_goal(sinner)
+    };
+    assert_eq!(goal(&progress, 6), Some([0, 1, 5]));
+    assert_eq!(goal(&progress, 4), None, "공략에 구성이 없다");
+    // 같은 수감자의 다른 인격을 쓰고 있으면 말하지 않는다.
+    let other = data.identities.iter().position(|i| i.sinner == 6).unwrap();
+    progress.lineup = vec![other as u16];
+    assert_eq!(goal(&progress, 6), None);
 }

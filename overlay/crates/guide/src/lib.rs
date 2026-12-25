@@ -8,4 +8,5 @@ pub mod note;
 pub mod odds;
 pub mod progress;
 pub mod shelf;
+pub mod shop;
 pub mod store;

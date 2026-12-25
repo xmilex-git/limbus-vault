@@ -4,6 +4,7 @@
 use guide::advise::{Advisor, Fit};
 use guide::data::{Data, GiftId, PackId, Stop};
 use guide::progress::Progress;
+use guide::shop::Goal;
 use platform::paint::{Align, Color, Font, Rect, Weight};
 use vision::layout::{HEIGHT, WIDTH};
 use vision::screen::{Kind, What};
@@ -129,12 +130,19 @@ fn summary(v: &View, a: &Advisor) -> (String, Vec<GiftId>) {
     };
     if let Some(say) = v.tips.and_then(|t| t.say.clone()) {
         let gifts = match v.kind {
-            Kind::Observe => a.observed(),
-            _ => a.needed(floor.max(1)),
+            Kind::Observe => a.observed().to_vec(),
+            Kind::Shop => {
+                let list = v.tips.map_or(&[][..], |t| &t.list).iter();
+                list.filter(|t| matches!(t.look, Look::Pick { .. }))
+                    .filter_map(|t| v.data.gift_id(&t.name))
+                    .collect()
+            }
+            Kind::SkillSwap => Vec::new(),
+            _ => a.needed(floor.max(1)).to_vec(),
         };
-        return (say, gifts.to_vec());
+        return (say, gifts);
     }
-    let ready = || a.craftable().into_iter().find(|(_, m)| m.is_empty());
+    let ready = || a.ready().into_iter().next();
     match v.kind {
         Kind::Observe => (
             format!("관측: {}", a.names(a.observed())),
@@ -153,9 +161,9 @@ fn summary(v: &View, a: &Advisor) -> (String, Vec<GiftId>) {
             }
         }
         Kind::Fuse => match ready() {
-            Some((c, _)) => (
-                format!("{} 합성 가능", v.data.gift(c.to).name),
-                v.data.gift(c.to).recipe.clone(),
+            Some(c) => (
+                format!("{} 합성 가능", v.data.gift(c).name),
+                v.data.gift(c).recipe.clone(),
             ),
             None => ("지금 가능한 공략 합성 없음".into(), Vec::new()),
         },
@@ -166,10 +174,7 @@ fn summary(v: &View, a: &Advisor) -> (String, Vec<GiftId>) {
         // 이유는 표시에 붙어 있다. 되풀이하지 않는다.
         _ if let Some(t) = best => (format!("추천: {}", t.name), Vec::new()),
         _ => match ready() {
-            Some((c, _)) => (
-                format!("상점에서 {} 합성", v.data.gift(c.to).name),
-                vec![c.to],
-            ),
+            Some(c) => (format!("상점에서 {} 합성", v.data.gift(c).name), vec![c]),
             None => match stops(floor + 1) {
                 n if n.is_empty() => ("이 화면은 추천 없음".into(), Vec::new()),
                 n => (format!("다음 층: {n}"), Vec::new()),
@@ -198,7 +203,9 @@ fn bar(ui: &mut Ui, v: &View) -> (f32, f32) {
         ),
     };
     let under = v.notice.map_or(under, str::to_owned);
-    let shown = gifts.len().min(4) as f32;
+    // 상점에서는 살 것을 하나도 빼지 않는다.
+    let most = if v.kind == Kind::Shop { 8 } else { 4 };
+    let shown = gifts.len().min(most) as f32;
     let fixed = 12.0 + 38.0 + 11.0 + shown * 34.0 + 12.0 + 26.0 + 14.0;
     let text = ui
         .pen
@@ -215,7 +222,7 @@ fn bar(ui: &mut Ui, v: &View) -> (f32, f32) {
     ui.text(Rect::new(x, 11.0, text, 20.0), &title, NAME, TEXT);
     let ink = if v.notice.is_some() { YELLOW } else { DIM };
     ui.text(Rect::new(x, 31.0, text, 17.0), &under, SMALL, ink);
-    for (i, g) in gifts.iter().take(4).enumerate() {
+    for (i, g) in gifts.iter().take(most).enumerate() {
         let r = Rect::new(x + text + 12.0 + i as f32 * 34.0, 15.0, 30.0, 30.0);
         let have = v.progress.owned.contains(g) || v.picked.contains(g);
         ui.gift(r, *g, have && v.kind != Kind::Fuse);
@@ -416,7 +423,7 @@ fn now(ui: &mut Ui, v: &View, a: &Advisor, area: &mut Rect) {
             .list
             .iter()
             .filter(|t| t.look != Look::Plain || t.safety.is_some())
-            .take(6)
+            .take(8)
         {
             let icon = if tip.gift.is_some() { 42.0 } else { 0.0 };
             let room = area.w - 16.0 - icon - 34.0;
@@ -608,12 +615,23 @@ pub fn gift_grid(ui: &mut Ui, a: &Advisor, area: &mut Rect, list: &[GiftId]) {
 }
 
 fn crafts(ui: &mut Ui, a: &Advisor, area: &mut Rect) {
+    head(ui, area, "덱 키워드 4단계 합성");
+    let mut row = area.cut_top(28.0);
+    let w = (row.w - 6.0) / 2.0;
+    for (label, all) in [("전부 합성", true), ("공략 것만", false)] {
+        let on = a.fuses_all() == all;
+        let style = if on { Style::Main } else { Style::Quiet };
+        let r = row.cut_left(w);
+        row.cut_left(6.0);
+        ui.button(r, label, Act::FuseAll(all), style);
+    }
+    area.cut_top(10.0);
     let all = a.craftable();
     if all.is_empty() {
         ui.para(area, "이 공략의 합성 전부 완료", BODY, DIM);
         area.cut_top(8.0);
     }
-    for (craft, missing) in all.iter().take(7) {
+    for (craft, missing) in all.iter().take(5) {
         let made = a.data.gift(craft.to);
         let need = made.recipe.len();
         let (why, letter, color) = if missing.is_empty() {
@@ -634,9 +652,32 @@ fn crafts(ui: &mut Ui, a: &Advisor, area: &mut Rect) {
         };
         line(ui, area, &l);
     }
-    if all.len() > 7 {
-        let more = format!("외 {}개는 앱에서 확인", all.len() - 7);
+    if all.len() > 5 {
+        let more = format!("외 {}개는 앱에서 확인", all.len() - 5);
         ui.text(area.cut_top(18.0), &more, SMALL, DIM);
+    }
+    let goals: Vec<Goal> = a
+        .goals()
+        .into_iter()
+        .filter(|g| !all.iter().any(|(c, _)| c.to == g.gift))
+        .collect();
+    if !goals.is_empty() {
+        head(ui, area, &format!("그 밖의 없는 4단계 {}개", goals.len()));
+    }
+    for g in goals.iter().take(6) {
+        let letter = match (g.ready(), g.parts.len()) {
+            (true, _) => "✓".to_owned(),
+            (_, 0) => String::new(),
+            (_, n) => format!("{}/{n}", g.have()),
+        };
+        let l = Line {
+            gift: Some(g.gift),
+            name: &g.name,
+            why: &g.note,
+            letter: &letter,
+            color: if g.ready() { MINT } else { TIER_B },
+        };
+        line(ui, area, &l);
     }
 }
 

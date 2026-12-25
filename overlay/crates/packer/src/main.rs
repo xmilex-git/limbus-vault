@@ -3,6 +3,7 @@
 //! `cargo run -p packer` 은 `overlay/pack/`을 새로 쓰고, `-- --check`는 지금 묶음이 최신인지만 본다.
 //! 공식명이 틀리거나 조합식이 비어 있으면 어디가 틀렸는지 모두 적고 실패한다.
 
+mod gaps;
 mod guides;
 mod icons;
 mod notes;
@@ -207,11 +208,13 @@ fn build(root: &Path) -> (Pack, Problems) {
         };
         writeln!(
             body,
-            "G\t{name}\t{}\t{}\t{}\t{recipe}\t{}",
+            "G\t{name}\t{}\t{}\t{}\t{recipe}\t{}\t{}\t{}",
             cell(row, 1),
             cell(row, 2),
             cell(row, 6),
-            terse::terse(&effect(&note))
+            terse::terse(&effect(&note)),
+            guides::flag(cell(row, 4) == "예"),
+            guides::flag(cell(row, 5) == "익스트림")
         )
         .unwrap();
     }
@@ -360,6 +363,20 @@ fn main() -> ExitCode {
         eprintln!("틀린 곳 {}개. 묶지 않음.", problems.0.len());
         return ExitCode::FAILURE;
     }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--gaps") {
+        let deck = args.get(1).map_or("", String::as_str);
+        let data = db::open(&pack.data).expect("방금 만든 묶음");
+        for g in data.guides.iter().filter(|g| g.deck.contains(deck)) {
+            println!("\n{} - {}", g.deck, g.level);
+            let gaps = gaps::of(&data, g);
+            gaps.iter().for_each(|gap| println!("- {gap}"));
+            if gaps.is_empty() {
+                println!("- 빈 곳 없음");
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
     let out = root.join("overlay/pack");
     if std::env::args().any(|a| a == "--check") {
         let same =
@@ -409,6 +426,7 @@ mod tests {
         write("림버스/공략/덱 - 15층.md", "");
         let guide = format!(
             "format = 1\ndeck = \"덱\"\nlevel = \"15층\"\ncore = []\nkeywords = []\n\
+             fuse = \"all\"\nbuy = \"listed\"\n\
              [[member]]\nname = \"LCB 수감자 이상\"\n\
              [[plan]]\nname = \"기본\"\nobserve = []\n\
              [[pack]]\nfloors = [1]\nbest = 1\nnames = [\"팩\"]\n\
@@ -432,6 +450,29 @@ mod tests {
         let found = problems("names", "가 + 없는것", "오타");
         assert!(found.iter().any(|p| p.contains("없는것")), "{found:?}");
         assert!(found.iter().any(|p| p.contains("오타")), "{found:?}");
+    }
+
+    /// 새 공략을 시작하는 양식이 지금 형식과 어긋나지 않는지.
+    #[test]
+    fn the_blank_guide_has_every_field() {
+        let blank = include_str!("../../../../.claude/skills/limbus-guide/templates/앱 공략.toml");
+        assert_eq!(guides::unreadable(blank), None);
+        let without = blank.replace("fuse = \"listed\"\n", "");
+        assert!(guides::unreadable(&without).unwrap().contains("fuse"));
+    }
+
+    #[test]
+    fn a_thin_guide_shows_its_gaps() {
+        let text = include_bytes!("../../../pack/data.db");
+        let data = db::open(text).unwrap();
+        let mut thin = db::open(text).unwrap().guides.remove(0);
+        thin.members.iter_mut().for_each(|m| m.skill.clear());
+        thin.stops.clear();
+        thin.answers.clear();
+        let found = gaps::of(&data, &thin).join("\n");
+        for want in ["스킬 구성", "갈 팩이 없는 층 15개", "이벤트 정답"] {
+            assert!(found.contains(want), "{want}: {found}");
+        }
     }
 
     #[test]

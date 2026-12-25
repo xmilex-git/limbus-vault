@@ -17,6 +17,10 @@ pub struct Progress {
     pub owned: Vec<GiftId>,
     /// 편성에서 읽은 인격.
     pub lineup: Vec<u16>,
+    /// 교체 화면에서 본 수감자별 스킬 개수.
+    pub skills: Vec<(u8, [u8; 3])>,
+    /// 4단계를 전부 합성할지. 사용자가 공략과 다르게 정했을 때만 있다.
+    pub fuse_all: Option<bool>,
 }
 
 impl Progress {
@@ -82,6 +86,11 @@ impl Progress {
         self.has(gift)
     }
 
+    pub fn has_skills(&mut self, sinner: u8, counts: [u8; 3]) {
+        self.skills.retain(|s| s.0 != sinner);
+        self.skills.push((sinner, counts));
+    }
+
     pub fn toggle(&mut self, gift: GiftId) {
         if !self.has(gift) {
             self.owned.retain(|g| *g != gift);
@@ -107,6 +116,12 @@ impl Progress {
         for id in &self.lineup {
             let i = &data.identities[usize::from(*id)];
             let _ = writeln!(out, "인격\t{}\t{}", i.title, i.sinner);
+        }
+        for (sinner, [a, b, c]) in &self.skills {
+            let _ = writeln!(out, "스킬\t{sinner}\t{a}\t{b}\t{c}");
+        }
+        if let Some(all) = self.fuse_all {
+            let _ = writeln!(out, "합성\t{}", u8::from(all));
         }
         out
     }
@@ -137,6 +152,13 @@ impl Progress {
                         .position(|i| i.title == title && i.sinner.to_string() == sinner)
                         .map(|i| i as u16),
                 ),
+                ["스킬", sinner, a, b, c] => {
+                    let n = |t: &str| t.parse::<u8>().ok();
+                    if let (Some(s), Some(a), Some(b), Some(c)) = (n(sinner), n(a), n(b), n(c)) {
+                        p.has_skills(s, [a, b, c]);
+                    }
+                }
+                ["합성", all] => p.fuse_all = Some(all == "1"),
                 _ => {}
             }
         }

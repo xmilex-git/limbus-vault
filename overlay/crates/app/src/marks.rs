@@ -3,6 +3,7 @@
 use guide::advise::{Advice, Advisor, Hunt, Rank, Tier};
 use guide::data::{Data, GiftId, PackId};
 use guide::odds::{self, Case, Safety, Team};
+use guide::shop::{Goal, SWAPS, swaps};
 use platform::Area;
 use platform::paint::{Align, Color, Rect};
 use vision::layout::{self, Layout};
@@ -112,6 +113,8 @@ pub struct Tips {
     pub list: Vec<Tip>,
     /// 지금 할 일 한 줄.
     pub say: Option<String>,
+    /// 상점에 같이 띄울, 아직 없는 4단계 기프트.
+    pub goals: Vec<Goal>,
 }
 
 impl Tips {
@@ -130,6 +133,8 @@ impl Tips {
         order.sort_by_key(|i| std::cmp::Reverse(score(i)));
         // 판매와 합성은 하나만 고르는 화면이 아니다.
         let single = !matches!(screen.kind, Kind::Fuse | Kind::Observe);
+        // 상점에서는 돈이 되는 만큼 다 산다.
+        let every = screen.kind == Kind::Shop;
         let banded = matches!(screen.kind, Kind::Cards | Kind::Packs | Kind::Event);
 
         let floor = screen.floor.unwrap_or(advisor.progress.floor);
@@ -151,7 +156,7 @@ impl Tips {
                         Rank::Extra => Look::Extra,
                         Rank::Pick => Look::Pick {
                             tier: a.tier(),
-                            best: n == 0 && single,
+                            best: single && (n == 0 || every),
                         },
                     };
                     (look, a.why.clone(), own.or(a.gifts.first().copied()))
@@ -160,6 +165,7 @@ impl Tips {
                     (Look::Doubt, "인식 불확실".to_owned(), None)
                 }
                 None if banded => (Look::Plain, plain.to_owned(), own),
+                None if every => (Look::Plain, unwanted(advisor, own), None),
                 None => continue,
             };
             let mut tip = Tip {
@@ -181,6 +187,12 @@ impl Tips {
         let (press, say) = match screen.kind {
             Kind::Observe => observe(screen, advisor),
             Kind::Packs => hunt(screen, advisor, left),
+            Kind::Shop => (swap_offer(screen, advisor), shopping(&list, advisor)),
+            Kind::SkillSwap => {
+                let (tips, say) = exchange(screen, advisor);
+                list.extend(tips);
+                (None, Some(say))
+            }
             _ => (None, None),
         };
         list.extend(press);
@@ -188,6 +200,7 @@ impl Tips {
             kind: screen.kind,
             list,
             say,
+            goals: if every { advisor.goals() } else { Vec::new() },
         }
     }
 
@@ -196,6 +209,174 @@ impl Tips {
             .first()
             .filter(|t| matches!(t.look, Look::Pick { .. } | Look::Extra))
     }
+}
+
+/// 안 사도 되는 까닭.
+fn unwanted(advisor: &Advisor, gift: Option<GiftId>) -> String {
+    let Some(id) = gift else {
+        return String::new();
+    };
+    if advisor.progress.owned.contains(&id) {
+        return "이미 있음".into();
+    }
+    let keyword = &advisor.data.gift(id).keyword;
+    if keyword == "범용" || advisor.guide.keywords.contains(keyword) {
+        format!("{keyword}. 공략에 없음")
+    } else {
+        format!("{keyword}. 덱과 무관")
+    }
+}
+
+/// 살 것을 빠짐없이 한 줄로.
+fn shopping(list: &[Tip], advisor: &Advisor) -> Option<String> {
+    let buy: Vec<&str> = list
+        .iter()
+        .filter(|t| matches!(t.look, Look::Pick { .. }))
+        .map(|t| t.name.as_str())
+        .collect();
+    let mut parts = Vec::new();
+    if !buy.is_empty() {
+        parts.push(format!("살 것 {}개: {}", buy.len(), buy.join(", ")));
+    }
+    let left = advisor.local_left();
+    if !left.is_empty() {
+        parts.push(format!("이 층 한정 먼저: {}", advisor.names(&left)));
+    }
+    if parts.is_empty() {
+        parts.push("살 것 없음".into());
+    }
+    Some(parts.join(" · "))
+}
+
+fn counts(n: [u8; 3]) -> String {
+    format!("{}-{}-{}", n[0], n[1], n[2])
+}
+
+/// 상점 첫 칸의 스킬 교체가 필요한 사람 것인지.
+fn swap_offer(screen: &Screen, advisor: &Advisor) -> Option<Tip> {
+    let (sinner, area) = screen.swap?;
+    let name = guide::data::SINNERS[usize::from(sinner)];
+    let known = advisor.progress.skills.iter().find(|s| s.0 == sinner);
+    let (look, why) = match advisor.skill_goal(sinner) {
+        None => (Look::Plain, "공략에 스킬 구성 없음".to_owned()),
+        Some(goal) if known.is_some_and(|k| swaps(k.1, goal) == [0; 3]) => {
+            (Look::Plain, format!("{} 완성", counts(goal)))
+        }
+        Some(goal) => {
+            let look = Look::Pick {
+                tier: Tier::A,
+                best: true,
+            };
+            let now = known.map_or(String::new(), |k| format!("{} → ", counts(k.1)));
+            (look, format!("스킬 {now}{}", counts(goal)))
+        }
+    };
+    Some(Tip {
+        area,
+        look,
+        name: format!("{name} 스킬 교체"),
+        why,
+        gift: None,
+        spot: Spot::Usual,
+        safety: None,
+    })
+}
+
+/// 스킬 교체 화면: 카드 셋 중 무엇을 고를지.
+fn exchange(screen: &Screen, advisor: &Advisor) -> (Vec<Tip>, String) {
+    let Some((sinner, now)) = screen.skills else {
+        return (Vec::new(), "스킬 개수 확인 중".into());
+    };
+    let name = guide::data::SINNERS[usize::from(sinner)];
+    let Some(goal) = advisor.skill_goal(sinner) else {
+        let say = format!("{name}: 공략에 스킬 구성 없음");
+        return (Vec::new(), say);
+    };
+    let Some(now) = now else {
+        let say = format!("{name} 목표 {}. 지금 개수 못 읽음", counts(goal));
+        return (Vec::new(), say);
+    };
+    let need = swaps(now, goal);
+    let total: u8 = need.iter().sum();
+    let layout = Layout::new(screen.size.0, screen.size.1);
+    let price = |n: [u8; 3]| {
+        [45, 75, 120]
+            .iter()
+            .zip(n)
+            .map(|(p, n)| p * u32::from(n))
+            .sum::<u32>()
+    };
+    // 한 번에 3스킬로 가는 것부터.
+    let first = [2, 1, 0].into_iter().find(|i| need[*i] > 0);
+    let mut tips = Vec::new();
+    for (i, swap) in SWAPS.into_iter().enumerate() {
+        let after = (now[usize::from(swap.from) - 1] > 0).then(|| swap.after(now));
+        // 돌아가도 드는 코스트가 같으면 손해가 아니다.
+        let same = after.is_some_and(|after| {
+            let left = swaps(after, goal);
+            let mut end = after;
+            for (s, n) in SWAPS.into_iter().zip(left) {
+                (0..n).for_each(|_| end = s.after(end));
+            }
+            end == goal && price(left) + [45, 75, 120][i] == price(need)
+        });
+        let after = after.map_or(String::new(), |a| {
+            format!("{} → {}", counts(now), counts(a))
+        });
+        let (look, why) = if first == Some(i) {
+            let look = Look::Pick {
+                tier: Tier::S,
+                best: true,
+            };
+            (
+                look,
+                format!("{after}. 목표 {}까지 {total}번", counts(goal)),
+            )
+        } else if need[i] > 0 {
+            let look = Look::Pick {
+                tier: Tier::A,
+                best: false,
+            };
+            (look, format!("{after}. 이것도 {}번 필요", need[i]))
+        } else if same {
+            (Look::Extra, format!("{after}. 코스트 모자랄 때 나눠서"))
+        } else {
+            (Look::Plain, format!("목표 {}에 필요 없음", counts(goal)))
+        };
+        tips.push(Tip {
+            area: layout.area(layout::SWAP_CARDS[i]),
+            look,
+            name: format!("{}스킬 → {}스킬", swap.from, swap.to),
+            why,
+            gift: None,
+            spot: Spot::Usual,
+            safety: None,
+        });
+    }
+    let steps: Vec<String> = [2, 1, 0]
+        .into_iter()
+        .filter(|i| need[*i] > 0)
+        .map(|i| format!("{}→{} {}번", SWAPS[i].from, SWAPS[i].to, need[i]))
+        .collect();
+    let say = if now == goal {
+        format!("{name} {} 완성. 교체 필요 없음", counts(goal))
+    } else if steps.is_empty() {
+        format!("{name} {}. 목표 {}보다 높음", counts(now), counts(goal))
+    } else {
+        format!(
+            "{name} {} → {}: {}",
+            counts(now),
+            counts(goal),
+            steps.join(", ")
+        )
+    };
+    tips.sort_by_key(|t| match t.look {
+        Look::Pick { best: true, .. } => 0,
+        Look::Pick { .. } => 1,
+        Look::Extra => 2,
+        _ => 3,
+    });
+    (tips, say)
 }
 
 /// 선택지 문장은 화면에 이미 있다. 대신 무엇을 받고, 어떤 판정이고, 골라도 괜찮은지를 적는다.
@@ -399,7 +580,12 @@ fn advise(screen: &Screen, advisor: &Advisor, team: &Team) -> Vec<Option<Advice>
                 out[*i] = a;
             }
         }
-        Kind::Cards | Kind::Shop => {
+        Kind::Shop => {
+            for ((i, _), a) in gifts.iter().zip(advisor.shop(&ids)) {
+                out[*i] = a;
+            }
+        }
+        Kind::Cards => {
             // 못 읽은 것 중에 공략 것이 있을 수 있다. 다 읽었을 때만 공략 밖의 것을 권한다.
             let all_read = sure.len() == out.len();
             for ((i, _), a) in gifts.iter().zip(advisor.gifts(&ids)) {
@@ -446,18 +632,16 @@ fn advise(screen: &Screen, advisor: &Advisor, team: &Team) -> Vec<Option<Advice>
         }
         Kind::Fuse => {
             // 재료가 다 모인 합성만. 먼저 만들 것의 재료가 앞 번호를 받는다.
-            let ready = advisor
-                .craftable()
-                .into_iter()
-                .filter(|(_, missing)| missing.is_empty());
-            for (n, (craft, _)) in ready.enumerate() {
-                let made = advisor.data.gift(craft.to);
-                for (i, id) in &gifts {
-                    if out[*i].is_none() && made.recipe.contains(id) {
+            let must = |id| advisor.guide.crafts.iter().any(|c| c.must && c.to == id);
+            for (n, id) in advisor.ready().into_iter().enumerate() {
+                let made = advisor.data.gift(id);
+                let first = must(id);
+                for (i, part) in &gifts {
+                    if out[*i].is_none() && made.recipe.contains(part) {
                         out[*i] = Some(Advice {
                             rank: Rank::Pick,
-                            score: if craft.must { 1000 } else { 500 } - n as i32,
-                            gifts: vec![craft.to],
+                            score: if first { 1000 } else { 550 } - n as i32,
+                            gifts: vec![id],
                             why: format!("{} 만들 재료", made.name),
                         });
                     }
@@ -482,6 +666,7 @@ fn advise(screen: &Screen, advisor: &Advisor, team: &Team) -> Vec<Option<Advice>
                 out[*i] = advisor
                     .worth(*id)
                     .filter(|a| a.rank == Rank::Pick)
+                    .or_else(|| advisor.treasure(*id))
                     .map(|a| Advice {
                         rank: Rank::Avoid,
                         why: format!("판매 금지. {}", a.why),
@@ -500,6 +685,8 @@ pub fn scale(width: i32) -> f32 {
 }
 
 const HEIGHT: f32 = 60.0;
+/// 상점 이름판 아래의 한 줄.
+const TAG: f32 = 25.0;
 /// 이유가 길면 한 줄마다 이만큼 커진다.
 const LINE: f32 = 16.0;
 /// 단추를 가리키는 띠의 너비.
@@ -559,6 +746,17 @@ fn band(kind: Kind, spot: Spot, item: Rect, game: Rect, tall: f32) -> Option<Rec
             let h = tall.min(item.h * 0.5);
             Rect::new(item.x + 10.0, item.y + item.h * 0.765, item.w - 20.0, h)
         }
+        // 이름판 아래와 다음 줄 사이.
+        Kind::Shop => {
+            let w = item.w * 1.64;
+            let x = item.x + (item.w - w) / 2.0;
+            return Some(Rect::new(x, item.y + item.h * 1.8, w, TAG));
+        }
+        // 두 스킬 사이의 화살표 자리.
+        Kind::SkillSwap => {
+            let y = item.y + item.h * 0.51 - HEIGHT / 2.0;
+            return Some(Rect::new(item.x + 14.0, y, item.w - 28.0, HEIGHT));
+        }
         _ => return None,
     };
     // 가로로 긴 창에서는 자리가 창 밖으로 나간다. 그때는 카드 안쪽에 붙인다.
@@ -578,6 +776,8 @@ pub struct Plan {
     pub area: Area,
     s: f32,
     bands: Vec<Option<Rect>>,
+    /// 없는 4단계 목록.
+    board: Option<Rect>,
 }
 
 /// 무엇을 어디에 그릴지 정한다. 그릴 것이 없으면 `None`.
@@ -610,15 +810,26 @@ pub fn plan(tips: &Tips, game: (i32, i32)) -> Option<Plan> {
         let ring = b.is_none() || framed(tips.kind, t);
         [ring.then(|| rect(t.area, s)), *b]
     });
-    let bounds = boxes.flatten().map(|r| r.inset(-14.0)).reduce(|a, b| {
-        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-        Rect::new(
-            x,
-            y,
-            a.right().max(b.right()) - x,
-            a.bottom().max(b.bottom()) - y,
-        )
-    })?;
+    let board = (!tips.goals.is_empty()).then(|| {
+        let whole = Layout::new(game.0 as u32, game.1 as u32).area(layout::SHOP_PICTURE);
+        let r = rect(whole, s);
+        let (rows, grid) = board_rows(&tips.goals, r.h);
+        let h = BOARD_HEAD + rows as f32 * BOARD_ROW + grid as f32 * BOARD_CELL + 6.0;
+        Rect { h, ..r }
+    });
+    let bounds = boxes
+        .chain([board])
+        .flatten()
+        .map(|r| r.inset(-14.0))
+        .reduce(|a, b| {
+            let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+            Rect::new(
+                x,
+                y,
+                a.right().max(b.right()) - x,
+                a.bottom().max(b.bottom()) - y,
+            )
+        })?;
     let (x, y) = (
         ((bounds.x * s) as i32).clamp(0, game.0 - 1),
         ((bounds.y * s) as i32).clamp(0, game.1 - 1),
@@ -629,6 +840,7 @@ pub fn plan(tips: &Tips, game: (i32, i32)) -> Option<Plan> {
         area: Area::new(x, y, right - x, bottom - y),
         s,
         bands,
+        board,
     })
 }
 
@@ -648,17 +860,29 @@ impl Plan {
             } else if tip.look == Look::Press {
                 ring(ui, area.inset(-3.0), 9.0, MINT);
             }
+            if tips.kind == Kind::Shop {
+                if tip.look != Look::Plain {
+                    corner(ui, area, tip);
+                }
+                if let Some(r) = band {
+                    tag(ui, r.moved(dx, dy), tip);
+                }
+                continue;
+            }
             match band {
                 Some(r) => strip(ui, r.moved(dx, dy), tip),
                 None => corner(ui, area, tip),
             }
+        }
+        if let Some(r) = self.board {
+            board(ui, r.moved(dx, dy), tips);
         }
     }
 }
 
 /// 자리에 테두리도 두르는지.
 fn framed(kind: Kind, tip: &Tip) -> bool {
-    tip.look == Look::Press || kind == Kind::Packs
+    tip.look == Look::Press || matches!(kind, Kind::Packs | Kind::Shop)
 }
 
 /// 번지는 빛이 있는 굵은 테두리.
@@ -757,6 +981,107 @@ fn title(ui: &Ui, top: Rect, tip: &Tip) {
     if let Some(s) = tip.safety {
         ui.chip(x, top.y + 0.5, s.name(), safety_color(s));
     }
+}
+
+/// 상점 이름판 아래의 까닭 한 줄.
+fn tag(ui: &Ui, area: Rect, tip: &Tip) {
+    let color = tip.look.color();
+    if tip.look == Look::Plain {
+        let w = (ui.pen.measure(&tip.why, TINY, 2000.0).0 + 18.0).min(area.w);
+        let r = Rect::new(area.x + (area.w - w) / 2.0, area.y + 2.0, w, 20.0);
+        ui.pen.fill(r, 10.0, BACK);
+        ui.pen
+            .text(r.inset(1.0), &tip.why, TINY, Align::Centre, DIM);
+        return;
+    }
+    ui.pen.fill(area, 8.0, BACK);
+    ui.pen.stroke(area.inset(0.5), 8.0, 1.0, color.fade(0.55));
+    let icon = tip.gift.filter(|_| tip.why.contains("재료"));
+    let (w, tall) = ui.pen.measure(&tip.why, SMALL, 2000.0);
+    let lead = if icon.is_some() { 24.0 } else { 0.0 };
+    let w = (w + 1.0).min(area.w - 16.0 - lead);
+    let x = area.x + (area.w - w - lead) / 2.0;
+    if let Some(g) = icon {
+        ui.gift(Rect::new(x, area.y + 3.0, 19.0, 19.0), g, false);
+    }
+    let y = area.y + (area.h - tall) / 2.0;
+    ui.text(Rect::new(x + lead, y, w, tall + 1.0), &tip.why, SMALL, TEXT);
+}
+
+const BOARD_HEAD: f32 = 30.0;
+const BOARD_ROW: f32 = 39.0;
+/// 합성이 아닌 것은 셋씩 늘어놓는다.
+const BOARD_CELL: f32 = 34.0;
+
+/// 합성하는 것과 아닌 것이 각각 몇 줄인지. 자리가 모자라면 합성하는 것의 뒤쪽을 줄인다.
+fn board_rows(goals: &[Goal], height: f32) -> (usize, usize) {
+    let fused = goals.iter().filter(|g| !g.parts.is_empty()).count();
+    let grid = (goals.len() - fused).div_ceil(3).min(3);
+    let room = height - BOARD_HEAD - 6.0 - grid as f32 * BOARD_CELL;
+    (fused.min((room / BOARD_ROW) as usize), grid)
+}
+
+/// 아직 없는 4단계: 합성하는 것은 남은 재료와 조합식, 나머지는 이름과 속성만.
+fn board(ui: &Ui, area: Rect, tips: &Tips) {
+    ui.plate(area, GREY);
+    let mut left = Rect::new(area.x + 12.0, area.y, area.w - 24.0, area.h);
+    let head = left.cut_top(BOARD_HEAD);
+    let (rows, grid) = board_rows(&tips.goals, area.h + 1.0);
+    let fused = tips.goals.iter().filter(|g| !g.parts.is_empty());
+    let single: Vec<&Goal> = tips.goals.iter().filter(|g| g.parts.is_empty()).collect();
+    let hidden = tips.goals.len() - rows - single.len().min(grid * 3);
+    let mut text = format!("아직 없는 4단계 {}개", tips.goals.len());
+    if hidden > 0 {
+        text += &format!(". {hidden}개는 띠를 눌러 「합성」에서");
+    }
+    let at = Rect::new(head.x, head.y + 7.0, head.w, 18.0);
+    ui.text(at, &text, SMALL, DIM);
+    for goal in fused.take(rows) {
+        goal_row(ui, left.cut_top(BOARD_ROW), goal);
+    }
+    for three in single.chunks(3).take(grid) {
+        let mut row = left.cut_top(BOARD_CELL);
+        let w = row.w / 3.0;
+        for goal in three {
+            let mut cell = row.cut_left(w);
+            let icon = cell.cut_left(28.0);
+            ui.gift(
+                Rect::new(icon.x, cell.y + 1.0, 28.0, 28.0),
+                goal.gift,
+                false,
+            );
+            cell.cut_left(8.0);
+            cell.cut_right(4.0);
+            let name = Rect::new(cell.x, cell.y - 1.0, cell.w, 17.0);
+            ui.text(name, &goal.name, SMALL, TEXT);
+            let ink = if goal.local { YELLOW } else { DIM };
+            let note = Rect::new(cell.x, cell.y + 15.0, cell.w, 15.0);
+            ui.text(note, &goal.note, TINY, ink);
+        }
+    }
+}
+
+/// 목록 한 줄. 가진 재료는 흐리게 하고 테두리를 두른다.
+fn goal_row(ui: &Ui, area: Rect, goal: &Goal) {
+    let mut r = Rect::new(area.x, area.y, area.w, area.h - 4.0);
+    let icon = r.cut_left(33.0);
+    ui.gift(Rect::new(icon.x, r.y + 1.0, 33.0, 33.0), goal.gift, false);
+    r.cut_left(10.0);
+    let d = 27.0;
+    let parts = r.cut_right(goal.parts.len() as f32 * (d + 5.0));
+    for (i, (part, have)) in goal.parts.iter().enumerate() {
+        let x = parts.x + 5.0 + i as f32 * (d + 5.0);
+        let at = Rect::new(x, r.y + 4.0, d, d);
+        ui.gift(at, *part, *have);
+        if *have {
+            ui.pen.stroke(at, 6.0, 1.5, MINT.fade(0.8));
+        }
+    }
+    r.cut_right(6.0);
+    ui.text(Rect::new(r.x, r.y, r.w, 18.0), &goal.name, STRONG, TEXT);
+    let ink = if goal.local { YELLOW } else { DIM };
+    let ink = if goal.ready() { MINT } else { ink };
+    ui.text(Rect::new(r.x, r.y + 18.0, r.w, 16.0), &goal.note, TINY, ink);
 }
 
 /// 촘촘한 칸에 붙는 표시: 등급 색 테두리와 오른쪽 위 등급 칸.

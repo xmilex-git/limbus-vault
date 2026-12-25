@@ -99,6 +99,7 @@ pub struct Screen {
     pub floor: Option<u8>,
     pub items: Vec<Item>,
     /// 확인을 누르면 얻을 기프트. 관측에서 고른 것과 시작 키워드가 주는 것.
+    /// 상점에서는 "구매 완료"가 뜬 것.
     pub picked: Vec<GiftId>,
     /// 남은 테마팩 새로고침 횟수와 그 단추의 자리.
     pub refresh: Option<(u8, Area)>,
@@ -106,6 +107,10 @@ pub struct Screen {
     pub entry: bool,
     /// 이벤트 화면에 보이는 수감자별 정신력.
     pub sanity: [Option<i8>; 12],
+    /// 스킬 교체 화면의 수감자와 가진 스킬 개수.
+    pub skills: Option<(u8, Option<[u8; 3]>)>,
+    /// 상점에 나온 스킬 교체: 누구 것이고 어디 있는지. 산 것은 뺀다.
+    pub swap: Option<(u8, Area)>,
     /// 읽은 그림의 크기.
     pub size: (u32, u32),
 }
@@ -452,8 +457,10 @@ impl Seer {
         let picked = match kind {
             Kind::Observe => look.picked(&layout::OBSERVE_PICKS),
             Kind::StartKeyword => look.start_gifts(),
+            Kind::Shop => look.bought(&items),
             _ => Vec::new(),
         };
+        let swap = (kind == Kind::Shop).then(|| look.swap(&items)).flatten();
         Screen {
             kind,
             floor,
@@ -465,6 +472,8 @@ impl Seer {
                 Kind::Event => look.sanity(),
                 _ => [None; 12],
             },
+            skills: (kind == Kind::SkillSwap).then(|| look.skills()).flatten(),
+            swap,
             size: (frame.width, frame.height),
         }
     }
@@ -478,6 +487,8 @@ impl Screen {
             == (other.kind, other.floor, other.entry, other.size)
             && self.picked == other.picked
             && self.sanity == other.sanity
+            && self.skills == other.skills
+            && self.swap.map(|s| s.0) == other.swap.map(|s| s.0)
             && self.refresh.map(|r| r.0) == other.refresh.map(|r| r.0)
             && self.items.len() == other.items.len()
             && self
@@ -493,7 +504,10 @@ impl Screen {
             What::Pack { bonus, .. } => 1 + bonus.len(),
             _ => 1,
         };
-        self.items.iter().filter(|i| i.sure).map(of).sum()
+        let items: usize = self.items.iter().filter(|i| i.sure).map(of).sum();
+        items
+            + self.skills.map_or(0, |s| 1 + usize::from(s.1.is_some()))
+            + usize::from(self.swap.is_some())
     }
 }
 
@@ -803,6 +817,58 @@ impl Look<'_> {
                 })
             })
             .collect()
+    }
+
+    /// 이 칸에 "구매 완료"가 떠 있는지. 진한 노랑 글자가 칸을 채운다.
+    fn is_sold(&self, slot: &Slot) -> bool {
+        let piece = self.frame.crop(self.layout.area(layout::sold(slot)), 1.0);
+        let pixels = piece.pixels.as_chunks::<4>().0;
+        let lit = pixels.iter().filter(|[b, g, r, _]| {
+            let (b, g, r) = (i32::from(*b), i32::from(*g), i32::from(*r));
+            r > 200 && (90..215).contains(&g) && b < 90
+        });
+        lit.count() * 4 > pixels.len()
+    }
+
+    /// 진열대에서 이미 산 기프트.
+    fn bought(&self, items: &[Item]) -> Vec<GiftId> {
+        layout::shop()
+            .filter(|slot| self.is_sold(slot))
+            .filter_map(|slot| {
+                let area = self.layout.area(slot.frame);
+                let item = items.iter().find(|i| i.sure && i.area == area)?;
+                match item.what {
+                    What::Gift(id) => Some(id),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// 첫 칸의 "히스클리프 스킬 교체".
+    fn swap(&mut self, items: &[Item]) -> Option<(u8, Area)> {
+        let slot = layout::shop().next()?;
+        let area = self.layout.area(slot.frame);
+        if items.iter().any(|i| i.sure && i.area == area) || self.is_sold(&slot) {
+            return None;
+        }
+        let views = [(2.0, Ink::Plain), (1.6, Ink::Bright)];
+        let sinner = views.into_iter().find_map(|(zoom, ink)| {
+            let text = self.read_cells(&[slot.name], zoom, ink);
+            is_skill_swap(&text[0]).then(|| sinner_of(&text[0]))?
+        });
+        sinner.map(|s| (s, area))
+    }
+
+    /// 누구의 스킬을 바꾸는지와 지금 개수. 개수를 못 읽으면 누구인지만 안다.
+    fn skills(&mut self) -> Option<(u8, Option<[u8; 3]>)> {
+        let sinner = [0.8, 1.2, 0.6].into_iter().find_map(|zoom| {
+            let text = self.read_cells(&[layout::SWAP_TITLE], zoom, Ink::Bright);
+            sinner_of(&text[0])
+        })?;
+        let zoom = 2.0 / self.layout.scale;
+        let counts = layout::SWAP_COUNTS.map(|a| self.frame.crop(self.layout.area(a), zoom));
+        Some((sinner, crate::digits::six(&counts)))
     }
 
     fn cards(&mut self) -> Vec<Item> {
@@ -1286,6 +1352,20 @@ fn apply(ink: Ink, piece: &mut Frame) {
     for v in &mut piece.pixels {
         *v = (u32::from(*v) * 250 / top).min(255) as u8;
     }
+}
+
+/// "히스클리프 스킬 교체" → 6.
+fn sinner_of(text: &str) -> Option<u8> {
+    let key = Key::new(text);
+    let score = |i: &usize| contained(&Key::new(SINNERS[*i]), &key);
+    let best = (0..SINNERS.len()).max_by(|a, b| score(a).total_cmp(&score(b)))?;
+    // 두 글자 이름은 자모 하나만 틀려도 다른 이름이 된다.
+    let enough = if SINNERS[best].chars().count() < 3 {
+        0.99
+    } else {
+        0.75
+    };
+    (score(&best) >= enough).then_some(best as u8)
 }
 
 /// 상점의 "히스클리프 스킬 교체" 칸. 기프트가 아니다.

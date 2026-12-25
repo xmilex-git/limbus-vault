@@ -11,14 +11,14 @@ use crate::data::*;
 
 const SCHEMA: &str = "
 CREATE TABLE meta(format INTEGER, icons TEXT, notes TEXT) STRICT;
-CREATE TABLE gift(id INTEGER PRIMARY KEY, name TEXT, grade INTEGER, keyword TEXT, packs TEXT, recipe TEXT, effect TEXT) STRICT;
+CREATE TABLE gift(id INTEGER PRIMARY KEY, name TEXT, grade INTEGER, keyword TEXT, packs TEXT, recipe TEXT, effect TEXT, sold INTEGER, extreme INTEGER) STRICT;
 CREATE TABLE pack(id INTEGER PRIMARY KEY, name TEXT, kind TEXT, floors TEXT, gifts TEXT) STRICT;
 CREATE TABLE event(id INTEGER PRIMARY KEY, name TEXT, packs TEXT, first_line TEXT) STRICT;
 CREATE TABLE choice(event INTEGER, id INTEGER, step INTEGER, text TEXT, sins TEXT, need INTEGER, other INTEGER, gifts TEXT, result TEXT, fail_gifts TEXT, fail TEXT, more INTEGER, PRIMARY KEY(event, id)) STRICT, WITHOUT ROWID;
 CREATE TABLE bonus(event INTEGER, choice INTEGER, identity INTEGER, value INTEGER, PRIMARY KEY(event, choice, identity)) STRICT, WITHOUT ROWID;
 CREATE TABLE identity(id INTEGER PRIMARY KEY, title TEXT, sinner TEXT) STRICT;
 CREATE TABLE skill(identity INTEGER, slot INTEGER, sin TEXT, base INTEGER, coin INTEGER, coins INTEGER, base3 INTEGER, coin3 INTEGER, coins3 INTEGER, PRIMARY KEY(identity, slot)) STRICT, WITHOUT ROWID;
-CREATE TABLE guide(id INTEGER PRIMARY KEY, deck TEXT, level TEXT, keywords TEXT, start_keyword TEXT, start_gifts TEXT) STRICT;
+CREATE TABLE guide(id INTEGER PRIMARY KEY, deck TEXT, level TEXT, keywords TEXT, start_keyword TEXT, start_gifts TEXT, fuse_all INTEGER, buy_all INTEGER) STRICT;
 CREATE TABLE guide_note(guide INTEGER, text TEXT) STRICT;
 CREATE TABLE guide_member(guide INTEGER, identity INTEGER, skill TEXT, bench INTEGER, core INTEGER) STRICT;
 CREATE TABLE guide_plan(guide INTEGER, name TEXT, observe TEXT, why TEXT) STRICT;
@@ -82,7 +82,9 @@ pub fn save(data: &Data) -> Got<Vec<u8>> {
                 g.keyword,
                 joined(&g.packs),
                 joined(&g.recipe),
-                g.effect
+                g.effect,
+                g.sold,
+                g.extreme
             ],
         )?;
     }
@@ -162,7 +164,9 @@ pub fn save(data: &Data) -> Got<Vec<u8>> {
                 g.level,
                 joined(&g.keywords),
                 g.start_keyword,
-                joined(&g.start_gifts)
+                joined(&g.start_gifts),
+                g.fuse_all,
+                g.buy_all
             ],
         )?;
         for text in &g.notes {
@@ -251,7 +255,7 @@ fn read(db: &Connection, version: String) -> Result<Data, LoadError> {
     }
     let gifts = all(
         db,
-        "SELECT name, grade, keyword, packs, recipe, effect FROM gift ORDER BY id",
+        "SELECT name, grade, keyword, packs, recipe, effect, sold, extreme FROM gift ORDER BY id",
         [],
         |r| {
             Ok(Gift {
@@ -261,6 +265,8 @@ fn read(db: &Connection, version: String) -> Result<Data, LoadError> {
                 packs: list(r, 3)?,
                 recipe: list(r, 4)?,
                 effect: r.get(5)?,
+                sold: r.get(6)?,
+                extreme: r.get(7)?,
             })
         },
     )?;
@@ -398,7 +404,7 @@ fn read(db: &Connection, version: String) -> Result<Data, LoadError> {
     }
     let mut guides = all(
         db,
-        "SELECT deck, level, keywords, start_keyword, start_gifts FROM guide ORDER BY id",
+        "SELECT deck, level, keywords, start_keyword, start_gifts, fuse_all, buy_all FROM guide ORDER BY id",
         [],
         |r| {
             Ok(Guide {
@@ -417,6 +423,8 @@ fn read(db: &Connection, version: String) -> Result<Data, LoadError> {
                 avoid_gifts: Vec::new(),
                 avoid_crafts: Vec::new(),
                 answers: Vec::new(),
+                fuse_all: r.get(5)?,
+                buy_all: r.get(6)?,
             })
         },
     )?;

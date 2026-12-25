@@ -4,6 +4,9 @@ deck = "정통 화진덱"
 level = "15층"
 core = ["거미집 엄지 아비 로쟈", "새벽 사무소 해결사 파우스트", "새벽 사무소 대표 그레고르", "새벽 사무소 해결사 싱클레어"]
 keywords = ["화상", "진동"]
+# 원글에 합성 표시 없음
+fuse = "listed"
+buy = "all"
 start_keyword = ""
 start_gifts = []
 notes = [

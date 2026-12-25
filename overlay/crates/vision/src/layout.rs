@@ -72,6 +72,29 @@ pub fn shop() -> impl Iterator<Item = Slot> {
     })
 }
 
+/// 진열대에서 팔린 칸에 뜨는 "구매 완료"의 자리.
+pub fn sold(slot: &Slot) -> Area {
+    let f = slot.frame;
+    Area::new(f.x + 18, f.y - 14, f.width - 36, 32)
+}
+/// 상점 왼쪽 텔레비전. 그림뿐이라 덮어도 된다.
+pub const SHOP_PICTURE: Area = Area::new(252, 262, 656, 398);
+
+/// 스킬 교체 화면의 "○○ 스킬 교체".
+pub const SWAP_TITLE: Area = Area::new(440, 200, 700, 80);
+/// "SKILL 1x3"의 끝 숫자 셋.
+pub const SWAP_COUNTS: [Area; 3] = [
+    Area::new(1342, 229, 20, 41),
+    Area::new(1498, 229, 20, 41),
+    Area::new(1653, 229, 20, 41),
+];
+/// 교체 카드 셋: 1→2, 2→3, 1→3.
+pub const SWAP_CARDS: [Area; 3] = [
+    Area::new(322, 366, 606, 604),
+    Area::new(975, 366, 606, 604),
+    Area::new(1626, 366, 606, 604),
+];
+
 /// 카드가 `n`장일 때의 홀짝에 맞는 자리들. 실제로 몇 장인지는 읽어 봐야 안다.
 pub fn cards(even: bool) -> impl Iterator<Item = Slot> {
     let count = if even { 4 } else { 3 };

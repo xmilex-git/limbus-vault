@@ -4,6 +4,9 @@ deck = "거미집의 검 료슈 1인클"
 level = "15층"
 core = ["거미집의 검 료슈"]
 keywords = ["화상", "출혈", "호흡", "참격"]
+# 혼자 남는 덱이라 「5인 이상」 조건 4단계는 꺼짐
+fuse = "listed"
+buy = "listed"
 start_keyword = "호흡"
 start_gifts = ["물부리", "돌무덤", "낡은 목각 인형"]
 notes = [

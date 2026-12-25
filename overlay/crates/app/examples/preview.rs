@@ -52,6 +52,13 @@ fn main() {
     for g in args.get(5).iter().flat_map(|a| a.split(';')) {
         progress.owned.extend(data.gift_id(g));
     }
+    if let Some(id) = std::env::var("PACK").ok().and_then(|p| data.pack_id(&p)) {
+        progress.visited.push((progress.floor, id));
+    }
+    if screen.kind == vision::screen::Kind::Shop {
+        progress.owned.extend(&screen.picked);
+    }
+    println!("{:?} {:?} {:?}", screen.picked, screen.skills, screen.swap);
     let mut offered = Vec::new();
     for item in &screen.items {
         match item.what {
@@ -71,6 +78,7 @@ fn main() {
         marks::Tips::read(&screen, &advisor, left.or(screen.refresh.map(|r| r.0)))
     });
     println!("{:?} {:?}", screen.kind, screen.floor);
+    println!("{:?}", tips.as_ref().and_then(|t| t.say.as_ref()));
     for t in tips.iter().flat_map(|t| &t.list) {
         println!("{:?}\t{}\t{}", t.look, t.name, t.why);
     }

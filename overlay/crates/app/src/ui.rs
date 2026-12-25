@@ -83,6 +83,8 @@ pub enum Act {
     Zoom(u16),
     Unzoom,
     Plan(u8),
+    /// 덱 키워드 4단계를 전부 합성할지, 공략 것만 할지.
+    FuseAll(bool),
     FloorDown,
     FloorUp,
     Toggle(GiftId),

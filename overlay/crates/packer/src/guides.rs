@@ -15,6 +15,8 @@ struct File {
     level: String,
     core: Vec<String>,
     keywords: Vec<String>,
+    fuse: Range,
+    buy: Range,
     #[serde(default)]
     start_keyword: String,
     #[serde(default)]
@@ -36,6 +38,14 @@ struct File {
     avoid_craft: Vec<Craft>,
     #[serde(default)]
     event: Vec<Event>,
+}
+
+/// 덱 키워드 것을 다 챙기는지, 공략에 적힌 것만 챙기는지.
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Range {
+    All,
+    Listed,
 }
 
 #[derive(Deserialize)]
@@ -158,7 +168,7 @@ impl Check<'_> {
     }
 }
 
-fn flag(on: bool) -> &'static str {
+pub fn flag(on: bool) -> &'static str {
     if on { "1" } else { "" }
 }
 
@@ -219,11 +229,13 @@ fn one(file: File, body: &mut String, mut check: Check) {
 
     let start = check.gifts(&file.start_gifts);
     line(format!(
-        "D\t{}\t{}\t{}\t{}\t{start}",
+        "D\t{}\t{}\t{}\t{}\t{start}\t{}\t{}",
         file.deck,
         file.level,
         file.keywords.join(";"),
-        file.start_keyword
+        file.start_keyword,
+        flag(file.fuse == Range::All),
+        flag(file.buy == Range::All)
     ));
     for n in &file.notes {
         line(format!("N\t{}", spoken(n)));
@@ -236,6 +248,10 @@ fn one(file: File, body: &mut String, mut check: Check) {
     for m in &file.member {
         if !check.names.has_identity(&m.name) {
             check.bad(format_args!("모르는 인격 「{}」", m.name));
+        }
+        let sum: Option<u32> = m.skill.split('-').map(|n| n.parse::<u32>().ok()).sum();
+        if !m.skill.is_empty() && (sum != Some(6) || m.skill.split('-').count() != 3) {
+            check.bad(format_args!("스킬 구성이 여섯 개가 아님 「{}」", m.skill));
         }
         line(format!(
             "M\t{}\t{}\t{}\t{}",
@@ -326,6 +342,12 @@ fn one(file: File, body: &mut String, mut check: Check) {
             )),
         }
     }
+}
+
+/// 공략 파일의 칸이 빠졌거나 모르는 칸이 있으면 그 까닭.
+#[cfg(test)]
+pub fn unreadable(text: &str) -> Option<String> {
+    toml::from_str::<File>(text).err().map(|e| e.to_string())
 }
 
 /// 파일 이름에 못 써서 바꿔 둔 쌍점을 읽는 글에서는 되돌린다.

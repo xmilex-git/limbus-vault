@@ -1,0 +1,87 @@
+# <덱> - <난이도> 앱용 공략. 설명은 림버스/공략/<덱> - <난이도>.md, 쓰는 법은 .claude/skills/limbus-guide/앱 등록.md
+format = 1
+deck = "<덱>"
+level = "15층"
+core = ["<핵심 인격 공식명>"]
+# 화면에서 살 키워드. 원글이 챙기라고 하면 참격·관통·타격도
+keywords = ["<키워드>"]
+# <fuse와 buy를 이렇게 정한 까닭과 근거>
+fuse = "listed"
+buy = "all"
+start_keyword = "<키워드>"
+start_gifts = ["<공식명>"]
+notes = [
+  "<운영 메모. 음슴체 한 줄>",
+]
+
+# 출전 인격부터 순서대로. 스킬 구성은 S1-S2-S3, 합 6
+[[member]]
+name = "<인격 공식명>"
+skill = "1-0-5"
+
+[[member]]
+name = "<대기 인격 공식명>"
+bench = true
+
+[[plan]]
+name = "기본"
+observe = ["<기프트>", "<기프트>", "<기프트>"]
+why = ""
+
+# 1층: 특정 기프트가 떠야 하면 need
+[[pack]]
+floors = [1]
+best = 1
+names = []
+any = true
+gifts = ["<노릴 기프트>"]
+need = ["<이 중 하나는 떠야 하는 기프트>"]
+why = "<안 뜨면 어떻게 할지>"
+
+# 2~15층을 빠짐없이. 팩 하나에 칸 하나
+[[pack]]
+floors = [2, 3]
+best = 2
+names = ["<테마팩>"]
+gifts = ["<노릴 기프트>"]
+why = ""
+
+[[pack]]
+floors = [2]
+best = 2
+names = ["<대체 팩>"]
+spare = true
+why = "<언제 대신 가는지>"
+
+[[avoid_pack]]
+name = "<지뢰 팩>"
+floors = [1, 2, 3, 4, 5]
+why = "<까닭>"
+
+[[gift]]
+name = "<필수 기프트>"
+must = true
+why = "<효과 먼저>"
+
+[[gift]]
+name = "<노릴 기프트>"
+why = ""
+
+[[craft]]
+to = "<완성 기프트>"
+must = true
+why = "<효과 먼저>"
+
+[[avoid]]
+gifts = ["<먹지 말 것>"]
+why = "<까닭>"
+
+[[avoid_craft]]
+to = "<만들지 말 것>"
+why = "<까닭>"
+
+[[event]]
+name = "<이벤트>"
+step = 1
+pick = "<선택지 앞부분>"
+why = "<까닭>"
