@@ -159,6 +159,20 @@ cargo run --release -p packer
 
 Rust stable(`rustup`)과 Visual Studio 2022 Build Tools(MSVC x64, Windows 11 SDK) 필요.
 
+자주 쓰는 명령은 저장소 뿌리의 [justfile](../justfile)에 모아 둠. [just](https://github.com/casey/just)를 깔면(`winget install Casey.Just`) 저장소 어디서든 씀.
+
+| 명령 | 하는 일 |
+| --- | --- |
+| `just` | 레시피 목록 |
+| `just run` | 빌드하고 실행. 켜져 있으면 `just restart` |
+| `just new` | 켜 둔 앱은 그대로 두고 `mephistopheles-new.exe`만 새것으로 바꿈 |
+| `just check` | 커밋 전 확인: 모양, clippy, 시험 |
+| `just pack` | 공략·표를 앱용 묶음으로 만듦 |
+| `just gaps 르누아르` | 공략에서 비어 있는 칸 |
+| `just preview`, `just replay`, `just snap` | 캡처에 추천 그려 보기, 정답률 재기, 게임 화면 찍기 |
+
+`just` 없이는:
+
 ```powershell
 cargo build --release -p app
 ```
