@@ -6,6 +6,7 @@ use guide::data::{Data, GiftId, PackId, SINNERS};
 use guide::names::{Index, Key, Match, contained, similarity};
 use guide::trial::Trial;
 
+use crate::card::Cards;
 use crate::frame::{Area, Frame, Line};
 use crate::icon::{self, Icons};
 use crate::layout::{self, Layout, Slot};
@@ -150,6 +151,7 @@ pub struct Seer {
     /// 기프트 등급.
     grades: Vec<u8>,
     packs: Index,
+    cards: Cards,
     /// 팩마다 이름 뒤에 「BokGak」이 더 붙은 짝.
     bokgak: Vec<Option<PackId>>,
     identities: Vec<(u8, Key)>,
@@ -382,6 +384,10 @@ impl Seer {
             gifts: Index::new(data.gifts.iter().map(|g| g.name.as_str())),
             grades: data.gifts.iter().map(|g| g.grade).collect(),
             packs: Index::new(data.packs.iter().map(|p| p.name.as_str())),
+            cards: Cards::built_in(|name| {
+                let at = data.packs.iter().position(|p| p.name == name)?;
+                Some(at as PackId)
+            }),
             bokgak: (0..data.packs.len())
                 .map(|i| data.bokgak(i as PackId))
                 .collect(),
@@ -1188,6 +1194,7 @@ impl Look<'_> {
         })
     }
 
+    /// 카드 그림으로 먼저 알아보고, 그림으로 모르는 것만 이름을 읽는다.
     /// 「BokGak」이 붙은 카드는 꼬리를 떼고 읽어 짝이 있는 이름 중에서만 찾는다.
     /// 영문 꼬리와 같이 읽으면 한글까지 흐려진다.
     fn pack_names(
@@ -1198,12 +1205,35 @@ impl Look<'_> {
         size: f32,
     ) -> Vec<Option<(Match, String)>> {
         let seer = self.seer;
+        // 이름을 읽어야 하는 카드마다 그림이 닮은 팩들.
+        let mut families: Vec<Option<Vec<u16>>> = Vec::new();
         let red: Vec<Option<(Match, String)>> = slots
-            .iter()
+            .iter_mut()
             .map(|slot| {
+                let top = Area::new(slot.frame.x + slot.frame.width / 2, slot.frame.y, 0, 0);
+                let hook = self.layout.area(top);
+                let hook = (hook.x as f32, hook.y as f32);
+                let alike = seer.cards.find(self.frame, hook, size * self.layout.scale);
+                if let Some(id) = alike.sure() {
+                    let (score, next) = (alike.ranked[0].0, alike.ranked[1].0);
+                    let margin = score - next;
+                    return Some((Match { id, score, margin }, String::new()));
+                }
+                if alike.extreme {
+                    slot.name.y += (layout::EXTREME_NAME as f32 * size) as i32;
+                }
                 let y = y(slot);
-                self.short_pack(slot, y, size, false)
-                    .or_else(|| self.short_pack(slot, y, size, true))
+                let family = alike.family();
+                let short = match family {
+                    Some(_) => None,
+                    None => self
+                        .short_pack(slot, y, size, false)
+                        .or_else(|| self.short_pack(slot, y, size, true)),
+                };
+                if short.is_none() {
+                    families.push(family);
+                }
+                short
             })
             .collect();
         let mut known = red.iter().map(Option::is_some);
@@ -1216,9 +1246,10 @@ impl Look<'_> {
             }
         }
         let twin = |id: u16| seer.bokgak[usize::from(id)];
-        let find = |i: usize, t: &str| match tailed[i] {
-            false => seer.packs.find(t),
-            true => {
+        let find = |i: usize, t: &str| match (&families[i], tailed[i]) {
+            (Some(family), _) => seer.packs.find_in(t, |id| family.contains(&id)),
+            (None, false) => seer.packs.find(t),
+            (None, true) => {
                 let m = seer.packs.find_in(t, |id| twin(id).is_some())?;
                 Some(Match {
                     id: twin(m.id)?,

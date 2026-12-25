@@ -135,6 +135,9 @@ pub fn pack_middle(pack: &Slot) -> i32 {
     pack.name.y + 53
 }
 
+/// 익스트림 팩은 틀이 커서 이름이 이만큼 더 아래에 있다.
+pub const EXTREME_NAME: i32 = 52;
+
 /// 테마팩 이름 한 줄. 위의 영문 장식을 뺀 자리다.
 pub fn pack_line(pack: &Slot) -> Area {
     Area::new(pack.name.x, pack.name.y + 22, pack.name.width, 64)
