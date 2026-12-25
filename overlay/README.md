@@ -86,7 +86,8 @@ cargo run --release -p packer
 - 없는 공식명, 빈 조합식, 깨진 링크가 있으면 전부 적고 실패함
 - `-- --check`는 `pack/`이 최신인지만 봄
 - 앱은 켤 때 GitHub `main`의 `overlay/pack/`을 받아 봄. 실패하면 마지막 것, 그것도 없으면 실행 파일에 든 것 사용
-- GitHub에서는 [overlay-pack](../.github/workflows/overlay-pack.yml) 작업이 보관함이 바뀔 때마다 `pack/`을 다시 만들어 **자동으로 커밋**함
+- GitHub에서는 [overlay-pack](../.github/workflows/overlay-pack.yml) 작업이 보관함이 바뀔 때마다 `pack/`을 다시 만들어 **자동으로 커밋**함. push한 뒤에는 `git pull` 필요
+- 그림을 줄일 때 반올림이 운영체제마다 조금 달라서, Windows에서 묶어 올려도 GitHub가 한 번 더 커밋할 수 있음. 내용은 같음
 
 ### 앱용 공략 파일
 
