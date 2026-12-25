@@ -220,7 +220,7 @@ fn bend(p: &Pane, at: (f32, f32), band: f32) -> Lens {
 }
 
 /// 가로로 `r`칸씩 평균 내고, 가로세로를 바꿔 `to`에 쓴다.
-fn blur_and_turn(from: &[u32], to: &mut [u32], (w, h): (usize, usize), r: usize) {
+pub(crate) fn blur_and_turn(from: &[u32], to: &mut [u32], (w, h): (usize, usize), r: usize) {
     let count = (2 * r + 1) as u32;
     let part = |c: u32, shift: u32| c >> shift & 255;
     for (y, row) in from.chunks_exact(w).enumerate() {

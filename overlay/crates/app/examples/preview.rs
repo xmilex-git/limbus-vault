@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use app::hoops::Hoops;
 use app::{marks, panel, ui};
 use guide::advise::{Advisor, suggest};
 use guide::progress::Progress;
@@ -99,6 +100,21 @@ fn main() {
                 plan.paint(&ui::Ui::new(pen, &icons, None), tips);
             })
             .unwrap();
+        if let Some(mut hoops) = Hoops::new(marks::hoops(tips, size), size) {
+            hoops.set_back(&picture);
+            let start = std::time::Instant::now();
+            for i in 0..50 {
+                hoops.paint(i as f32);
+            }
+            println!(
+                "유리 고리 {:?} 한 장 {:?}",
+                hoops.area,
+                start.elapsed() / 50
+            );
+            let time = std::env::var("TIME").ok().and_then(|t| t.parse().ok());
+            let glass = hoops.paint(time.unwrap_or(0.0)).frame();
+            blend(&mut picture, &glass, hoops.area.x, hoops.area.y);
+        }
         blend(&mut picture, &canvas.frame(), plan.area.x, plan.area.y);
     }
 

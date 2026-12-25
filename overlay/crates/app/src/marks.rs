@@ -61,6 +61,10 @@ impl Look {
             _ => None,
         }
     }
+    /// 고르라고 권하는 것. 유리 고리를 두른다.
+    pub fn is_wanted(self) -> bool {
+        matches!(self, Self::Pick { .. } | Self::Press)
+    }
     /// 이것 때문에 이 화면에 온 것이다. 멀리서도 보이게 그린다.
     fn vital(self) -> bool {
         matches!(
@@ -106,6 +110,72 @@ fn safety_color(s: Safety) -> Color {
     }
 }
 
+/// 한 사람의 스킬을 어디까지 어떤 순서로 바꿀지.
+#[derive(Clone, PartialEq, Debug)]
+pub struct SkillPlan {
+    pub name: &'static str,
+    /// 못 읽었으면 `None`.
+    pub now: Option<[u8; 3]>,
+    /// 공략에 없으면 `None`.
+    pub goal: Option<[u8; 3]>,
+    /// 고를 카드([`SWAPS`]의 번호)와 횟수. 먼저 할 것부터.
+    pub steps: Vec<(usize, u8)>,
+    pub cost: u32,
+}
+
+impl SkillPlan {
+    fn read(screen: &Screen, advisor: &Advisor) -> Option<Self> {
+        let (sinner, now) = screen.skills?;
+        let sinner = sinner?;
+        let goal = advisor.skill_goal(sinner);
+        let need = now.zip(goal).map_or([0; 3], |(n, g)| swaps(n, g));
+        // 한 번에 3스킬로 가는 것부터.
+        let order = [2, 1, 0].into_iter();
+        Some(Self {
+            name: guide::data::SINNERS[usize::from(sinner)],
+            now,
+            goal,
+            steps: order
+                .filter(|i| need[*i] > 0)
+                .map(|i| (i, need[i]))
+                .collect(),
+            cost: price(need),
+        })
+    }
+
+    fn total(&self) -> u8 {
+        self.steps.iter().map(|s| s.1).sum()
+    }
+
+    /// 할 일 한 줄.
+    fn todo(&self) -> String {
+        let Some(goal) = self.goal else {
+            return "공략에 스킬 구성 없음".into();
+        };
+        match self.now {
+            None => "지금 개수 못 읽음".into(),
+            Some(now) if now == goal => "완성. 교체 필요 없음".into(),
+            Some(_) if self.steps.is_empty() => "목표보다 높음. 교체 필요 없음".into(),
+            Some(_) => {
+                let steps: Vec<String> = self
+                    .steps
+                    .iter()
+                    .map(|(i, n)| format!("{}→{} {n}번", SWAPS[*i].from, SWAPS[*i].to))
+                    .collect();
+                steps.join(", ")
+            }
+        }
+    }
+}
+
+/// 교체 횟수마다 드는 코스트의 합.
+fn price(n: [u8; 3]) -> u32 {
+    let each = SWAP_PRICES.iter().zip(n);
+    each.map(|(p, n)| p * u32::from(n)).sum()
+}
+
+const SWAP_PRICES: [u32; 3] = [45, 75, 120];
+
 /// 화면 하나에 대한 의견들. 추천이 좋은 것부터, 그다음 나머지.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Tips {
@@ -115,6 +185,10 @@ pub struct Tips {
     pub say: Option<String>,
     /// 상점에 같이 띄울, 아직 없는 4단계 기프트.
     pub goals: Vec<Goal>,
+    /// 스킬 교체 화면에 같이 띄울 목표.
+    pub skill: Option<SkillPlan>,
+    /// 추천이 돋보이게 어둡게 덮을 자리. 고르지 않을 시작 키워드들이다.
+    pub shade: Vec<Area>,
 }
 
 impl Tips {
@@ -184,23 +258,33 @@ impl Tips {
             }
             list.push(tip);
         }
+        let skill = SkillPlan::read(screen, advisor);
         let (press, say) = match screen.kind {
             Kind::Observe => observe(screen, advisor),
             Kind::Packs => hunt(screen, advisor, left),
             Kind::Shop => (swap_offer(screen, advisor), shopping(&list, advisor)),
             Kind::SkillSwap => {
-                let (tips, say) = exchange(screen, advisor);
+                let (tips, say) = exchange(screen, skill.as_ref());
                 list.extend(tips);
                 (None, Some(say))
             }
             _ => (None, None),
         };
         list.extend(press);
+        let wanted = |a: &Area| list.iter().any(|t| t.area == *a);
+        let shade = if screen.kind == Kind::StartKeyword && !list.is_empty() {
+            let areas = screen.items.iter().map(|i| i.area);
+            areas.filter(|a| !wanted(a)).collect()
+        } else {
+            Vec::new()
+        };
         Self {
             kind: screen.kind,
             list,
             say,
             goals: if every { advisor.goals() } else { Vec::new() },
+            skill,
+            shade,
         }
     }
 
@@ -283,31 +367,21 @@ fn swap_offer(screen: &Screen, advisor: &Advisor) -> Option<Tip> {
 }
 
 /// 스킬 교체 화면: 카드 셋 중 무엇을 고를지.
-fn exchange(screen: &Screen, advisor: &Advisor) -> (Vec<Tip>, String) {
-    let Some((sinner, now)) = screen.skills else {
-        return (Vec::new(), "스킬 개수 확인 중".into());
+fn exchange(screen: &Screen, plan: Option<&SkillPlan>) -> (Vec<Tip>, String) {
+    let Some(plan) = plan else {
+        return (Vec::new(), "누구 스킬인지 확인 중".into());
     };
-    let name = guide::data::SINNERS[usize::from(sinner)];
-    let Some(goal) = advisor.skill_goal(sinner) else {
-        let say = format!("{name}: 공략에 스킬 구성 없음");
-        return (Vec::new(), say);
+    let name = plan.name;
+    let Some(goal) = plan.goal else {
+        return (Vec::new(), format!("{name}: {}", plan.todo()));
     };
-    let Some(now) = now else {
-        let say = format!("{name} 목표 {}. 지금 개수 못 읽음", counts(goal));
+    let Some(now) = plan.now else {
+        let say = format!("{name} 목표 {}. {}", counts(goal), plan.todo());
         return (Vec::new(), say);
     };
     let need = swaps(now, goal);
-    let total: u8 = need.iter().sum();
     let layout = Layout::new(screen.size.0, screen.size.1);
-    let price = |n: [u8; 3]| {
-        [45, 75, 120]
-            .iter()
-            .zip(n)
-            .map(|(p, n)| p * u32::from(n))
-            .sum::<u32>()
-    };
-    // 한 번에 3스킬로 가는 것부터.
-    let first = [2, 1, 0].into_iter().find(|i| need[*i] > 0);
+    let first = plan.steps.first().map(|s| s.0);
     let mut tips = Vec::new();
     for (i, swap) in SWAPS.into_iter().enumerate() {
         let after = (now[usize::from(swap.from) - 1] > 0).then(|| swap.after(now));
@@ -318,7 +392,7 @@ fn exchange(screen: &Screen, advisor: &Advisor) -> (Vec<Tip>, String) {
             for (s, n) in SWAPS.into_iter().zip(left) {
                 (0..n).for_each(|_| end = s.after(end));
             }
-            end == goal && price(left) + [45, 75, 120][i] == price(need)
+            end == goal && price(left) + SWAP_PRICES[i] == price(need)
         });
         let after = after.map_or(String::new(), |a| {
             format!("{} → {}", counts(now), counts(a))
@@ -328,16 +402,13 @@ fn exchange(screen: &Screen, advisor: &Advisor) -> (Vec<Tip>, String) {
                 tier: Tier::S,
                 best: true,
             };
-            (
-                look,
-                format!("{after}. 목표 {}까지 {total}번", counts(goal)),
-            )
+            (look, format!("먼저 {}번. {after}", need[i]))
         } else if need[i] > 0 {
             let look = Look::Pick {
                 tier: Tier::A,
                 best: false,
             };
-            (look, format!("{after}. 이것도 {}번 필요", need[i]))
+            (look, format!("그다음 {}번. {after}", need[i]))
         } else if same {
             (Look::Extra, format!("{after}. 코스트 모자랄 때 나눠서"))
         } else {
@@ -353,23 +424,7 @@ fn exchange(screen: &Screen, advisor: &Advisor) -> (Vec<Tip>, String) {
             safety: None,
         });
     }
-    let steps: Vec<String> = [2, 1, 0]
-        .into_iter()
-        .filter(|i| need[*i] > 0)
-        .map(|i| format!("{}→{} {}번", SWAPS[i].from, SWAPS[i].to, need[i]))
-        .collect();
-    let say = if now == goal {
-        format!("{name} {} 완성. 교체 필요 없음", counts(goal))
-    } else if steps.is_empty() {
-        format!("{name} {}. 목표 {}보다 높음", counts(now), counts(goal))
-    } else {
-        format!(
-            "{name} {} → {}: {}",
-            counts(now),
-            counts(goal),
-            steps.join(", ")
-        )
-    };
+    let say = format!("{name} 목표 {}. {}", counts(goal), plan.todo());
     tips.sort_by_key(|t| match t.look {
         Look::Pick { best: true, .. } => 0,
         Look::Pick { .. } => 1,
@@ -738,7 +793,8 @@ fn band(kind: Kind, spot: Spot, item: Rect, game: Rect, tall: f32) -> Option<Rec
         Spot::Usual => {}
     }
     let r = match kind {
-        Kind::Cards => Rect::new(item.x, item.y - tall - 8.0, item.w, tall),
+        // 그 사이로 유리 고리가 지나간다.
+        Kind::Cards => Rect::new(item.x, item.y - tall - 26.0, item.w, tall),
         // 바로 밑의 클리어 보너스 줄 아래.
         Kind::Packs => Rect::new(item.x, item.y + item.h * 1.235, item.w, tall),
         // 선택지 글 바로 아래부터 다음 선택지의 글 위까지.
@@ -778,6 +834,8 @@ pub struct Plan {
     bands: Vec<Option<Rect>>,
     /// 없는 4단계 목록.
     board: Option<Rect>,
+    /// 스킬 교체 목표.
+    goal: Option<Rect>,
 }
 
 /// 무엇을 어디에 그릴지 정한다. 그릴 것이 없으면 `None`.
@@ -808,7 +866,11 @@ pub fn plan(tips: &Tips, game: (i32, i32)) -> Option<Plan> {
     // 테두리를 두르는 것은 그 자리까지, 띠만 있는 것은 띠만.
     let boxes = tips.list.iter().zip(&bands).flat_map(|(t, b)| {
         let ring = b.is_none() || framed(tips.kind, t);
-        [ring.then(|| rect(t.area, s)), *b]
+        let glass = t.look.is_wanted().then(|| {
+            let r = around(tips.kind, t, s);
+            r.inset(-reach(shape(r).0))
+        });
+        [ring.then(|| rect(t.area, s)), *b, glass]
     });
     let board = (!tips.goals.is_empty()).then(|| {
         let whole = Layout::new(game.0 as u32, game.1 as u32).area(layout::SHOP_PICTURE);
@@ -817,10 +879,15 @@ pub fn plan(tips: &Tips, game: (i32, i32)) -> Option<Plan> {
         let h = BOARD_HEAD + rows as f32 * BOARD_ROW + grid as f32 * BOARD_CELL + 6.0;
         Rect { h, ..r }
     });
+    let goal = tips.skill.as_ref().map(|_| {
+        let layout = Layout::new(game.0 as u32, game.1 as u32);
+        rect(layout.area(layout::SWAP_SPARE), s)
+    });
     let bounds = boxes
-        .chain([board])
+        .chain([board, goal])
         .flatten()
         .map(|r| r.inset(-14.0))
+        .chain(tips.shade.iter().map(|a| rect(*a, s)))
         .reduce(|a, b| {
             let (x, y) = (a.x.min(b.x), a.y.min(b.y));
             Rect::new(
@@ -841,7 +908,72 @@ pub fn plan(tips: &Tips, game: (i32, i32)) -> Option<Plan> {
         s,
         bands,
         board,
+        goal,
     })
+}
+
+/// 유리 고리가 지나는 자리 (점). 글씨를 안 가리게 비켜 간다.
+fn around(kind: Kind, tip: &Tip, s: f32) -> Rect {
+    let r = rect(tip.area, s);
+    let up = match kind {
+        _ if tip.look == Look::Press => return r.inset(-3.0),
+        // 카드 위쪽 가장자리에 걸친 "획득 E.G.O 기프트".
+        Kind::Cards => r.h * 0.02,
+        // 카드 위쪽 가장자리에 걸친 제목.
+        Kind::SkillSwap => r.h * 0.075,
+        _ => 0.0,
+    };
+    // 스킬 교체 카드는 오른쪽 끝까지 값이 적혀 있다.
+    let out = if kind == Kind::SkillSwap {
+        r.w * 0.012
+    } else {
+        0.0
+    };
+    Rect::new(r.x - out, r.y - up, r.w + out * 2.0, r.h + up)
+}
+
+/// 고리의 관 반지름과 모서리 반지름. 작은 칸일수록 얇다.
+fn shape(r: Rect) -> (f32, f32) {
+    let small = r.w.min(r.h);
+    (
+        (small * 0.044).clamp(3.0, 11.0),
+        (small * 0.07).clamp(8.0, 18.0),
+    )
+}
+
+/// 고리 한가운데에서 번지는 빛의 끝까지.
+fn reach(tube: f32) -> f32 {
+    tube * 2.6 + 3.0
+}
+
+/// 유리 고리의 창 자리와, 그 안에서 고리가 지나는 네모, 모서리 반지름, 관의 반지름 (픽셀).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Hoop {
+    pub area: Area,
+    pub ring: Rect,
+    pub radius: f32,
+    pub tube: f32,
+}
+
+/// 추천마다 두를 고리.
+pub fn hoops(tips: &Tips, game: (i32, i32)) -> Vec<Hoop> {
+    let s = scale(game.0);
+    let wanted = tips.list.iter().filter(|t| t.look.is_wanted());
+    let hoops = wanted.map(|t| {
+        let r = around(tips.kind, t, s);
+        let (tube, curve) = shape(r);
+        // 유리에 비칠 둘레까지 넉넉히.
+        let room = tube * s * 2.0 + 2.0;
+        let (x, y) = ((r.x * s - room).floor(), (r.y * s - room).floor());
+        let size = |v: f32| (v * s + 2.0 * room).ceil() as i32 + 1;
+        Hoop {
+            area: Area::new(x as i32, y as i32, size(r.w), size(r.h)),
+            ring: Rect::new(r.x * s - x, r.y * s - y, r.w * s, r.h * s),
+            radius: curve * s,
+            tube: tube * s,
+        }
+    });
+    hoops.collect()
 }
 
 impl Plan {
@@ -853,12 +985,17 @@ impl Plan {
         let s = self.s;
         let (dx, dy) = (-(self.area.x as f32) / s, -(self.area.y as f32) / s);
         let sought = tips.list.iter().any(|t| t.look.vital());
+        for a in &tips.shade {
+            let r = rect(*a, s).moved(dx, dy);
+            ui.pen.fill(r, 14.0, Color(0, 0.6));
+        }
         for (tip, band) in tips.list.iter().zip(&self.bands) {
             let area = rect(tip.area, s).moved(dx, dy);
             if tips.kind == Kind::Packs && tip.spot == Spot::Usual {
                 pack(ui, area, tip, sought);
-            } else if tip.look == Look::Press {
-                ring(ui, area.inset(-3.0), 9.0, MINT);
+            }
+            if tip.look.is_wanted() {
+                halo(ui, around(tips.kind, tip, s).moved(dx, dy), tip.look);
             }
             if tips.kind == Kind::Shop {
                 if tip.look != Look::Plain {
@@ -869,6 +1006,10 @@ impl Plan {
                 }
                 continue;
             }
+            if tips.kind == Kind::StartKeyword && tip.look.is_wanted() {
+                banner(ui, area);
+                continue;
+            }
             match band {
                 Some(r) => strip(ui, r.moved(dx, dy), tip),
                 None => corner(ui, area, tip),
@@ -876,6 +1017,9 @@ impl Plan {
         }
         if let Some(r) = self.board {
             board(ui, r.moved(dx, dy), tips);
+        }
+        if let (Some(r), Some(plan)) = (self.goal, &tips.skill) {
+            skill_goal(ui, r.moved(dx, dy), plan);
         }
     }
 }
@@ -892,6 +1036,32 @@ fn ring(ui: &Ui, area: Rect, radius: f32, color: Color) {
             .stroke(area.inset(-out), radius + out, width, color.fade(by));
     }
     ui.pen.stroke(area.inset(1.0), radius, 4.0, color);
+}
+
+/// 유리 고리 바깥으로 번지는 빛. 고리는 다른 창([`hoops`])에서 움직인다.
+fn halo(ui: &Ui, area: Rect, look: Look) {
+    let color = match look {
+        Look::Pick { best: false, .. } => look.color(),
+        _ => MINT,
+    };
+    let (tube, curve) = shape(area);
+    let steps = (tube as usize).max(4);
+    let step = (reach(tube) - tube) / steps as f32;
+    for i in 0..steps {
+        let out = tube + (i as f32 + 0.5) * step;
+        let by = (1.0 - i as f32 / steps as f32).powi(2) * 0.55;
+        // 겹치는 곳에 줄이 생기지 않게 조금 넓게 긋는다.
+        ui.pen
+            .stroke(area.inset(-out), curve + out, step + 0.4, color.fade(by));
+    }
+}
+
+/// 시작 키워드 칸 위에 걸치는 이름표.
+fn banner(ui: &Ui, area: Rect) {
+    let w = ui.pen.measure("추천", TITLE, 200.0).0 + 34.0;
+    let tag = Rect::new(area.x + (area.w - w) / 2.0, area.y - 25.0, w, 34.0);
+    ui.pen.fill(tag, 17.0, MINT);
+    ui.pen.text(tag, "추천", TITLE, Align::Centre, INK);
 }
 
 /// 테마팩 그림 위의 표시. 가야 할 팩은 빛나는 테두리와 이름표, 나머지는 어둡게.
@@ -912,7 +1082,9 @@ fn pack(ui: &Ui, area: Rect, tip: &Tip, sought: bool) {
     if tip.look == Look::Avoid {
         ui.pen.fill(area, 12.0, INK.fade(0.55));
     }
-    ring(ui, area, 12.0, color);
+    if tip.look == Look::Avoid {
+        ring(ui, area, 12.0, color);
+    }
     let w = ui.pen.measure(label, TITLE, 400.0).0 + 32.0;
     let tag = Rect::new(area.x + (area.w - w) / 2.0, area.y + area.h * 0.30, w, 38.0);
     ui.pen.fill(tag, 19.0, color);
@@ -1061,6 +1233,46 @@ fn board(ui: &Ui, area: Rect, tips: &Tips) {
     }
 }
 
+/// 스킬 교체 목표: 스킬마다 지금 몇 개고 몇 개까지 만들지, 어느 카드를 몇 번 고를지.
+fn skill_goal(ui: &Ui, area: Rect, plan: &SkillPlan) {
+    ui.plate(area, MINT);
+    let mut left = Rect::new(area.x + 12.0, area.y + 6.0, area.w - 24.0, area.h - 12.0);
+    let title = match plan.goal {
+        Some(goal) => format!("{} 목표 {}", plan.name, counts(goal)),
+        None => plan.name.to_owned(),
+    };
+    // 창이 작으면 제목 줄을 뺀다. 같은 내용이 위쪽 안내 띠에도 있다.
+    if left.h > 62.0 {
+        let mut head = left.cut_top(24.0);
+        if !plan.steps.is_empty() {
+            let cost = head.cut_right(112.0);
+            let text = format!("{}번 · {}코스트", plan.total(), plan.cost);
+            ui.pen.text(cost, &text, SMALL, Align::Right, DIM);
+        }
+        ui.text(head, &title, HEAD, TEXT);
+    }
+    let mut cells = left.cut_top(left.h - 20.0);
+    let mut todo = left;
+    if !plan.steps.is_empty() {
+        let label = todo.cut_left(56.0);
+        ui.text(label, "고를 순서", SMALL, DIM);
+    }
+    let ink = if plan.steps.is_empty() { DIM } else { MINT };
+    ui.text(todo, &plan.todo(), STRONG, ink);
+    let Some(goal) = plan.goal else { return };
+    let w = cells.w / 3.0;
+    for (i, goal) in goal.into_iter().enumerate() {
+        let mut cell = cells.cut_left(w);
+        let label = cell.cut_left(34.0);
+        ui.text(label, &format!("{}스킬", i + 1), SMALL, DIM);
+        let (text, ink) = match plan.now.map(|n| n[i]) {
+            Some(now) if now != goal => (format!("{now} → {goal}"), TEXT),
+            _ => (goal.to_string(), DIM),
+        };
+        ui.text(cell, &text, HEAD, ink);
+    }
+}
+
 /// 목록 한 줄. 가진 재료는 흐리게 하고 테두리를 두른다.
 fn goal_row(ui: &Ui, area: Rect, goal: &Goal) {
     let mut r = Rect::new(area.x, area.y, area.w, area.h - 4.0);
@@ -1087,7 +1299,7 @@ fn goal_row(ui: &Ui, area: Rect, goal: &Goal) {
 /// 촘촘한 칸에 붙는 표시: 등급 색 테두리와 오른쪽 위 등급 칸.
 fn corner(ui: &Ui, area: Rect, tip: &Tip) {
     let color = tip.look.color();
-    if tip.look != Look::Doubt {
+    if tip.look != Look::Doubt && !tip.look.is_wanted() {
         ui.pen.stroke(area, 10.0, 4.0, INK.fade(0.5));
         ui.pen.stroke(area, 10.0, 2.0, color);
     }
@@ -1097,5 +1309,57 @@ fn corner(ui: &Ui, area: Rect, tip: &Tip) {
     ui.badge(r, tip.look.letter(), color);
     if tip.look.pill().is_some_and(|(label, _)| label == "추천") {
         ui.pill(area.x - 5.0, area.y, "추천", MINT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tip(look: Look, area: Area) -> Tip {
+        Tip {
+            area,
+            look,
+            name: String::new(),
+            why: String::new(),
+            gift: None,
+            spot: Spot::Usual,
+            safety: None,
+        }
+    }
+
+    /// 추천마다 고리를 두르고, 작은 칸은 얇게 두른다.
+    #[test]
+    fn every_pick_wears_a_ring_that_fits() {
+        let pick = |tier, best| Look::Pick { tier, best };
+        let (card, gift) = (
+            Area::new(1000, 200, 490, 800),
+            Area::new(300, 300, 130, 130),
+        );
+        let tips = Tips {
+            kind: Kind::Shop,
+            list: vec![
+                tip(pick(Tier::S, true), card),
+                tip(pick(Tier::B, false), gift),
+                tip(Look::Press, gift),
+                tip(Look::Avoid, card),
+                tip(Look::Plain, card),
+                tip(Look::Extra, card),
+                tip(Look::Doubt, card),
+            ],
+            say: None,
+            goals: Vec::new(),
+            skill: None,
+            shade: Vec::new(),
+        };
+        let hoops = hoops(&tips, (2560, 1369));
+        assert_eq!(hoops.len(), 3);
+        assert!(hoops[0].tube > hoops[1].tube * 2.0, "{hoops:?}");
+        // 번지는 빛까지 표시 창 안에 든다.
+        let plan = plan(&tips, (2560, 1369)).unwrap();
+        for h in &hoops {
+            let a = h.area;
+            assert!(plan.area.x <= a.x + 4 && plan.area.y <= a.y + 4);
+        }
     }
 }

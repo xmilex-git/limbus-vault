@@ -48,7 +48,8 @@ pub const SPOTS: [Spot; 21] = [
     spot(Kind::Upgrade, 1010, 145, 540, 105),
     spot(Kind::Sell, 1010, 145, 540, 105),
     spot(Kind::Keyword, 740, 150, 680, 104),
-    spot(Kind::SkillSwap, 440, 200, 700, 80),
+    // 제목에는 수감자 이름이 들어 있어 매번 다르다. 첫 카드의 "적당한 비용을 치룬다."는 늘 같다.
+    spot(Kind::SkillSwap, 372, 342, 404, 54),
     spot(Kind::BattleReward, 960, 150, 640, 104),
 ];
 

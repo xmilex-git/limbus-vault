@@ -51,6 +51,8 @@ pub struct State {
     pub screen: Option<Screen>,
     /// 바로 앞의 다른 화면. 합성에서 얻은 것인지 가린다.
     before: Kind,
+    /// 상점에서 마지막으로 본 스킬 교체가 누구 것인지. 교체 화면에서 이름을 못 읽으면 쓴다.
+    offered: Option<u8>,
     /// 이상한 층을 한 번 봤다. 또 보이면 믿는다.
     odd: Option<u8>,
     pub tips: Option<Tips>,
@@ -95,6 +97,7 @@ impl State {
             status: Status::Waiting,
             screen: None,
             before: Kind::Other,
+            offered: None,
             odd: None,
             tips: None,
             fits: Vec::new(),
@@ -221,7 +224,13 @@ impl State {
     }
 
     /// 화면을 읽었다. 믿기 어려운 층이라 한 번 더 봐야 하면 참을 돌려준다.
-    pub fn seen(&mut self, screen: Screen) -> bool {
+    pub fn seen(&mut self, mut screen: Screen) -> bool {
+        if let Some((sinner, _)) = screen.swap {
+            self.offered = Some(sinner);
+        }
+        if let Some((who, _)) = &mut screen.skills {
+            *who = who.or(self.offered);
+        }
         let start = self.progress.clone();
         let kind = screen.kind;
         let old_kind = self.kind();
@@ -338,7 +347,7 @@ impl State {
                 }
             }
             Kind::SkillSwap => {
-                if let Some((sinner, Some(counts))) = screen.skills {
+                if let Some((Some(sinner), Some(counts))) = screen.skills {
                     self.progress.has_skills(sinner, counts);
                 }
             }
@@ -753,6 +762,33 @@ mod tests {
         }
     }
 
+    /// 시작 키워드는 하나만 고른다. 그 칸에 고리를 두르고 나머지는 어둡게 한다.
+    #[test]
+    fn the_start_keyword_stands_out() {
+        let mut s = state();
+        s.act(Act::Choose(deck(&s, "르루주")));
+        let all = vision::screen::KEYWORDS;
+        let whats: Vec<What> = (0..8).map(What::Keyword).collect();
+        let mut seen = screen(Kind::StartKeyword, None, &whats);
+        for (i, item) in seen.items.iter_mut().enumerate() {
+            item.area = Area::new(100 + 300 * i as i32, 600, 280, 390);
+        }
+        let size = (2560, 1369);
+        s.seen(seen);
+        let tips = s.tips.as_ref().unwrap();
+        let charge = all.iter().position(|k| *k == "충전").unwrap() as i32;
+        let hoops = crate::marks::hoops(tips, size);
+        let [hoop] = hoops[..] else {
+            panic!("{hoops:?}")
+        };
+        assert_eq!(hoop.area.x + hoop.ring.x.round() as i32, 100 + 300 * charge);
+        assert_eq!(tips.shade.len(), 7);
+        // 스크롤해서 충전이 안 보이면 아무것도 덮지 않는다.
+        s.seen(screen(Kind::StartKeyword, None, &whats[..4]));
+        let tips = s.tips.as_ref().unwrap();
+        assert!(tips.shade.is_empty() && crate::marks::hoops(tips, size).is_empty());
+    }
+
     /// 시작 키워드 셋과 관측 셋. 획득 창은 하나만 봤다.
     #[test]
     fn starting_gifts_are_counted_without_every_window() {
@@ -883,7 +919,7 @@ mod tests {
 
         s.act(Act::Choose(deck(&s, "중지덱")));
         s.seen(Screen {
-            skills: Some((6, Some([3, 2, 1]))),
+            skills: Some((Some(6), Some([3, 2, 1]))),
             size: (2560, 1440),
             ..screen(Kind::SkillSwap, None, &[])
         });
@@ -891,6 +927,18 @@ mod tests {
         assert_eq!(tips.list.len(), 3);
         assert_eq!(tips.list[0].name, "1스킬 → 3스킬");
         assert_eq!(s.progress.skills, [(6, [3, 2, 1])]);
+        let plan = tips.skill.as_ref().unwrap();
+        assert_eq!(plan.now, Some([3, 2, 1]));
+        assert_eq!(plan.goal, s.advisor().unwrap().skill_goal(6));
+        assert_eq!(plan.steps[0].0, 2, "3스킬로 바로 가는 것부터");
+        // 이름을 못 읽으면 상점에서 본 이름으로 안다.
+        s.offered = Some(6);
+        s.seen(Screen {
+            skills: Some((None, Some([2, 2, 2]))),
+            size: (2560, 1440),
+            ..screen(Kind::SkillSwap, None, &[])
+        });
+        assert_eq!(s.progress.skills, [(6, [2, 2, 2])]);
         let text = s.progress.to_text(s.data());
         assert_eq!(Progress::from_text(&text, s.data()), s.progress);
     }

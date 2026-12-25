@@ -88,6 +88,8 @@ pub const SWAP_COUNTS: [Area; 3] = [
     Area::new(1498, 229, 20, 41),
     Area::new(1653, 229, 20, 41),
 ];
+/// 확인 단추 오른쪽의 빈자리.
+pub const SWAP_SPARE: Area = Area::new(1842, 1002, 466, 106);
 /// 교체 카드 셋: 1→2, 2→3, 1→3.
 pub const SWAP_CARDS: [Area; 3] = [
     Area::new(322, 366, 606, 604),

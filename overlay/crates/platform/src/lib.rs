@@ -1,5 +1,6 @@
 //! Windows 기능을 감싼 층. 창 찾기, 캡처, 그림 파일.
 
+pub mod crystal;
 pub mod gdi;
 pub mod glass;
 pub mod image;

@@ -61,6 +61,8 @@ pub enum News {
     Seen {
         screen: Screen,
         area: Area,
+        /// 아는 화면이면 읽은 그림도 준다. 추천에 두른 유리 고리에 비친다.
+        back: Option<Frame>,
     },
     /// 읽었던 화면이 사라졌다. 표시를 바로 치운다.
     Gone,
@@ -412,6 +414,7 @@ impl<F: Fn(News)> Eye<F> {
         if !due {
             return;
         }
+        let mut back = None;
         let screen = if kind == Some(Kind::Other) && w.gone.is_some() {
             // 제목이 하나도 없다. 글자를 읽을 것도 없다.
             Screen {
@@ -426,7 +429,9 @@ impl<F: Fn(News)> Eye<F> {
             let Some(frame) = frame.or_else(|| w.sight.picture(w.game, area)) else {
                 return;
             };
-            seer.see(&frame, reader)
+            let screen = seer.see(&frame, reader);
+            back = (screen.kind != Kind::Other).then_some(frame);
+            screen
         };
         w.read_at = Instant::now();
         let settled = still || restless || w.gone.is_none();
@@ -468,6 +473,6 @@ impl<F: Fn(News)> Eye<F> {
             screen: screen.clone(),
             settled,
         });
-        (self.tell)(News::Seen { screen, area });
+        (self.tell)(News::Seen { screen, area, back });
     }
 }

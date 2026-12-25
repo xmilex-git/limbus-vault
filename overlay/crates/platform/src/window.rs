@@ -12,7 +12,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_HWNDPREV, GWL_EXSTYLE, GetClientRect, GetWindow, GetWindowDisplayAffinity,
     GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE,
+    WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -44,6 +45,15 @@ fn process_name(hwnd: HWND) -> Option<String> {
     }
     let path = String::from_utf16_lossy(&buffer[..len as usize]);
     path.rsplit('\\').next().map(str::to_owned)
+}
+
+/// Windows에서 애니메이션 효과를 켜 두었는지. 끈 사람에게는 움직이는 것을 안 보여 준다.
+pub fn likes_motion() -> bool {
+    let mut on = BOOL(1);
+    let out = Some((&raw mut on).cast());
+    let _ =
+        unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, out, Default::default()) };
+    on.as_bool()
 }
 
 /// 클라이언트 영역. 최소화됐거나 창이 사라졌으면 `None`.

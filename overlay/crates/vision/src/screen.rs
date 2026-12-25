@@ -108,7 +108,7 @@ pub struct Screen {
     /// 이벤트 화면에 보이는 수감자별 정신력.
     pub sanity: [Option<i8>; 12],
     /// 스킬 교체 화면의 수감자와 가진 스킬 개수.
-    pub skills: Option<(u8, Option<[u8; 3]>)>,
+    pub skills: Option<(Option<u8>, Option<[u8; 3]>)>,
     /// 상점에 나온 스킬 교체: 누구 것이고 어디 있는지. 산 것은 뺀다.
     pub swap: Option<(u8, Area)>,
     /// 읽은 그림의 크기.
@@ -474,7 +474,7 @@ impl Seer {
                 Kind::Event => look.sanity(),
                 _ => [None; 12],
             },
-            skills: (kind == Kind::SkillSwap).then(|| look.skills()).flatten(),
+            skills: (kind == Kind::SkillSwap).then(|| look.skills()),
             swap,
             size: (frame.width, frame.height),
         }
@@ -508,7 +508,9 @@ impl Screen {
         };
         let items: usize = self.items.iter().filter(|i| i.sure).map(of).sum();
         items
-            + self.skills.map_or(0, |s| 1 + usize::from(s.1.is_some()))
+            + self.skills.map_or(0, |s| {
+                usize::from(s.0.is_some()) + usize::from(s.1.is_some())
+            })
             + usize::from(self.swap.is_some())
     }
 }
@@ -865,15 +867,15 @@ impl Look<'_> {
         sinner.map(|s| (s, area))
     }
 
-    /// 누구의 스킬을 바꾸는지와 지금 개수. 개수를 못 읽으면 누구인지만 안다.
-    fn skills(&mut self) -> Option<(u8, Option<[u8; 3]>)> {
+    /// 누구의 스킬을 바꾸는지와 지금 개수. 못 읽은 쪽은 비운다.
+    fn skills(&mut self) -> (Option<u8>, Option<[u8; 3]>) {
         let sinner = [0.8, 1.2, 0.6].into_iter().find_map(|zoom| {
             let text = self.read_cells(&[layout::SWAP_TITLE], zoom, Ink::Bright);
             sinner_of(&text[0])
-        })?;
+        });
         let zoom = 2.0 / self.layout.scale;
         let counts = layout::SWAP_COUNTS.map(|a| self.frame.crop(self.layout.area(a), zoom));
-        Some((sinner, crate::digits::six(&counts)))
+        (sinner, crate::digits::six(&counts))
     }
 
     fn cards(&mut self) -> Vec<Item> {

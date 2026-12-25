@@ -6,6 +6,7 @@ pub const NAME: &str = "메피스토펠레스";
 pub mod card;
 pub mod eye;
 pub mod home;
+pub mod hoops;
 pub mod marks;
 pub mod panel;
 pub mod reader;

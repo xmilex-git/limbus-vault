@@ -5,8 +5,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
 
 use app::eye::{self, News, Order};
+use app::hoops::Hoops;
 use app::reader::Reader;
 use app::settings::{Hotkey, MOD_ALT, MOD_CONTROL, MOD_SHIFT};
 use app::state::{State, Status};
@@ -14,12 +16,12 @@ use app::supply::{self, Fresh, RELEASES, Supply};
 use app::ui::{Act, Page, Ui};
 use app::{home, marks, panel};
 use guide::store::{Memory, Sqlite, Store};
-use platform::Area;
 use platform::gdi::Canvas;
 use platform::glass::{Glass, Pane};
 use platform::layered;
 use platform::paint::{Painter, Rect};
 use platform::window;
+use platform::{Area, Frame};
 use vision::screen::Kind;
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
@@ -70,6 +72,8 @@ const NOTICE_MS: u32 = 4000;
 /// 게임이 켜지거나 꺼졌는지 보는 간격. 창을 옮겨 다닐 때는 바로 안다.
 const CHECK: usize = 3;
 const CHECK_MS: u32 = 2000;
+/// 유리 고리를 한 장 더 그릴 때.
+const SPIN: usize = 4;
 /// 이만큼 움직여야 누른 것이 아니라 끈 것이다.
 const DRAG: i32 = 6;
 
@@ -182,6 +186,14 @@ struct App {
     folder: PathBuf,
     main: HWND,
     marks: HWND,
+    hoop_window: HWND,
+    hoops: Option<Hoops>,
+    /// 앱을 켠 때. 고리의 빛이 어디쯤 돌았는지 정한다.
+    born: Instant,
+    /// 고리를 움직여도 되는지. 우리 창이 갈무리에 찍히는 PC에서는 화면이 바뀐 것으로 읽힌다.
+    lively: bool,
+    /// 유리 고리에 비칠 게임 화면. 고리를 만들면 버린다.
+    back: Option<Frame>,
     band_window: HWND,
     band: Band,
     home: Option<HomeWindow>,
@@ -332,7 +344,7 @@ impl App {
     /// 표시와 띠를 게임 바로 위에 둔다. 게임을 하는 중이면 맨 위에, 다른 창을 쓰는 중이면
     /// 그 창보다는 아래에 둬서 게임과 한 몸처럼 보이게 한다.
     fn stack(&self) {
-        for w in [self.marks, self.band_window] {
+        for w in [self.hoop_window, self.marks, self.band_window] {
             if unsafe { IsWindowVisible(w) }.as_bool() {
                 self.place(w);
             }
@@ -383,7 +395,8 @@ impl App {
             return;
         }
         match news {
-            News::Seen { screen, area } => {
+            News::Seen { screen, area, back } => {
+                self.back = back;
                 self.area = area;
                 self.gone = false;
                 let kind = screen.kind;
@@ -533,6 +546,8 @@ impl App {
     }
 
     fn draw(&mut self) {
+        // 아래에 깔리는 것부터.
+        self.draw_hoop();
         self.draw_marks();
         self.draw_band();
         if let Some(h) = &mut self.home {
@@ -541,6 +556,43 @@ impl App {
         if self.state.notice.is_some() {
             unsafe { SetTimer(Some(self.main), NOTICE, NOTICE_MS, None) };
         }
+    }
+
+    /// 유리 고리를 만들거나 치운다. 움직이는 것은 타이머가 한다.
+    fn draw_hoop(&mut self) {
+        let shown = self.game.is_some() && !self.gone && self.state.settings.marks;
+        let game = (self.area.width, self.area.height);
+        let tips = self.state.tips.as_ref().filter(|_| shown);
+        let places = tips.map_or(Vec::new(), |t| marks::hoops(t, game));
+        let back = self.back.take();
+        if !self.hoops.as_ref().is_some_and(|h| h.is_at(&places)) {
+            self.hoops = Hoops::new(places, game);
+            if self.hoops.is_some() && back.is_none() {
+                // 공략을 바꿔 자리만 옮겨졌다. 비칠 그림을 다시 달라고 한다.
+                let _ = self.orders.send(Order::Again);
+            }
+        }
+        let Some(h) = &mut self.hoops else {
+            let _ = unsafe { KillTimer(Some(self.main), SPIN) };
+            return self.show(self.hoop_window, false);
+        };
+        if let Some(frame) = back {
+            h.set_back(&frame);
+        }
+        let pace = h.pace();
+        let drawn = self.turn_hoops().is_some();
+        self.show(self.hoop_window, drawn);
+        if drawn && self.lively && window::likes_motion() {
+            unsafe { SetTimer(Some(self.main), SPIN, pace, None) };
+        }
+    }
+
+    /// 고리들을 지금 모습으로 그려 창에 올린다.
+    fn turn_hoops(&mut self) -> Option<()> {
+        let h = self.hoops.as_mut()?;
+        let (x, y) = (self.area.x + h.area.x, self.area.y + h.area.y);
+        let canvas = h.paint(self.born.elapsed().as_secs_f32());
+        layered::show(self.hoop_window, canvas, x, y).ok()
     }
 
     fn draw_marks(&mut self) {
@@ -1018,6 +1070,11 @@ unsafe extern "system" fn main_proc(
                 with(App::front);
                 return LRESULT(0);
             }
+            if wparam.0 == SPIN {
+                // 다른 창을 쓰는 동안에는 멈춘다.
+                with(|a| a.playing().then(|| a.turn_hoops()));
+                return LRESULT(0);
+            }
             let _ = unsafe { KillTimer(Some(hwnd), wparam.0) };
             with(|a| {
                 match wparam.0 {
@@ -1265,12 +1322,15 @@ pub fn run() -> Result<()> {
         let main = create(instance, CLASS, WS_POPUP, WINDOW_EX_STYLE(0))?;
         MAIN.store(main.0 as isize, Ordering::Relaxed);
         let over = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        let hoop = create(instance, OVERLAY, WS_POPUP, over | WS_EX_TRANSPARENT)?;
         let marks = create(instance, OVERLAY, WS_POPUP, over | WS_EX_TRANSPARENT)?;
         let band = create(instance, OVERLAY, WS_POPUP, over)?;
         let hidden = !options.visible
-            && [marks, band]
+            && [hoop, marks, band]
                 .into_iter()
                 .all(|w| layered::hide_from_capture(w).is_ok());
+
+        let lively = hidden || options.visible;
 
         let folder = options.folder.clone().unwrap_or_else(|| {
             let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
@@ -1303,6 +1363,11 @@ pub fn run() -> Result<()> {
                 folder,
                 main,
                 marks,
+                hoop_window: hoop,
+                hoops: None,
+                born: Instant::now(),
+                lively,
+                back: None,
                 band_window: band,
                 band: Band::default(),
                 home: None,
