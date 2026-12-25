@@ -146,6 +146,27 @@ pub fn pack_bonus(pack: &Slot) -> [Area; 4] {
     [-124, -36, 52, 140].map(|dx| Area::new(cx + dx - 46, 1044, 92, 92))
 }
 
+/// 보너스 기프트 아래의 「보유 중」.
+pub fn bonus_tag(bonus: Area) -> Area {
+    Area::new(bonus.x + 9, bonus.y + 92, 74, 28)
+}
+
+/// 기프트 카드 왼쪽 위의 「보유 중」. 카드가 뜨고 가라앉아 넉넉하게 잡는다.
+pub fn card_tag(card: &Slot) -> Area {
+    Area::new(card.frame.x + 22, card.frame.y - 4, 116, 52)
+}
+
+/// 기프트 창의 탭: 보유, 클리어 보상, 현재 팩 한정, 등장 가능. 창이 미끄러져 들어와 위아래로 넉넉하다.
+pub const TABS: [Area; 4] = [
+    Area::new(1242, 300, 210, 130),
+    Area::new(1488, 300, 210, 130),
+    Area::new(1735, 300, 210, 130),
+    Area::new(1978, 300, 210, 130),
+];
+
+/// 합성 창의 「조합식」 단추.
+pub const RECIPES: Area = Area::new(1210, 270, 260, 90);
+
 /// 시작 키워드 고르기의 위 두 줄. 스크롤하지 않았을 때의 자리다.
 pub fn keywords() -> impl Iterator<Item = Slot> {
     (0..8).map(|i| {

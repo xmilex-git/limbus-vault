@@ -6,7 +6,7 @@ use guide::names::Index;
 use guide::progress::Progress;
 use guide::store::Store;
 use platform::{Area, Frame, image};
-use vision::screen::{Kind, Screen, What, nearest_sinner};
+use vision::screen::{GiftTab, Kind, Screen, What, nearest_sinner};
 
 use crate::marks::Tips;
 use crate::panel::View;
@@ -362,6 +362,19 @@ impl State {
                 }
                 self.roll();
             }
+            // 클리어 보상이나 등장 가능 탭에 보이는 것은 가진 것이 아니다.
+            Kind::GiftList if screen.tab != Some(GiftTab::Owned) => {
+                let gift = |i: &vision::screen::Item| match i.what {
+                    What::Gift(g) if i.sure => Some(g),
+                    _ => None,
+                };
+                let all: Option<Vec<GiftId>> = screen.items.iter().map(gift).collect();
+                if let Some(all) = all.filter(|a| !a.is_empty())
+                    && screen.tab == Some(GiftTab::Reward)
+                {
+                    self.progress.bonus = all;
+                }
+            }
             Kind::Acquired | Kind::GiftList | Kind::Fuse | Kind::Upgrade | Kind::Sell => {
                 let fused = screen.kind == Kind::Acquired && self.before == Kind::Fuse;
                 for w in sure() {
@@ -385,6 +398,28 @@ impl State {
                 }
             }
             _ => {}
+        }
+        self.correct(&data, screen);
+    }
+
+    /// 게임이 가졌다, 안 가졌다고 보여 주는 대로 바로잡는다.
+    fn correct(&mut self, data: &Data, screen: &Screen) {
+        // 막 얻은 뒤에 아까의 카드가 잠깐 다시 보이면 꼬리표가 옛것이다.
+        let stale = screen.kind == Kind::Cards && self.before == Kind::Acquired;
+        for (gift, have) in &screen.marked {
+            if *have {
+                self.progress.has(*gift);
+            } else if !stale {
+                self.progress.owned.retain(|g| g != gift);
+            }
+        }
+        if let Some(limited) = &screen.limited {
+            // 합성으로 만드는 것은 어느 구획에 들어가는지 몰라서 그대로 둔다.
+            let gone = |g: &GiftId| {
+                let gift = data.gift(*g);
+                !gift.packs.is_empty() && gift.recipe.is_empty() && !limited.contains(g)
+            };
+            self.progress.owned.retain(|g| !gone(g));
         }
     }
 
@@ -665,7 +700,7 @@ impl State {
         let owned = matches!(
             fix.screen.kind,
             Kind::Acquired | Kind::GiftList | Kind::Fuse | Kind::Upgrade | Kind::Sell
-        );
+        ) && fix.screen.tab.is_none_or(|t| t == GiftTab::Owned);
         if let What::Gift(wrong) = fix.screen.items[i].what
             && owned
         {
@@ -1172,6 +1207,54 @@ mod tests {
         assert_eq!(s.refreshes_left(), Some(0));
     }
 
+    /// 기프트 창은 탭이 넷이고 첫 탭만 가진 것이다. 잘못 적힌 것은 게임의 표시를 보고 지운다.
+    #[test]
+    fn only_what_the_game_says_is_owned() {
+        let mut s = state();
+        s.progress.floor = 8;
+        let id = |s: &State, n: &str| s.data().gift_id(n).unwrap();
+        let (doll, hat, rod) = (
+            id(&s, "슬픈 봉제인형"),
+            id(&s, "털방울 모자"),
+            id(&s, "피뢰침"),
+        );
+        let all = [doll, hat, rod].map(What::Gift);
+        for tab in [
+            None,
+            Some(GiftTab::Reward),
+            Some(GiftTab::Pack),
+            Some(GiftTab::Any),
+        ] {
+            s.seen(Screen {
+                tab,
+                ..screen(Kind::GiftList, None, &all)
+            });
+            assert!(s.progress.owned.is_empty(), "{tab:?}");
+        }
+        assert_eq!(s.progress.bonus, [doll, hat, rod], "클리어 보상 탭");
+
+        // 전에 잘못 적힌 것. 보유 탭의 팩 한정 구획에는 모자뿐이다.
+        s.progress.owned = vec![rod, doll, hat];
+        s.seen(Screen {
+            tab: Some(GiftTab::Owned),
+            limited: Some(vec![hat]),
+            ..screen(Kind::GiftList, None, &[What::Gift(hat)])
+        });
+        assert_eq!(s.progress.owned, [rod, hat]);
+
+        s.progress.owned = vec![doll];
+        let cards = Screen {
+            marked: vec![(doll, false), (hat, true)],
+            ..screen(Kind::Cards, None, &all)
+        };
+        s.seen(cards.clone());
+        assert_eq!(s.progress.owned, [hat]);
+        // 골라서 얻은 뒤 카드가 다시 비쳐도 얻은 것은 남는다.
+        s.seen(screen(Kind::Acquired, None, &[What::Gift(doll)]));
+        s.seen(cards);
+        assert!(s.progress.owned.contains(&doll));
+    }
+
     #[test]
     fn fusing_uses_up_the_ingredients() {
         let mut s = state();
@@ -1276,7 +1359,10 @@ mod tests {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let mut s = state();
         let seen = gift(&s, "안식처");
-        s.seen(screen(Kind::GiftList, None, &[seen]));
+        s.seen(Screen {
+            tab: Some(GiftTab::Owned),
+            ..screen(Kind::GiftList, None, &[seen])
+        });
         s.start_fix(Frame {
             width: 64,
             height: 64,

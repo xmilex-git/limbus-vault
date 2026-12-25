@@ -443,7 +443,7 @@ impl Advisor<'_> {
                     _ => end,
                 }
             } else if must.iter().any(|g| bonus.contains(g)) {
-                format!("{} 필수. 클리어 보너스에 있음", self.names(&must))
+                format!("{} 필수. 클리어 보너스로 나옴", self.names(&must))
             } else {
                 format!("{} 필수. 클리어 보너스엔 없음, 상점에서", self.names(&must))
             };

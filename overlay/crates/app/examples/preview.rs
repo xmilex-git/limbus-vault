@@ -59,6 +59,10 @@ fn main() {
     if screen.kind == vision::screen::Kind::Shop {
         progress.owned.extend(&screen.picked);
     }
+    for (g, have) in &screen.marked {
+        progress.owned.retain(|o| o != g);
+        progress.owned.extend(have.then_some(g));
+    }
     println!("{:?} {:?} {:?}", screen.picked, screen.skills, screen.swaps);
     for g in std::env::var("BONUS").iter().flat_map(|b| b.split(';')) {
         progress.bonus.extend(data.gift_id(g));

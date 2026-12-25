@@ -292,7 +292,7 @@ impl Advisor<'_> {
             }
             let mut ways = Vec::new();
             if self.progress.bonus.contains(&id) {
-                ways.push("클리어 보너스에 있음".to_owned());
+                ways.push("클리어 보너스로 나옴".to_owned());
             }
             for e in self.data.events.iter().filter(|e| e.packs.contains(&pack)) {
                 if e.choices.iter().any(|c| c.gifts.contains(&id)) {

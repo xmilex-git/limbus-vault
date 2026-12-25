@@ -94,6 +94,19 @@ pub struct Item {
     pub read: String,
 }
 
+/// 「E.G.O 기프트」 창의 탭.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GiftTab {
+    /// 보유
+    Owned,
+    /// 클리어 보상
+    Reward,
+    /// 현재 팩 한정
+    Pack,
+    /// 등장 가능
+    Any,
+}
+
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Screen {
     pub kind: Kind,
@@ -116,6 +129,12 @@ pub struct Screen {
     pub swaps: Vec<(u8, Area)>,
     /// 카드마다 같이 붙는 고난. 붙어 있는데 못 읽은 것은 `None`이고, 없는 화면이면 비어 있다.
     pub trials: Vec<Option<Trial>>,
+    /// 기프트 창에서 고른 탭.
+    pub tab: Option<GiftTab>,
+    /// 게임이 「보유 중」이라고 적었거나 적지 않은 기프트.
+    pub marked: Vec<(GiftId, bool)>,
+    /// 가진 기프트 가운데 테마팩 한정인 것 전부. 다 보일 때만.
+    pub limited: Option<Vec<GiftId>>,
     /// 읽은 그림의 크기.
     pub size: (u32, u32),
 }
@@ -490,6 +509,13 @@ impl Seer {
             Kind::Acquired => look.acquired(),
             Kind::Event => look.event(),
             Kind::GiftList => look.grid(&layout::LIST_COLUMNS, 470, 980, 152.0),
+            // 조합식 창이 위에 뜨면 가지지 않은 것도 보인다. 그때는 뒤의 단추가 어두워진다.
+            Kind::Fuse
+                if look.share(layout::RECIPES, |[b, g, r]| r > 200 && g > 170 && b > 120)
+                    < 0.025 =>
+            {
+                Vec::new()
+            }
             Kind::Fuse => look.grid(&layout::FUSE_COLUMNS, 420, 952, 152.0),
             Kind::Sell | Kind::Upgrade => look.grid(&layout::GRID_COLUMNS, 330, 952, 152.0),
             Kind::Observe => look.grid(&layout::OBSERVE_COLUMNS, 440, 1186, 145.0),
@@ -501,6 +527,13 @@ impl Seer {
             Kind::Shop => look.bought(&items),
             _ => Vec::new(),
         };
+        let tab = (kind == Kind::GiftList).then(|| look.tab()).flatten();
+        let marked = match kind {
+            Kind::Cards => look.marked_cards(&items),
+            Kind::Packs => look.marked_bonuses(&items),
+            _ => Vec::new(),
+        };
+        let limited = (tab == Some(GiftTab::Owned)).then(|| look.limited(&items));
         let trials = match kind {
             Kind::Cards => look.trials(&items),
             _ => Vec::new(),
@@ -525,6 +558,9 @@ impl Seer {
             swap_title: skills.map_or(String::new(), |s| s.2),
             swaps,
             trials,
+            tab,
+            marked,
+            limited: limited.flatten(),
             size: (frame.width, frame.height),
         }
     }
@@ -541,6 +577,9 @@ impl Screen {
             && self.skills == other.skills
             && self.swaps == other.swaps
             && self.trials == other.trials
+            && self.tab == other.tab
+            && self.marked == other.marked
+            && self.limited == other.limited
             && self.refresh.map(|r| r.0) == other.refresh.map(|r| r.0)
             && self.items.len() == other.items.len()
             && self
@@ -972,6 +1011,94 @@ impl Look<'_> {
         if sure(&even) >= sure(&odd) { even } else { odd }
     }
 
+    /// 기준 좌표의 `area`에서 `is`인 점의 비율. 점은 파랑, 초록, 빨강이다.
+    fn share(&self, area: Area, is: impl Fn([u8; 3]) -> bool) -> f32 {
+        let piece = self.frame.crop(self.layout.area(area), 1.0);
+        let pixels = piece.pixels.as_chunks::<4>().0;
+        let hits = pixels.iter().filter(|p| is([p[0], p[1], p[2]])).count();
+        hits as f32 / pixels.len().max(1) as f32
+    }
+
+    /// 기프트 창에서 주황 테두리를 두른 탭. 가진 것은 첫 탭에만 있다.
+    fn tab(&self) -> Option<GiftTab> {
+        let orange = |[b, g, r]: [u8; 3]| r > 210 && (100..190).contains(&g) && b < 90;
+        let mut on = layout::TABS
+            .into_iter()
+            .zip([GiftTab::Owned, GiftTab::Reward, GiftTab::Pack, GiftTab::Any])
+            .filter(|(area, _)| self.share(*area, orange) > 0.045);
+        let first = on.next()?;
+        on.next().is_none().then_some(first.1)
+    }
+
+    /// 붉은 「보유 중」 꼬리표가 있는지. 나타나는 중이면 모른다.
+    fn tagged(&self, area: Area) -> Option<bool> {
+        match self.share(area, |[b, g, r]| r > 90 && g < 40 && b < 40) {
+            n if n > 0.2 => Some(true),
+            n if n < 0.01 => Some(false),
+            _ => None,
+        }
+    }
+
+    fn marked_cards(&self, items: &[Item]) -> Vec<(GiftId, bool)> {
+        let slots = || layout::cards(false).chain(layout::cards(true));
+        let of = |i: &Item| {
+            let What::Gift(id) = i.what else { return None };
+            let slot = slots().find(|s| self.layout.area(s.frame) == i.area)?;
+            Some((id, self.tagged(layout::card_tag(&slot))?))
+        };
+        items.iter().filter(|i| i.sure).filter_map(of).collect()
+    }
+
+    fn marked_bonuses(&self, items: &[Item]) -> Vec<(GiftId, bool)> {
+        let slots = || layout::packs(false).chain(layout::packs(true));
+        let mut out: Vec<(GiftId, bool)> = Vec::new();
+        for item in items {
+            let Some(slot) = slots().find(|s| self.layout.area(s.frame) == item.area) else {
+                continue;
+            };
+            for place in layout::pack_bonus(&slot) {
+                let tag = self.tagged(layout::bonus_tag(place));
+                if let (Some(id), Some(tag)) = (self.bonus_at(place), tag) {
+                    out.push((id, tag));
+                }
+            }
+        }
+        // 같은 것이 팩마다 다르게 보이면 믿지 않는다.
+        let all = out.clone();
+        out.retain(|(id, tag)| all.iter().all(|(i, t)| i != id || t == tag));
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// 보유 탭의 첫 구획 「테마 팩 한정」. 구획의 처음과 끝이 다 보일 때만 준다.
+    fn limited(&self, items: &[Item]) -> Option<Vec<GiftId>> {
+        let long = |n: i32| (n as f32 * self.layout.scale) as i32;
+        let first = items.first()?.area;
+        let top = ((first.y - self.layout.area(Area::new(0, 0, 0, 0)).y) as f32 / self.layout.scale)
+            .round() as i32;
+        let tan = |[b, g, r]: [u8; 3]| {
+            (130..175).contains(&r) && (90..130).contains(&g) && (35..80).contains(&b)
+        };
+        if self.share(Area::new(1270, top - 83, 250, 44), tan) < 0.25 {
+            return None;
+        }
+        // 다음 구획의 이름이 끼면 줄 사이가 넓어진다.
+        let mut last = first.y;
+        let mut out = Vec::new();
+        for i in items {
+            if i.area.y - last > long(210) {
+                return Some(out);
+            }
+            last = i.area.y;
+            match i.what {
+                What::Gift(id) if i.sure => out.push(id),
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// 카드마다 아래에 붙은 고난.
     fn trials(&mut self, items: &[Item]) -> Vec<Option<Trial>> {
         let cards: Vec<[Area; 3]> = [false, true]
@@ -1225,17 +1352,19 @@ impl Look<'_> {
 
     fn bonus(&self, slot: &Slot) -> Vec<GiftId> {
         layout::pack_bonus(slot)
-            .iter()
-            .filter_map(|a| {
-                let (cx, cy) = (a.x + a.width / 2, a.y + a.height / 2);
-                // 여기는 테두리가 없지만 등급 숫자의 자리는 격자와 같은 비율이다.
-                let k = 0.57;
-                let grade = self.grade(cx, cy - 16, k);
-                self.icon((cx as f32, cy as f32), 70.0, grade)
-                    .filter(icon::sure)
-                    .map(|m| m.id)
-            })
+            .into_iter()
+            .filter_map(|a| self.bonus_at(a))
             .collect()
+    }
+
+    fn bonus_at(&self, a: Area) -> Option<GiftId> {
+        let (cx, cy) = (a.x + a.width / 2, a.y + a.height / 2);
+        // 여기는 테두리가 없지만 등급 숫자의 자리는 격자와 같은 비율이다.
+        let k = 0.57;
+        let grade = self.grade(cx, cy - 16, k);
+        self.icon((cx as f32, cy as f32), 70.0, grade)
+            .filter(icon::sure)
+            .map(|m| m.id)
     }
 
     /// 가운데 `(x, y)`에 있는 한 변 `size`짜리 아이콘 (기준 좌표).

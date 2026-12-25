@@ -102,6 +102,23 @@ fn main() {
                 screen.refresh.map(|r| r.0),
                 screen.entry
             );
+            let name = |g: &guide::data::GiftId| data.gift(*g).name.as_str();
+            if let Some(tab) = screen.tab {
+                println!("   탭 {tab:?}");
+            }
+            if !screen.marked.is_empty() {
+                let of = |have| {
+                    let mine = screen.marked.iter().filter(move |m| m.1 == have);
+                    mine.map(|m| name(&m.0)).collect::<Vec<_>>()
+                };
+                println!("   보유 중 {:?} 없음 {:?}", of(true), of(false));
+            }
+            if let Some(limited) = &screen.limited {
+                println!(
+                    "   팩 한정 {:?}",
+                    limited.iter().map(name).collect::<Vec<_>>()
+                );
+            }
             if screen.sanity.iter().any(Option::is_some) {
                 println!("   정신력 {:?}", screen.sanity);
             }
