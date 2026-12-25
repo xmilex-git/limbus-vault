@@ -46,6 +46,8 @@ impl Advice {
 }
 
 const MUST: i32 = 1000;
+/// 이 층까지는 공략에 적힌 팩을 다 들른다. 11층부터는 익스트림이라 골라 간다.
+const LAST_ROUTE: u8 = 10;
 const MUST_PART: i32 = 800;
 const PART: i32 = 550;
 /// 공략에 따로 없는 덱 키워드 4단계의 재료와 완성품.
@@ -318,7 +320,7 @@ impl Advisor<'_> {
         };
         let mut found = Quarry::default();
         for s in stops().filter(here).filter(|s| !s.spare) {
-            let Some(pack) = s.pack.filter(|p| !self.progress.has_visited(*p)) else {
+            let Some(pack) = s.pack.filter(|p| !self.been(*p)) else {
                 continue;
             };
             let gifts: Vec<GiftId> = s
@@ -334,14 +336,21 @@ impl Advisor<'_> {
         }
         (!found.packs.is_empty())
             .then_some(found)
-            .or_else(|| self.tight(floor))
+            .or_else(|| self.route(floor))
     }
 
-    /// 5층까지는 팩마다 나오는 층이 정해져 있다. 어느 층까지 갈 팩이 남은 층만큼 있으면
-    /// 이 층도 그중 하나로 가야 다 갈 수 있다. 예: 3·4층에만 나오는 오픈런과 탄환이 찍은 마침표.
-    /// 1층은 코스트 기프트가 먼저라 뺀다.
-    fn tight(&self, floor: u8) -> Option<Quarry> {
-        if !(2..=5).contains(&floor) {
+    /// 들렀던 팩인지. 들어가는 것을 못 봤어도 거기서만 나오는 기프트가 있으면 들른 것이다.
+    fn been(&self, pack: PackId) -> bool {
+        let only = |g: &&GiftId| self.data.gift(**g).packs[..] == [pack];
+        let mut from = self.progress.owned.iter().filter(only);
+        self.progress.has_visited(pack) || from.any(|g| !self.observed().contains(g))
+    }
+
+    /// 10층까지 공략에 적힌 팩은 다 들러야 한다. 어느 층까지 갈 팩이 남은 층만큼 있으면 그것이
+    /// 먼저다. 예: 3·4층에만 나오는 오픈런과 탄환이 찍은 마침표. 그런 것이 없으면 이 층에 나오는
+    /// 남은 팩 아무거나.
+    fn route(&self, floor: u8) -> Option<Quarry> {
+        if !(1..=LAST_ROUTE).contains(&floor) {
             return None;
         }
         let plan = self.progress.plan.unwrap_or(0);
@@ -350,18 +359,27 @@ impl Advisor<'_> {
             .stops
             .iter()
             .filter(|s| !s.spare && s.plan.is_none_or(|p| p == plan))
-            .filter_map(|s| Some((*s.floors.iter().max()?, s.pack?, s)))
+            .filter_map(|s| {
+                // 공략이 "3~4층"이라 적었어도 4층에만 나오는 팩이 있다.
+                let pack = s.pack?;
+                let real = s.floors.iter().filter(|f| self.data.pack(pack).comes(**f));
+                Some((*real.max()?, pack, s))
+            })
             .filter(|(last, pack, s)| {
-                *last >= floor && !self.progress.has_visited(*pack) && !self.is_done(s)
+                (floor..=LAST_ROUTE).contains(last) && !self.been(*pack) && !self.is_done(s)
             })
             .collect();
-        (floor..=5).find_map(|end| {
+        // 끝까지 봐도 빠듯하지 않으면 남은 것 전부를 본다.
+        let ends = (floor..=LAST_ROUTE).map(|end| (end, usize::from(end - floor + 1)));
+        ends.chain([(LAST_ROUTE, 0)]).find_map(|(end, floors)| {
             let due = left.iter().filter(|(last, ..)| *last <= end);
-            if due.clone().count() < usize::from(end - floor + 1) {
+            if due.clone().count() < floors {
                 return None;
             }
             let mut found = Quarry::default();
-            for (_, pack, s) in due.filter(|(.., s)| s.floors.contains(&floor)) {
+            for (_, pack, s) in
+                due.filter(|(_, p, s)| s.floors.contains(&floor) && self.data.pack(*p).comes(floor))
+            {
                 found.packs.push(*pack);
                 let new = |g: &&GiftId| !self.progress.owned.contains(g);
                 found.gifts.extend(s.gifts.iter().filter(new));
@@ -370,13 +388,10 @@ impl Advisor<'_> {
         })
     }
 
-    /// 그 팩을 꼭 찾을 까닭이 없어졌는지. 콕 집은 필수가 있으면 그것만 본다.
-    /// 던전을 다시 들어갈지가 걸려 있어 나머지까지 따지지는 않는다.
+    /// 그 팩에서 먹을 것을 이미 다 얻었는지.
     pub(crate) fn is_done(&self, s: &Stop) -> bool {
-        let key = s.gifts.iter().any(|g| self.is_key(*g));
         let got = |g: &GiftId| self.progress.owned.contains(g) || self.spent(*g);
-        let mut want = s.gifts.iter().filter(|g| !key || self.is_key(**g));
-        !s.gifts.is_empty() && want.all(got)
+        !s.gifts.is_empty() && s.gifts.iter().all(got)
     }
 
     /// 꼭 떠야 하는 것의 이름. 팩이면 "낙화 (생강꽃 가지)", 여럿이면 "오픈런·탄환이 찍은 마침표".
@@ -389,6 +404,9 @@ impl Advisor<'_> {
             .iter()
             .map(|p| self.data.pack(*p).name.as_str())
             .collect();
+        if packs.len() > 3 {
+            return format!("남은 공략 팩 {}개", packs.len());
+        }
         if packs.len() > 1 || q.gifts.is_empty() || q.gifts.len() > 2 {
             return packs.join("·");
         }
@@ -435,8 +453,10 @@ impl Advisor<'_> {
             let why = if must.is_empty() {
                 let end = stop.and_then(|s| s.floors.iter().max()).copied();
                 let end = match end {
-                    Some(end) if end > floor => format!("{end}층까지만 감"),
-                    _ => "이 층이 마지막".into(),
+                    // 아직 여러 층이 남았으면 급하지 않다.
+                    Some(end) if end > floor + 1 => "필수 팩".into(),
+                    Some(end) if end > floor => format!("필수 팩. {end}층까지만 나옴"),
+                    _ => "필수 팩. 이 층이 마지막".to_owned(),
                 };
                 match stop.map(|s| s.why.as_str()) {
                     Some(why) if !why.is_empty() => format!("{end}. {why}"),
@@ -447,11 +467,14 @@ impl Advisor<'_> {
             } else {
                 format!("{} 필수. 클리어 보너스엔 없음, 상점에서", self.names(&must))
             };
-            // 둘 다 떴으면 공략 차례대로. 못 고른 쪽은 다음 층에 간다.
+            // 여럿 떴으면 보너스로 먹을 것이 보이는 팩부터, 그다음은 공략 차례대로.
+            // 못 고른 쪽은 다음 층에 간다.
             let first = stop.is_some_and(|s| s.best == floor);
+            let sure = q.gifts.iter().filter(|g| bonus.contains(g)).count() as i32;
+            let turn = q.packs.iter().position(|p| *p == id).unwrap_or(0) as i32;
             return Some(Advice {
                 rank: Rank::Pick,
-                score: MUST + 100 + i32::from(first) * 50,
+                score: MUST + 100 + i32::from(first) * 50 + sure * 20 - turn,
                 why,
                 gifts,
             });

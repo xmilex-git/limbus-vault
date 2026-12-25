@@ -50,6 +50,10 @@ fn main() {
         floor: args.get(3).map_or(0, |f| f.parse().unwrap()),
         ..Progress::default()
     };
+    // 앱이 적어 둔 진행을 그대로 쓴다.
+    if let Ok(run) = std::env::var("RUN") {
+        progress = Progress::from_text(&std::fs::read_to_string(run).unwrap(), &data);
+    }
     for g in args.get(5).iter().flat_map(|a| a.split(';')) {
         progress.owned.extend(data.gift_id(g));
     }

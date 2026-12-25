@@ -222,7 +222,7 @@ fn the_first_floor_hunts_for_a_cost_gift() {
     assert_eq!(a.hunt(1, &without, Some(2)), Some(Hunt::Refresh));
     assert_eq!(a.hunt(1, &without, None), Some(Hunt::Refresh));
     assert_eq!(a.hunt(1, &without, Some(0)), Some(Hunt::Reset));
-    assert_eq!(a.hunt(6, &without, Some(0)), None);
+    assert_eq!(a.hunt(11, &without, Some(0)), None);
     let ranks = |seen| {
         let all = a.packs(1, seen);
         all.into_iter()
@@ -271,7 +271,7 @@ fn the_second_floor_hunts_for_a_pack() {
         assert_eq!(see(&progress, chicken, Some(0)), (None, Some(Hunt::Reset)));
         let found = (Some(Rank::Pick), Some(Hunt::Found(Vec::new())));
         assert_eq!(see(&progress, fall, Some(0)), found);
-        // 관측으로 이미 얻었으면 낙화를 찾지 않는다.
+        // 거기서만 나오는 것이 있으면 이미 들른 것이다.
         progress.has(branch);
         assert_eq!(see(&progress, chicken, Some(0)).1, None);
     }
@@ -314,7 +314,79 @@ fn packs_with_a_deadline_come_before_anything_else() {
     assert!(scores[0] == 0 && scores[1] > 0 && scores[2] == 0);
 }
 
-/// 필수 기프트가 나오는 팩은 공략에서 마지막으로 들를 수 있는 층에서만 꼭 찾는다.
+/// 10층까지 공략에 적힌 팩은 다 들른다. 남은 것이 하나도 안 뜨면 새로고침이다.
+#[test]
+fn every_pack_of_the_route_is_hunted() {
+    let data = data();
+    let id = |n: &str| data.pack_id(n).unwrap();
+    let mut progress = Progress::default();
+    for (floor, pack) in [
+        (2, "낙화"),
+        (3, "오픈런"),
+        (4, "탄환이 찍은 마침표"),
+        (6, "시간살인시간 BokGak"),
+        (7, "워프특급 살인사건 BokGak"),
+        (8, "20번구의 기적 BokGak"),
+    ] {
+        progress.jump(floor);
+        progress.picked(id(pack));
+    }
+    // 5층에 들어가는 것은 못 봤지만 거기서만 나오는 기프트가 있다.
+    progress.has(gift(&data, "굴레"));
+    progress.at_floor(9);
+    let deck = &data.guides[guide(&data, "르누아르 진동·충전덱")];
+    let see = |progress: &Progress, floor, packs: &[&str], left| {
+        let a = Advisor {
+            data: &data,
+            guide: deck,
+            progress,
+        };
+        let seen: Vec<(PackId, &[GiftId])> = packs.iter().map(|p| (id(p), &[][..])).collect();
+        let picks = a.packs(floor, &seen).iter().map(Option::is_some).collect();
+        (picks, a.hunt(floor, &seen, left))
+    };
+    let shown = ["3호선", "5호선", "검과 작품"];
+    let none: Vec<bool> = vec![false; 3];
+    assert_eq!(
+        see(&progress, 9, &shown, Some(5)),
+        (none.clone(), Some(Hunt::Refresh))
+    );
+    assert_eq!(
+        see(&progress, 9, &shown, Some(0)),
+        (none, Some(Hunt::Reset))
+    );
+    let (picks, hunt) = see(&progress, 9, &["3호선", "번잡한 색채"], Some(5));
+    assert_eq!(picks, [false, true]);
+    assert_eq!(hunt, Some(Hunt::Found(Vec::new())));
+    // 9층에서 하나를 갔으면 10층은 나머지다.
+    progress.picked(id("번잡한 색채"));
+    progress.at_floor(10);
+    let both = ["번잡한 색채", "보존의 신념"];
+    assert_eq!(see(&progress, 10, &both, Some(5)).0, [false, true]);
+}
+
+/// 어느 공략이든 1층의 코스트 기프트를 빼면 10층까지 층마다 꼭 갈 팩이 있다.
+#[test]
+fn every_floor_to_the_tenth_has_a_pack() {
+    let data = data();
+    let progress = Progress::default();
+    for guide in &data.guides {
+        for floor in 2..=10 {
+            let a = Advisor {
+                data: &data,
+                guide,
+                progress: &progress,
+            };
+            let quarry = a.quarry(floor).unwrap_or_default();
+            assert!(!quarry.packs.is_empty(), "{} {floor}층", guide.deck);
+            for p in quarry.packs {
+                assert!(data.pack(p).comes(floor), "{} {floor}층", data.pack(p).name);
+            }
+        }
+    }
+}
+
+/// 이 층이 마지막 기회인 것이 있으면 그 팩부터 찾는다.
 #[test]
 fn a_must_pack_is_hunted_on_its_last_floor() {
     let data = data();
@@ -328,7 +400,7 @@ fn a_must_pack_is_hunted_on_its_last_floor() {
         let packs = a.quarry(floor).map_or(Vec::new(), |q| q.packs);
         packs.iter().map(|p| data.pack(*p).name.as_str()).collect()
     };
-    assert_eq!(names("르누아르 진동·충전덱", 9), [""; 0]);
+    assert_eq!(names("르누아르 진동·충전덱", 9).len(), 6);
     assert_eq!(names("르누아르 진동·충전덱", 10), ["2호선"]);
     assert_eq!(names("르루주 출혈·충전덱", 2), ["헬스 치킨"]);
     assert_eq!(names("중지덱", 5), ["심야청소 BokGak"]);

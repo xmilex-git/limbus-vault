@@ -222,7 +222,8 @@ enum Ink {
     /// 진한 빨간 글자에 가까운 것만 남긴다. 불꽃과 영문 로고가 겹친 헬스 치킨.
     Ruby,
     /// 새빨간 짧은 글만 남겨 글자 높이의 이만큼(%) 띄워 세 번 늘어놓는다. 검붉은 영문 로고와 겹친 교본.
-    Thrice(usize),
+    /// 앞의 값이 참이면 새빨간 글 대신 보라색 글이다. 로고와 겹친 5호선.
+    Thrice(bool, usize),
     /// 인격 이름의 글자색에 가까운 것만 남기고, 넓적한 글꼴이라 세로로 이만큼(%) 늘린다.
     Name(u16),
 }
@@ -821,7 +822,7 @@ impl Look<'_> {
                 apply(ink, &mut piece);
                 match ink {
                     Ink::Name(percent) => taller(&piece, percent),
-                    Ink::Thrice(gap) => thrice(&piece, gap).unwrap_or(piece),
+                    Ink::Thrice(_, gap) => thrice(&piece, gap).unwrap_or(piece),
                     _ => piece,
                 }
             })
@@ -1162,19 +1163,25 @@ impl Look<'_> {
         Some(Area::new(left, y - long(25), width, long(48)))
     }
 
-    /// 새빨갛고 짧은 이름. 그런 글이 없으면 읽지 않는다.
-    fn red_pack(&mut self, slot: &Slot, y: i32, size: f32) -> Option<(Match, String)> {
+    /// 새빨갛거나 보라색인 짧은 이름. 그런 글이 없으면 읽지 않는다.
+    fn short_pack(
+        &mut self,
+        slot: &Slot,
+        y: i32,
+        size: f32,
+        purple: bool,
+    ) -> Option<(Match, String)> {
         let long = |n: i32| (n as f32 * size).round() as i32;
         let middle = slot.name.x + slot.name.width / 2;
         let line = Area::new(middle - long(180), y - long(33), long(360), long(68));
         let zoom = 1.0 / (size * self.layout.scale);
         let mut piece = self.frame.crop(self.layout.area(line), zoom);
-        apply(Ink::Thrice(0), &mut piece);
+        apply(Ink::Thrice(purple, 0), &mut piece);
         thrice(&piece, 0)?;
         // 어느 하나로는 못 읽는 때가 있어도 여럿이면 그중에는 읽힌다.
-        let views = [20, 40, 30, 10]
-            .into_iter()
-            .flat_map(|gap| [1.4, 1.0, 2.0, 0.7].map(|zoom| (zoom / size, Ink::Thrice(gap))));
+        let views = [20, 40, 30, 10].into_iter().flat_map(|gap| {
+            [1.4, 1.0, 2.0, 0.7].map(|zoom| (zoom / size, Ink::Thrice(purple, gap)))
+        });
         views.into_iter().find_map(|(zoom, ink)| {
             let text = self.read_cells(&[line], zoom, ink).join(" ");
             Some((agreed(&text, &self.seer.packs)?, text))
@@ -1193,7 +1200,11 @@ impl Look<'_> {
         let seer = self.seer;
         let red: Vec<Option<(Match, String)>> = slots
             .iter()
-            .map(|slot| self.red_pack(slot, y(slot), size))
+            .map(|slot| {
+                let y = y(slot);
+                self.short_pack(slot, y, size, false)
+                    .or_else(|| self.short_pack(slot, y, size, true))
+            })
             .collect();
         let mut known = red.iter().map(Option::is_some);
         slots.retain(|_| !known.next().unwrap());
@@ -1875,15 +1886,18 @@ fn agreed(text: &str, names: &Index) -> Option<Match> {
 }
 
 fn apply(ink: Ink, piece: &mut Frame) {
-    if let Ink::Thrice(_) = ink {
+    if let Ink::Thrice(purple, _) = ink {
         for p in piece.pixels.as_chunks_mut::<4>().0 {
-            let v = p[2].saturating_sub(p[0].max(p[1])).saturating_sub(80);
-            p[..3].fill(v.saturating_mul(3));
+            let v = match purple {
+                true => p[2].min(p[0]).saturating_sub(p[1]).saturating_sub(40),
+                false => p[2].saturating_sub(p[0].max(p[1])).saturating_sub(80),
+            };
+            p[..3].fill(v.saturating_mul(if purple { 6 } else { 3 }));
         }
         return;
     }
     let grey: Option<fn(&[u8]) -> u8> = match ink {
-        Ink::Plain | Ink::Soft | Ink::Thrice(_) => return,
+        Ink::Plain | Ink::Soft | Ink::Thrice(..) => return,
         Ink::Bright => None,
         Ink::Blue => Some(|p| p[0]),
         Ink::Red => Some(|p| p[2]),

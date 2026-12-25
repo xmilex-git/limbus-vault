@@ -864,12 +864,24 @@ fn hunt(screen: &Screen, advisor: &Advisor, left: Option<u8>) -> (Vec<Tip>, Opti
         have: None,
     };
     let needed = advisor.quarry_name(&quarry);
+    let in_sight = |p: &PackId| packs.iter().any(|s| s.0 == *p);
     match state {
         Hunt::Found(g) if quarry.packs.is_empty() => {
             (Vec::new(), Some(format!("{} 떴음", advisor.names(&g))))
         }
-        Hunt::Found(_) => (Vec::new(), Some(format!("{needed} 떴음"))),
-        _ if !all_read(screen) => (Vec::new(), Some("팩 확인 중".into())),
+        Hunt::Found(_) => {
+            let names: Vec<&str> = quarry
+                .packs
+                .iter()
+                .filter(|p| in_sight(p))
+                .map(|p| advisor.data.pack(*p).name.as_str())
+                .collect();
+            (Vec::new(), Some(format!("{} 떴음", names.join("·"))))
+        }
+        _ if !all_read(screen) => {
+            let say = format!("못 읽은 팩 있음. {needed} 없으면 새로고침 권장");
+            (Vec::new(), Some(say))
+        }
         Hunt::Refresh => {
             let count = left.map_or(String::new(), |n| format!(". {n}번 남음"));
             let tip = press("새로고침 권장", format!("{needed} 안 뜸{count}"));
