@@ -202,6 +202,8 @@ enum Ink {
     Yellow,
     /// 진한 빨간 글자에 가까운 것만 남긴다. 불꽃과 영문 로고가 겹친 헬스 치킨.
     Ruby,
+    /// 새빨간 짧은 글만 남겨 글자 높이의 이만큼(%) 띄워 세 번 늘어놓는다. 검붉은 영문 로고와 겹친 교본.
+    Thrice(usize),
     /// 인격 이름의 글자색에 가까운 것만 남기고, 넓적한 글꼴이라 세로로 이만큼(%) 늘린다.
     Name(u16),
 }
@@ -780,6 +782,7 @@ impl Look<'_> {
                 apply(ink, &mut piece);
                 match ink {
                     Ink::Name(percent) => taller(&piece, percent),
+                    Ink::Thrice(gap) => thrice(&piece, gap).unwrap_or(piece),
                     _ => piece,
                 }
             })
@@ -1032,6 +1035,25 @@ impl Look<'_> {
         Some(Area::new(left, y - long(25), width, long(48)))
     }
 
+    /// 새빨갛고 짧은 이름. 그런 글이 없으면 읽지 않는다.
+    fn red_pack(&mut self, slot: &Slot, y: i32, size: f32) -> Option<(Match, String)> {
+        let long = |n: i32| (n as f32 * size).round() as i32;
+        let middle = slot.name.x + slot.name.width / 2;
+        let line = Area::new(middle - long(180), y - long(33), long(360), long(68));
+        let zoom = 1.0 / (size * self.layout.scale);
+        let mut piece = self.frame.crop(self.layout.area(line), zoom);
+        apply(Ink::Thrice(0), &mut piece);
+        thrice(&piece, 0)?;
+        // 어느 하나로는 못 읽는 때가 있어도 여럿이면 그중에는 읽힌다.
+        let views = [20, 40, 30, 10]
+            .into_iter()
+            .flat_map(|gap| [1.4, 1.0, 2.0, 0.7].map(|zoom| (zoom / size, Ink::Thrice(gap))));
+        views.into_iter().find_map(|(zoom, ink)| {
+            let text = self.read_cells(&[line], zoom, ink).join(" ");
+            Some((agreed(&text, &self.seer.packs)?, text))
+        })
+    }
+
     /// 「BokGak」이 붙은 카드는 꼬리를 떼고 읽어 짝이 있는 이름 중에서만 찾는다.
     /// 영문 꼬리와 같이 읽으면 한글까지 흐려진다.
     fn pack_names(
@@ -1042,6 +1064,12 @@ impl Look<'_> {
         size: f32,
     ) -> Vec<Option<(Match, String)>> {
         let seer = self.seer;
+        let red: Vec<Option<(Match, String)>> = slots
+            .iter()
+            .map(|slot| self.red_pack(slot, y(slot), size))
+            .collect();
+        let mut known = red.iter().map(Option::is_some);
+        slots.retain(|_| !known.next().unwrap());
         let mut tailed = vec![false; slots.len()];
         for (slot, tailed) in slots.iter_mut().zip(&mut tailed) {
             if let Some(head) = self.before_bokgak(slot, y(slot), size) {
@@ -1060,7 +1088,10 @@ impl Look<'_> {
                 })
             }
         };
-        self.names(&slots, views, find)
+        let mut rest = self.names(&slots, views, find).into_iter();
+        red.into_iter()
+            .map(|r| r.or_else(|| rest.next().flatten()))
+            .collect()
     }
 
     /// 지도에서는 영문 꼬리 「BokGak」이 자주 빠진다. 짝이 있는 이름이면 꼬리만 다시 읽어
@@ -1670,9 +1701,60 @@ fn taller(piece: &Frame, percent: u16) -> Frame {
     }
 }
 
+/// 가운데의 짧은 글을 세 번 늘어놓은 그림. 두 글자뿐인 줄은 글자 읽기가 글로 보지 않는다.
+/// 글이 없거나 길면 `None`.
+fn thrice(piece: &Frame, gap: usize) -> Option<Frame> {
+    let (w, h) = (piece.width as usize, piece.height as usize);
+    let lit = |x: usize, y: usize| piece.pixels[(y * w + x) * 4 + 2] > 128;
+    let column = |x: &usize| (0..h).filter(|y| lit(*x, *y)).count() * 16 > h;
+    let row = |y: &usize| (0..w).filter(|x| lit(*x, *y)).count() * 16 > h;
+    let (left, right) = ((0..w).find(column)?, (0..w).rfind(column)? + 1);
+    let (top, bottom) = ((0..h).find(row)?, (0..h).rfind(row)? + 1);
+    let (wide, tall) = (right - left, bottom - top);
+    if wide < tall || wide > tall * 4 {
+        return None;
+    }
+    let gap = tall * gap / 100;
+    let (width, height) = ((wide + gap) * 3 + gap, tall + gap * 2);
+    let mut pixels = vec![0; width * height * 4];
+    for i in 0..3 * tall {
+        let (n, y) = (i / tall, i % tall);
+        let from = ((top + y) * w + left) * 4;
+        let to = ((gap + y) * width + gap + n * (wide + gap)) * 4;
+        pixels[to..to + wide * 4].copy_from_slice(&piece.pixels[from..from + wide * 4]);
+    }
+    Some(Frame {
+        width: width as u32,
+        height: height as u32,
+        pixels,
+    })
+}
+
+/// 세 번 늘어놓은 글을 읽은 것에서 이름 하나. 둘 이상이 같은 이름이어야 한다.
+fn agreed(text: &str, names: &Index) -> Option<Match> {
+    let letters: Vec<char> = text.chars().filter(|c| c.is_alphanumeric()).collect();
+    if letters.len() < 6 || !letters.len().is_multiple_of(3) {
+        return None;
+    }
+    let found: Vec<Match> = letters
+        .chunks_exact(letters.len() / 3)
+        .filter_map(|c| names.find(&c.iter().collect::<String>()))
+        .filter(Match::sure)
+        .collect();
+    let same = |m: &&Match| found.iter().filter(|o| o.id == m.id).count() >= 2;
+    found.iter().find(same).copied()
+}
+
 fn apply(ink: Ink, piece: &mut Frame) {
+    if let Ink::Thrice(_) = ink {
+        for p in piece.pixels.as_chunks_mut::<4>().0 {
+            let v = p[2].saturating_sub(p[0].max(p[1])).saturating_sub(80);
+            p[..3].fill(v.saturating_mul(3));
+        }
+        return;
+    }
     let grey: Option<fn(&[u8]) -> u8> = match ink {
-        Ink::Plain | Ink::Soft => return,
+        Ink::Plain | Ink::Soft | Ink::Thrice(_) => return,
         Ink::Bright => None,
         Ink::Blue => Some(|p| p[0]),
         Ink::Red => Some(|p| p[2]),
@@ -1751,6 +1833,19 @@ fn is_skill_swap(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_written_three_times_must_agree() {
+        let names = Index::new(["교본", "낙화", "오픈런"]);
+        let id = |t: &str| agreed(t, &names).map(|m| m.id);
+        assert_eq!(id("교본 교본 교본"), Some(0));
+        // 받침이 뭉개져도 다른 팩과 헷갈릴 이름은 아니다.
+        assert_eq!(id("교보교보교보"), Some(0));
+        assert_eq!(id("오픈런오픈런오픈런"), Some(2));
+        for bad in ["교본", "교본 결혼 일최", "", "111"] {
+            assert_eq!(id(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn refreshes_left_survive_common_misreads() {
