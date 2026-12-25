@@ -130,6 +130,11 @@ pub fn packs(even: bool) -> impl Iterator<Item = Slot> {
     })
 }
 
+/// 테마팩 이름 한 줄. 위의 영문 장식을 뺀 자리다.
+pub fn pack_line(pack: &Slot) -> Area {
+    Area::new(pack.name.x, pack.name.y + 22, pack.name.width, 64)
+}
+
 /// 테마팩 아래 클리어 보너스 아이콘 4개.
 pub fn pack_bonus(pack: &Slot) -> [Area; 4] {
     let cx = pack.name.x + pack.name.width / 2;

@@ -732,6 +732,11 @@ impl Data {
             .position(|g| g.name == name)
             .map(|i| i as GiftId)
     }
+    /// 이름 뒤에 「BokGak」만 더 붙은 팩. 나오는 기프트가 다르니 헷갈리면 안 된다.
+    pub fn bokgak(&self, pack: PackId) -> Option<PackId> {
+        self.pack_id(&format!("{} BokGak", self.pack(pack).name))
+    }
+
     pub fn pack_id(&self, name: &str) -> Option<PackId> {
         self.packs
             .iter()

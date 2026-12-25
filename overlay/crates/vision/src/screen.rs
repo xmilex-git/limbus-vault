@@ -131,6 +131,8 @@ pub struct Seer {
     /// 기프트 등급.
     grades: Vec<u8>,
     packs: Index,
+    /// 팩마다 이름 뒤에 「BokGak」이 더 붙은 짝.
+    bokgak: Vec<Option<PackId>>,
     identities: Vec<(u8, Key)>,
     events: Vec<EventKeys>,
     icons: Arc<Icons>,
@@ -140,6 +142,21 @@ pub struct Seer {
 struct EventKeys {
     first_line: Key,
     choices: Vec<(u8, Key)>,
+}
+
+/// 팩 이름의 「BokGak」. 글자 몇 개는 틀리게 읽힌다.
+fn has_bokgak(text: &str) -> bool {
+    let text: String = text
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| match c {
+            '0' => 'o',
+            'å' | 'ä' | 'á' | 'à' => 'a',
+            c => c,
+        })
+        .collect();
+    ["bokg", "okga", "kgak"].iter().any(|p| text.contains(p))
 }
 
 /// 이만큼 비슷하면 그 선택지로 본다.
@@ -343,6 +360,9 @@ impl Seer {
             gifts: Index::new(data.gifts.iter().map(|g| g.name.as_str())),
             grades: data.gifts.iter().map(|g| g.grade).collect(),
             packs: Index::new(data.packs.iter().map(|p| p.name.as_str())),
+            bokgak: (0..data.packs.len())
+                .map(|i| data.bokgak(i as PackId))
+                .collect(),
             identities: data
                 .identities
                 .iter()
@@ -993,12 +1013,34 @@ impl Look<'_> {
         found
     }
 
+    /// 영문 꼬리 「BokGak」은 한글과 같이 읽으면 자주 빠진다. 짝이 있는 이름이면 꼬리만 다시 읽어
+    /// 어느 쪽인지 가린다. `area`는 창 픽셀로 잰 이름 자리.
+    fn full_pack(&mut self, id: PackId, read: &str, area: Area) -> PackId {
+        let Some(long) = self.seer.bokgak[usize::from(id)] else {
+            return id;
+        };
+        let cut = area.width * 2 / 5;
+        let tail = Area::new(area.x + cut, area.y, area.width - cut, area.height);
+        let views = [
+            (1.5, Ink::Plain),
+            (1.5, Ink::Yellow),
+            (2.0, Ink::Bright),
+            (1.0, Ink::Plain),
+        ];
+        let found = has_bokgak(read)
+            || views.into_iter().any(|(zoom, ink)| {
+                let texts = self.read_sheet(&[(tail, zoom), (area, zoom)], |_| ink);
+                texts.iter().any(|t| has_bokgak(t))
+            });
+        if found { long } else { id }
+    }
+
     fn packs(&mut self) -> Vec<Item> {
         let seer = self.seer;
         let mut best: Vec<Item> = Vec::new();
         for even in [false, true] {
             let slots: Vec<Slot> = layout::packs(even).collect();
-            let found = self.names(
+            let mut found = self.names(
                 &slots,
                 &[
                     (1.5, Ink::Plain),
@@ -1015,6 +1057,24 @@ impl Look<'_> {
                 ],
                 |_, t| seer.packs.find(t),
             );
+            // 이름 위의 영문 장식까지 읽혀 흐려진 것은 이름 줄만 좁혀서 다시 읽는다.
+            for (slot, hit) in slots.iter().zip(&mut found) {
+                let line = [layout::pack_line(slot)];
+                let vague = |m: &Match| m.plausible() && !m.sure();
+                for (zoom, ink) in [(2.0, Ink::Soft), (1.5, Ink::Plain), (1.2, Ink::Bright)] {
+                    let Some(old) = hit.as_ref().map(|h| h.0).filter(vague) else {
+                        break;
+                    };
+                    let text = self.read_cells(&line, zoom, ink).join(" ");
+                    if let Some(m) = seer.packs.find(&text).filter(|m| m.score > old.score) {
+                        *hit = Some((m, text));
+                    }
+                }
+                if let Some((m, read)) = hit.as_mut().filter(|(m, _)| m.plausible()) {
+                    let area = self.layout.area(line[0]);
+                    m.id = self.full_pack(m.id, read, area);
+                }
+            }
             let items: Vec<Item> = slots
                 .iter()
                 .zip(found)
@@ -1072,10 +1132,11 @@ impl Look<'_> {
             let end = frame.y + frame.height;
             frame.y = frame.y.max(top);
             frame.height = end.min(bottom) - frame.y;
+            let name = self.layout.area(slot.name);
             items.push(Item {
                 area: self.layout.area(frame),
                 what: What::Pack {
-                    id: m.id,
+                    id: self.full_pack(m.id, &read, name),
                     bonus: Vec::new(),
                 },
                 sure: true,
@@ -1233,7 +1294,7 @@ impl Look<'_> {
             .map(|(m, read)| Item {
                 area: slot.frame,
                 what: What::Pack {
-                    id: m.id,
+                    id: self.full_pack(m.id, &read, area),
                     bonus: Vec::new(),
                 },
                 sure: m.sure(),

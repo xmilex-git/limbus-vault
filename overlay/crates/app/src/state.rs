@@ -245,6 +245,13 @@ impl State {
             };
             self.shelf = screen.items.iter().filter_map(gift).collect();
         }
+        if screen.kind == Kind::Map {
+            for i in &mut screen.items {
+                if let What::Pack { id, .. } = &mut i.what {
+                    *id = self.chosen(*id);
+                }
+            }
+        }
         if let Some((who, _)) = &mut screen.skills {
             let near = || nearest_sinner(&screen.swap_title, &self.offered);
             *who = who.or(self.asked).or_else(near);
@@ -411,6 +418,13 @@ impl State {
         }
         let floor = if now.is_none() { p.floor } else { p.floor + 1 };
         data.pack(first).comes(floor).then_some((floor, first))
+    }
+
+    /// 지도에서는 이름 뒤의 「BokGak」을 놓칠 수 있다. 고르는 화면에 그 짝만 있었으면 그것이다.
+    fn chosen(&self, pack: PackId) -> PackId {
+        let offered = |id: PackId| self.bonuses.iter().any(|(p, _)| *p == id);
+        let long = self.data().bokgak(pack).filter(|l| offered(*l));
+        long.filter(|_| !offered(pack)).unwrap_or(pack)
     }
 
     /// 지금 층의 팩을 알았다. 고를 때 본 클리어 보너스도 같이 적는다.
@@ -810,6 +824,22 @@ mod tests {
         let tips = s.tips.as_ref().unwrap();
         assert_eq!(tips.list[0].name, "호흡");
         assert_eq!(tips.list[1].name, "관통");
+    }
+
+    /// 지도에서 「BokGak」을 놓쳐도 고르는 화면에서 본 팩으로 안다.
+    #[test]
+    fn a_missed_bokgak_is_known_from_the_offer() {
+        let mut s = state();
+        s.act(Act::Choose(deck(&s, "르누아르 진동·충전덱")));
+        s.progress.floor = 6;
+        let short = s.data().pack_id("시간살인시간").unwrap();
+        let long = s.data().bokgak(short).unwrap();
+        assert_eq!(s.data().bokgak(long), None);
+        assert_eq!(s.chosen(short), short);
+        s.bonuses.push((long, Vec::new()));
+        assert_eq!(s.chosen(short), long);
+        s.bonuses.push((short, Vec::new()));
+        assert_eq!(s.chosen(short), short);
     }
 
     /// 교체 창에서 이름을 못 읽어도 상점에서 누른 칸이나 비슷한 글자로 누구인지 안다.
