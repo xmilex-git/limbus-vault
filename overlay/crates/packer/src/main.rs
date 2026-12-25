@@ -464,7 +464,7 @@ mod tests {
     fn the_blank_guide_has_every_field() {
         let blank = include_str!("../../../../.claude/skills/limbus-guide/templates/앱 공략.toml");
         assert_eq!(guides::unreadable(blank), None);
-        let without = blank.replace("fuse = \"listed\"\n", "");
+        let without = blank.replace("fuse = \"listed\"", "");
         assert!(guides::unreadable(&without).unwrap().contains("fuse"));
     }
 
