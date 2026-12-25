@@ -35,7 +35,11 @@ const STUBBORN: f32 = 1.0;
 impl Trial {
     /// 「공격 레벨 +3, 최대 체력 +5%」. 아는 것이 하나도 없으면 `None`.
     pub fn parse(level: u8, text: &str) -> Option<Self> {
-        let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let mut text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        // 글자 읽기가 늘 같은 꼴로 틀리는 것. 「5%」는 「50/0」, 「+1」은 「+l」이 된다.
+        for (bad, good) in [("0/0", "%"), ("+l", "+1"), ("+I", "+1"), ("+|", "+1")] {
+            text = text.replace(bad, good);
+        }
         let mut t = Self {
             level,
             ..Self::default()
@@ -48,21 +52,27 @@ impl Trial {
             let end = rest[start..]
                 .find(|c: char| !c.is_ascii_digit() && c != '.')
                 .map_or(rest.len(), |e| start + e);
-            // 「세력」은 「체력」을 잘못 읽은 것이다.
-            let name = &rest[..start].replace("세력", "체력");
+            let name = &rest[..start];
+            // 부호가 둘이면 앞의 숫자 하나를 못 읽고 지나친 것이다.
+            if name.matches(['+', '-']).count() > 1 {
+                return None;
+            }
             let percent = rest[end..].starts_with('%');
             let value: f32 = rest[start..end].trim_end_matches('.').parse().ok()?;
             let small = value as u8;
             from += end;
             known = true;
             let is = |a: &str| name.contains(a);
+            // 「체력」과 「피해」는 자주 뭉개져서 같이 적힌 말로도 알아본다.
+            let health = is("체력") || is("최대");
+            let harm = is("피해") || is("가하는");
             match () {
                 // 전투 전체에 걸리는 「보스 전투 최대 체력」도 여기다.
-                () if is("체력") => t.health += value,
+                () if health => t.health += value,
                 () if is("공격") => t.attack = small,
                 () if is("방어") => t.defense = small,
                 () if is("받는") => t.guard = value,
-                () if is("피해") => t.harm = value,
+                () if harm => t.harm = value,
                 // 빼기 코인은 더하기 코인과 짝이라 한 번만 센다.
                 () if is("빼기") => {}
                 () if is("코인") => t.coin = small,
@@ -74,8 +84,8 @@ impl Trial {
                 }
                 () => known = false,
             }
-            // 「5%」가 「50/0」으로 읽히는 일이 있다. 퍼센트일 자리에 표시가 없으면 못 읽은 것이다.
-            let share = is("체력") || is("받는") || is("피해");
+            // 퍼센트일 자리에 표시가 없으면 못 읽은 것이다.
+            let share = health || is("받는") || harm;
             if !known || share != percent {
                 return None;
             }
@@ -290,9 +300,14 @@ mod tests {
         assert_eq!((t.coin, t.power, t.harm), (1, 0, 5.0));
         assert!(trial(1, "받는 피해량 -25%\n가하는 피해량 +25%").is_stubborn());
         assert_eq!(trial(2, "수비 스킬 최종 위력 +1").power, 0);
+        // 글자 읽기가 자주 틀리는 꼴.
+        let t = trial(2, "공격 레벨 + l, 최대 세틱 +2.50/0,\n가하는 표!öH량 +50/0");
+        assert_eq!((t.attack, t.health, t.harm), (1, 2.5, 5.0));
+        assert_eq!(trial(1, "받는 표!해량 -50/0").guard, 5.0);
         for bad in [
-            "받는 표!해량 -50/0",
-            "최대 체력 +50/0",
+            "기본 위력 + ㅣ, 공격 레벨 +1",
+            "끔싁 래픧 +4, 최대 체력 +10%",
+            "최대 체력 +50",
             "???",
             "",
             "속도 +1",

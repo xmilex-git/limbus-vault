@@ -97,12 +97,12 @@ pub const SWAP_CARDS: [Area; 3] = [
     Area::new(1626, 366, 606, 604),
 ];
 
-/// 기프트 카드 아래 붙은 고난: 적 레벨 증가의 붉은 바탕, 그 숫자, 내용.
+/// 기프트 카드 아래 붙은 고난: 적 레벨 증가의 붉은 바탕, 그 숫자, 내용. 내용은 한 줄에서 세 줄까지다.
 pub fn trial(card: Area) -> [Area; 3] {
     [
         Area::new(card.x + 8, card.y + 552, 108, 86),
         Area::new(card.x + 22, card.y + 592, 80, 46),
-        Area::new(card.x + 28, card.y + 664, 444, 116),
+        Area::new(card.x + 28, card.y + 648, 444, 136),
     ]
 }
 
