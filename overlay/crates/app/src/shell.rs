@@ -313,7 +313,10 @@ impl App {
                 if self.state.status == Status::Waiting {
                     self.state.status = Status::Watching;
                 }
-                let _ = self.orders.send(Order::Watch(g.0 as isize));
+                let _ = self.orders.send(Order::Watch {
+                    game: g.0 as isize,
+                    keen: false,
+                });
             }
             None => {
                 self.peek = false;

@@ -133,6 +133,8 @@ struct EventKeys {
 /// 읽기 전에 글자만 도드라지게 바꾸는 방법.
 #[derive(Clone, Copy, PartialEq)]
 enum Ink {
+    /// 살짝 흐리게.
+    Soft,
     /// 그대로.
     Plain,
     /// 가장 밝은 곳이 하얘지게 키운다.
@@ -321,6 +323,17 @@ impl Seer {
         }
     }
 
+    /// 글자를 읽지 않고 화면 종류만 본다. 아주 싸다. 확실하지 않으면 `None`.
+    pub fn glance(&self, frame: &Frame) -> Option<Kind> {
+        let mut look = Look {
+            seer: self,
+            frame,
+            layout: Layout::new(frame.width, frame.height),
+            reader: &mut Blind,
+        };
+        look.kind()
+    }
+
     pub fn see(&self, frame: &Frame, reader: &mut dyn Reader) -> Screen {
         let layout = Layout::new(frame.width, frame.height);
         let mut look = Look {
@@ -359,6 +372,32 @@ impl Seer {
             entry: kind == Kind::Formation && look.entry(),
             size: (frame.width, frame.height),
         }
+    }
+}
+
+impl Screen {
+    /// 읽힌 글자나 자리가 조금 다른 것은 빼고, 뜻이 같은지 본다.
+    pub fn agrees(&self, other: &Self) -> bool {
+        let near = |a: Area, b: Area| (a.x - b.x).abs() < 6 && (a.y - b.y).abs() < 6;
+        (self.kind, self.floor, self.entry, self.size)
+            == (other.kind, other.floor, other.entry, other.size)
+            && self.picked == other.picked
+            && self.refresh.map(|r| r.0) == other.refresh.map(|r| r.0)
+            && self.items.len() == other.items.len()
+            && self
+                .items
+                .iter()
+                .zip(&other.items)
+                .all(|(a, b)| a.what == b.what && a.sure == b.sure && near(a.area, b.area))
+    }
+
+    /// 얼마나 많이 알아봤는지.
+    pub fn known(&self) -> usize {
+        let of = |i: &Item| match &i.what {
+            What::Pack { bonus, .. } => 1 + bonus.len(),
+            _ => 1,
+        };
+        self.items.iter().filter(|i| i.sure).map(of).sum()
     }
 }
 
@@ -401,29 +440,52 @@ struct Look<'a> {
     reader: &'a mut dyn Reader,
 }
 
+/// 제목이 `kind`인 자리들.
+fn places_of(kind: Kind) -> impl Iterator<Item = &'static Place> {
+    PLACES
+        .iter()
+        .filter(move |p| p.titles.iter().any(|(_, k)| *k == kind))
+}
+
+/// 글자를 안 읽는 읽기 도구.
+struct Blind;
+
+impl Reader for Blind {
+    fn read(&mut self, _: &Frame) -> Vec<Line> {
+        Vec::new()
+    }
+}
+
 impl Look<'_> {
     /// 제목 자리들을 읽어 화면 종류와 층을 정한다. 둘 이상 맞으면 위에 뜬 창이 이긴다.
     fn classify(&mut self) -> (Kind, Option<u8>) {
-        match self.seer.titles.find(self.frame, &self.layout) {
-            Guess::Nothing => return (Kind::Other, None),
-            Guess::Sure(kind) => {
-                let mine = |p: &&Place| p.titles.iter().any(|(_, k)| *k == kind);
-                let places: Vec<&Place> = PLACES.iter().filter(mine).collect();
-                // 확인 창이 뜨면 뒤 화면의 제목은 그대로 보이지만 어두워진다.
-                if places.first().is_some_and(|p| !p.pinned && self.dimmed(p)) {
-                    return (Kind::Other, None);
-                }
-                if !matches!(kind, Kind::Packs | Kind::PackObserve | Kind::Map) {
-                    return (kind, None);
-                }
-                let cells: Vec<(Area, f32)> =
-                    places.iter().map(|p| (self.spot(p), p.zoom)).collect();
-                let texts = self.read_sheet(&cells, |i| places[i].ink);
-                return (kind, texts.iter().find_map(|t| floor_of(t)));
-            }
-            Guess::Unclear => {}
+        let Some(kind) = self.kind() else {
+            return self.classify_by_reading();
+        };
+        if !matches!(kind, Kind::Packs | Kind::PackObserve | Kind::Map) {
+            return (kind, None);
         }
-        self.classify_by_reading()
+        let places: Vec<&Place> = places_of(kind).collect();
+        let cells: Vec<(Area, f32)> = places.iter().map(|p| (self.spot(p), p.zoom)).collect();
+        let texts = self.read_sheet(&cells, |i| places[i].ink);
+        (kind, texts.iter().find_map(|t| floor_of(t)))
+    }
+
+    /// 제목 무늬만으로 본 화면 종류.
+    fn kind(&mut self) -> Option<Kind> {
+        match self.seer.titles.find(self.frame, &self.layout) {
+            Guess::Nothing => Some(Kind::Other),
+            // 확인 창이 뜨면 뒤 화면의 제목은 그대로 보이지만 어두워진다.
+            Guess::Sure(kind)
+                if places_of(kind)
+                    .next()
+                    .is_some_and(|p| !p.pinned && self.dimmed(p)) =>
+            {
+                Some(Kind::Other)
+            }
+            Guess::Sure(kind) => Some(kind),
+            Guess::Unclear => None,
+        }
     }
 
     fn spot(&self, place: &Place) -> Area {
@@ -534,8 +596,17 @@ impl Look<'_> {
             .iter()
             .enumerate()
             .map(|(i, (area, zoom))| {
-                let mut piece = self.frame.crop(*area, zoom / self.layout.scale);
-                apply(ink(i), &mut piece);
+                let ink = ink(i);
+                let mut piece = if ink == Ink::Soft {
+                    // 줄였다가 다시 키우면 흐려진다.
+                    const SMALL: f32 = 0.6;
+                    let small = self.frame.crop(*area, SMALL / self.layout.scale);
+                    let all = Area::new(0, 0, small.width as i32, small.height as i32);
+                    small.crop(all, zoom / SMALL)
+                } else {
+                    self.frame.crop(*area, zoom / self.layout.scale)
+                };
+                apply(ink, &mut piece);
                 piece
             })
             .collect();
@@ -614,6 +685,9 @@ impl Look<'_> {
                 (zoom, Ink::Plain),
                 (zoom * 1.4, Ink::Plain),
                 (zoom * 0.8, Ink::Bright),
+                // 또렷하면 획 사이 틈 때문에 오히려 못 읽는 이름이 있다.
+                (zoom, Ink::Soft),
+                (zoom * 0.8, Ink::Soft),
             ],
             |_, t| {
                 // "프레스티지 카드++"처럼 강화 표시가 붙는다.
@@ -1063,7 +1137,7 @@ fn brightness(piece: &Frame) -> u8 {
 
 fn apply(ink: Ink, piece: &mut Frame) {
     let grey: Option<fn(&[u8]) -> u8> = match ink {
-        Ink::Plain => return,
+        Ink::Plain | Ink::Soft => return,
         Ink::Bright => None,
         Ink::Blue => Some(|p| p[0]),
         Ink::Red => Some(|p| p[2]),

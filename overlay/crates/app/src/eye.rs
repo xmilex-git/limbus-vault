@@ -1,15 +1,18 @@
-//! 게임 화면을 지켜보는 스레드. 바뀌어서 멈춘 화면만 읽는다.
+//! 게임 화면을 지켜보는 스레드.
 //!
-//! 1초에 두 번 축소판(64×36)만 비교하고, 달라졌을 때만 원본을 한 장 떠서 읽은 뒤 버린다.
-//! 게임이 다른 창에 가려져 있으면 읽지 않고 마지막 결과를 둔다.
+//! 창 캡처를 켜 두고 1초에 열몇 번 축소판(64×36)만 비교한다. 달라졌을 때만 원본을 한 장 꺼내
+//! 제목 무늬로 화면 종류를 보고, 새 화면이거나 내용이 바뀌었을 때만 글자를 읽는다.
+//! 표시를 지울지는 얼마나 바뀌었는지가 아니라 제목이 바뀌었는지로 정한다. 테마팩처럼
+//! 흔들리는 화면에서 표시가 깜빡이지 않게 하기 위해서다.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use platform::gdi::{self, Canvas};
+use platform::live::Live;
 use platform::window::{self, Area};
 use platform::{Frame, ocr, wgc};
-use vision::change::{THUMB_H, THUMB_W, Thumb};
+use vision::change::{Motion, THUMB_H, THUMB_W, Thumb};
 use vision::screen::{Kind, Screen, Seer};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
@@ -17,25 +20,34 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::supply::Supply;
 
-const TICK: Duration = Duration::from_millis(500);
-/// 얻는 것을 고르고 확인하는 화면은 빨리 지나가므로 두 배로 자주 본다.
-const HASTY: Duration = Duration::from_millis(250);
+const TICK: Duration = Duration::from_millis(50);
+/// 도울 것이 없는 화면(전투)과 게임이 뒤에 있을 때는 뜸하게 본다.
+const LAZY: Duration = Duration::from_millis(150);
+/// 창 캡처를 못 쓰는 PC. 한 번 볼 때마다 바탕화면을 붙잡으므로 자주 못 본다.
+const HEAVY: Duration = Duration::from_millis(250);
 /// 이보다 오래 쉬면 글자 읽기 도구를 버린다.
 const DROP_READER: Duration = Duration::from_secs(60);
-/// 연속한 두 장에서 이만큼 이하로 바뀌면 멈춘 것이다.
-const STILL: usize = 24;
-/// 읽은 뒤로 이만큼 바뀌면 다른 화면이 된 것이다.
+/// 읽은 뒤로 이만큼 바뀌면 다른 화면일 수 있다.
 const OTHER: usize = 90;
 /// 한 칸짜리 변화(상점에서 하나 팔림)도 놓치지 않는 값.
 const SLIGHT: usize = 6;
+/// 나타나는 중인 화면을 이 간격으로 읽어 본다.
+const EAGER: Duration = Duration::from_millis(120);
+/// 같은 화면에서 다시 읽는 간격. 결과가 그대로면 점점 늘린다.
+const SOON: Duration = Duration::from_millis(200);
 /// 계속 움직이는 화면은 이 간격으로 본다.
 const RESTLESS: Duration = Duration::from_millis(2000);
 const SLOWEST: Duration = Duration::from_secs(4);
+/// 이만큼 지나도 안 멈추면 원래 움직이는 화면이다.
+const NEVER_STILL: Duration = Duration::from_millis(700);
 
 /// 화면 스레드가 시키는 일.
 pub enum Order {
-    /// 이 창을 지켜본다 (HWND를 숫자로).
-    Watch(isize),
+    /// 이 창을 지켜본다 (HWND를 숫자로). `keen`이면 앞에 없어도 자주 본다. 시험할 때 쓴다.
+    Watch {
+        game: isize,
+        keen: bool,
+    },
     Rest,
     /// 화면이 그대로여도 다시 읽는다.
     Again,
@@ -95,32 +107,126 @@ struct Eye<F> {
     mirrored: bool,
 }
 
+/// 게임 화면을 뜨는 방법.
+enum Sight {
+    Live(Box<Live>),
+    /// 옛 Windows. 화면을 복사하므로 위에 덮인 창도 찍힌다.
+    Copy(Canvas),
+}
+
+impl Sight {
+    fn new(game: HWND) -> Option<Self> {
+        match Live::new(game) {
+            Ok(live) => Some(Self::Live(Box::new(live))),
+            Err(_) => Self::copy(),
+        }
+    }
+
+    fn copy() -> Option<Self> {
+        Canvas::new(THUMB_W as i32, THUMB_H as i32)
+            .ok()
+            .map(Self::Copy)
+    }
+
+    fn thumb(&mut self, area: Area) -> windows::core::Result<Option<Thumb>> {
+        Ok(match self {
+            Self::Live(live) => live
+                .look(area)?
+                .then(|| live.thumb(THUMB_W, THUMB_H))
+                .transpose()?
+                .map(|p| Thumb::from_bgra(&p)),
+            Self::Copy(canvas) => Some(Thumb::from_bgra(canvas.grab(area)?)),
+        })
+    }
+
+    /// 방금 본 모습의 원본.
+    fn picture(&self, game: HWND, area: Area) -> Option<Frame> {
+        match self {
+            Self::Live(live) => live.picture().ok(),
+            // 화면 복사가 검게 나오는 PC도 있다.
+            Self::Copy(_) => gdi::capture(area)
+                .ok()
+                .filter(|f| !f.is_blank())
+                .or_else(|| wgc::capture(game, area).ok()),
+        }
+    }
+}
+
+/// 마지막으로 읽은 것.
+struct Seen {
+    thumb: Thumb,
+    screen: Screen,
+    /// 화면이 멈춘 다음에 읽었다. 나타나는 중에 읽은 것은 멈추면 다시 읽는다.
+    settled: bool,
+}
+
 /// 게임이 켜져 있는 동안만 있다.
 struct Watch {
     game: HWND,
-    canvas: Canvas,
+    keen: bool,
+    sight: Sight,
     area: Option<Area>,
-    previous: Option<Thumb>,
-    /// 마지막으로 읽었을 때의 축소판과 결과.
-    seen: Option<(Thumb, Screen)>,
-    seen_at: Instant,
-    /// 같은 결과가 이어지면 늘어난다.
+    motion: Motion,
+    seen: Option<Seen>,
+    read_at: Instant,
+    /// 다시 읽기까지 기다릴 시간.
     wait: Duration,
-    gone: bool,
+    /// 표시를 치워 둔 상태가 언제부터인지. 표시가 떠 있으면 `None`.
+    gone: Option<Instant>,
+    /// 제목이 달라 보인 횟수. 한 번은 마우스나 효과가 가린 것일 수 있다.
+    doubt: u8,
+    /// 화면이 크게 바뀌어서 다시 읽어야 한다.
+    stirred: bool,
+    /// 결과가 그대로여도 한 번 더 알려야 한다.
+    confirm: bool,
+    glanced_at: Instant,
     /// 방금 표시를 그렸다. 다음 축소판에는 그 표시가 들어 있다.
     drawn: bool,
+    failures: u8,
 }
 
 impl Watch {
+    fn new(game: HWND, keen: bool) -> Option<Self> {
+        Some(Self {
+            game,
+            keen,
+            sight: Sight::new(game)?,
+            area: None,
+            motion: Motion::default(),
+            seen: None,
+            read_at: Instant::now(),
+            wait: Duration::ZERO,
+            gone: Some(Instant::now()),
+            doubt: 0,
+            stirred: false,
+            confirm: false,
+            glanced_at: Instant::now(),
+            drawn: false,
+            failures: 0,
+        })
+    }
+
     fn pace(&self) -> Duration {
-        let hasty = |(_, s): &(Thumb, Screen)| {
-            matches!(s.kind, Kind::StartKeyword | Kind::Observe | Kind::Acquired)
-        };
-        if self.seen.as_ref().is_some_and(hasty) {
-            HASTY
+        let idle = self.gone.is_none()
+            && self
+                .seen
+                .as_ref()
+                .is_some_and(|s| s.settled && s.screen.kind == Kind::Other);
+        if matches!(self.sight, Sight::Copy(_)) {
+            HEAVY
+        } else if idle || !self.keen && unsafe { GetForegroundWindow() } != self.game {
+            LAZY
         } else {
             TICK
         }
+    }
+
+    fn forget(&mut self) {
+        self.motion = Motion::default();
+        self.seen = None;
+        self.wait = Duration::ZERO;
+        self.doubt = 0;
+        self.gone = Some(Instant::now());
     }
 }
 
@@ -135,33 +241,25 @@ impl<F: Fn(News)> Eye<F> {
                 orders.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
             match order {
-                Ok(Order::Watch(hwnd)) => {
-                    let canvas = Canvas::new(THUMB_W as i32, THUMB_H as i32);
-                    self.watch = canvas.ok().map(|canvas| Watch {
-                        game: HWND(hwnd as *mut _),
-                        canvas,
-                        area: None,
-                        previous: None,
-                        seen: None,
-                        seen_at: Instant::now(),
-                        wait: Duration::ZERO,
-                        gone: true,
-                        drawn: false,
-                    });
+                Ok(Order::Watch { game, keen }) => {
+                    self.watch = Watch::new(HWND(game as *mut _), keen);
+                    self.ready();
                     self.tick();
                 }
                 Ok(Order::Rest) => self.watch = None,
                 Ok(Order::Again) => {
                     if let Some(w) = &mut self.watch {
-                        w.seen = None;
-                        w.wait = Duration::ZERO;
+                        w.confirm = true;
+                        if let Some(s) = &mut w.seen {
+                            s.settled = false;
+                        }
                     }
                 }
                 Ok(Order::Picture) => {
                     // 우리 창과 남의 창이 안 찍히는 방식으로 뜬다.
-                    let picture = self.watch.as_ref().and_then(|w| {
-                        let area = window::client_area(w.game)?;
-                        wgc::capture(w.game, area).ok()
+                    let picture = self.watch.as_ref().and_then(|w| match &w.sight {
+                        Sight::Live(live) => live.picture().ok(),
+                        Sight::Copy(_) => wgc::capture(w.game, window::client_area(w.game)?).ok(),
                     });
                     (self.tell)(News::Picture(picture));
                 }
@@ -182,115 +280,194 @@ impl<F: Fn(News)> Eye<F> {
         }
     }
 
+    /// 읽는 데 필요한 것을 미리 만든다. 글자 읽기가 이 PC에 없으면 거짓.
+    fn ready(&mut self) -> bool {
+        let supply = &self.supply;
+        self.seer
+            .get_or_insert_with(|| Seer::new(&supply.data, supply.icons.clone()));
+        if self.reader.is_none() {
+            self.reader = ocr::Reader::new().ok().flatten();
+        }
+        if self.reader.is_none() && !self.no_reader {
+            self.no_reader = true;
+            (self.tell)(News::NoReader);
+        }
+        self.reader.is_some()
+    }
+
     fn tick(&mut self) {
-        let Some(w) = &mut self.watch else { return };
+        let ready = self.ready();
+        let (Some(w), Some(seer)) = (&mut self.watch, &self.seer) else {
+            return;
+        };
         let Some(area) = window::client_area(w.game) else {
-            if !w.gone {
-                w.gone = true;
-                w.seen = None;
+            if w.gone.is_none() {
+                w.forget();
                 (self.tell)(News::Gone);
             }
             return;
         };
         if w.area.replace(area) != Some(area) {
             // 크기를 바꾸는 순간에는 늘어난 그림이 찍힌다. 한 번 쉬고 본다.
-            w.previous = None;
-            w.seen = None;
-            w.wait = Duration::ZERO;
+            w.forget();
             (self.tell)(News::Moved(area));
             return;
         }
-        // 화면을 그대로 뜨므로 위에 덮인 창이 있으면 그 창을 게임으로 잘못 읽는다.
-        if unsafe { GetForegroundWindow() } != w.game && window::is_covered(w.game, area) {
-            w.previous = None;
+        // 화면을 그대로 뜨면 위에 덮인 창을 게임으로 잘못 읽는다.
+        if matches!(w.sight, Sight::Copy(_))
+            && unsafe { GetForegroundWindow() } != w.game
+            && window::is_covered(w.game, area)
+        {
+            w.motion = Motion::default();
             return;
         }
-        let Ok(pixels) = w.canvas.grab(area) else {
-            return;
+        let thumb = match w.sight.thumb(area) {
+            Ok(Some(thumb)) => thumb,
+            Ok(None) => return,
+            Err(_) => {
+                // 그래픽 드라이버가 다시 시작하면 여기로 온다. 거듭 안 되면 화면 복사로 바꾼다.
+                w.failures += 1;
+                let next = if w.failures < 4 {
+                    Sight::new(w.game)
+                } else {
+                    Sight::copy()
+                };
+                if let Some(next) = next {
+                    w.sight = next;
+                }
+                return;
+            }
         };
-        let thumb = Thumb::from_bgra(pixels);
-        let still = w
-            .previous
-            .replace(thumb)
-            .is_some_and(|p| p.changed_cells(&thumb) <= STILL);
+        w.motion.add(thumb);
         if std::mem::take(&mut w.drawn)
-            && let Some((seen, _)) = &mut w.seen
+            && matches!(w.sight, Sight::Copy(_))
+            && let Some(s) = &mut w.seen
         {
             // 우리가 그린 것을 화면이 바뀐 것으로 여기면 끝없이 깜빡인다.
-            *seen = thumb;
+            s.thumb = thumb;
             return;
         }
+        w.stirred |= w.motion.jumped();
         let changed = w
             .seen
             .as_ref()
-            .map_or(usize::MAX, |(t, _)| t.changed_cells(&thumb));
-        if changed < SLIGHT {
+            .map_or(usize::MAX, |s| s.thumb.changed_cells(&thumb));
+        let settled = w.seen.as_ref().is_some_and(|s| s.settled);
+        if changed < SLIGHT && settled {
+            w.stirred = false;
             return;
         }
-        if changed >= OTHER && !w.gone {
-            // 다른 화면으로 넘어가는 중이다. 옛 표시를 남겨 두면 엉뚱한 곳을 가리킨다.
-            w.gone = true;
-            w.wait = Duration::ZERO;
-            (self.tell)(News::Gone);
+
+        // 여기부터는 원본이 필요하다.
+        let mut frame = None;
+        let mut kind = w.seen.as_ref().map(|s| s.screen.kind);
+        // 늘 흔들리는 화면이 그대로 흔들리는 동안에는 제목도 가끔만 본다.
+        let glancing = w.gone.is_some()
+            || changed >= OTHER
+                && (w.doubt > 0 || w.motion.jumped() || w.glanced_at.elapsed() >= SOON);
+        if glancing {
+            w.glanced_at = Instant::now();
+            let Some(f) = w.sight.picture(w.game, area) else {
+                return;
+            };
+            let glance = seer.glance(&f);
+            frame = Some(f);
+            let left = match (glance, kind) {
+                (Some(now), Some(old)) if now == old => {
+                    w.doubt = 0;
+                    false
+                }
+                (Some(Kind::Other), _) => {
+                    w.doubt = w.doubt.saturating_add(1);
+                    w.doubt >= 2
+                }
+                (Some(_), _) => true,
+                // 무늬로는 모르는 화면이다. 크게 바뀐 순간만 떠난 것으로 본다.
+                (None, _) => w.motion.jumped(),
+            };
+            if left && w.gone.is_none() {
+                w.gone = Some(Instant::now());
+                w.wait = Duration::ZERO;
+                w.doubt = 0;
+                (self.tell)(News::Gone);
+            }
+            if w.gone.is_some() {
+                kind = glance;
+            }
         }
-        let since = w.seen_at.elapsed();
-        let due = if changed >= OTHER && still {
-            true
-        } else if still {
-            since >= w.wait
-        } else {
-            since >= w.wait.max(RESTLESS)
+
+        let since = w.read_at.elapsed();
+        let still = w.motion.still();
+        let restless = w.gone.is_some_and(|g| g.elapsed() >= NEVER_STILL);
+        let due = match w.gone {
+            // 새 화면. 제목이 보이면 다 멈추기 전에도 읽어 본다.
+            Some(_) if still => since >= w.wait,
+            Some(_) if kind.is_some_and(|k| k != Kind::Other) => since >= EAGER,
+            Some(_) => restless && since >= NEVER_STILL.max(w.wait),
+            // 보고 있던 화면의 내용이 바뀌었다.
+            None if still => since >= w.wait.max(SOON) || w.stirred && since >= EAGER,
+            None if w.stirred && !w.motion.jumped() => since >= SOON,
+            None => since >= w.wait.max(RESTLESS),
         };
         if !due {
             return;
         }
-        let Some(frame) = picture(w.game, area) else {
-            w.seen_at = Instant::now();
-            w.wait = SLOWEST;
-            return;
-        };
-        if self.reader.is_none() {
-            self.reader = ocr::Reader::new().ok().flatten();
-            if self.reader.is_none() {
-                if !self.no_reader {
-                    self.no_reader = true;
-                    (self.tell)(News::NoReader);
-                }
-                w.seen_at = Instant::now();
-                w.wait = SLOWEST;
-                return;
+        let screen = if kind == Some(Kind::Other) && w.gone.is_some() {
+            // 제목이 하나도 없다. 글자를 읽을 것도 없다.
+            Screen {
+                size: (area.width as u32, area.height as u32),
+                ..Screen::default()
             }
-        }
-        let supply = &self.supply;
-        let seer = self
-            .seer
-            .get_or_insert_with(|| Seer::new(&supply.data, supply.icons.clone()));
-        let Some(reader) = &mut self.reader else {
-            return;
-        };
-        let screen = seer.see(&frame, reader);
-        drop(frame);
-        w.seen_at = Instant::now();
-        let same = w.seen.as_ref().is_some_and(|(_, old)| *old == screen);
-        // 흔들리는 테마팩이나 전투처럼 결과가 그대로면 점점 뜸하게 본다.
-        w.wait = if same || screen.kind == Kind::Other {
-            (w.wait * 2).clamp(TICK * 2, SLOWEST)
         } else {
-            TICK
+            let Some(reader) = self.reader.as_mut().filter(|_| ready) else {
+                w.read_at = Instant::now();
+                return;
+            };
+            let Some(frame) = frame.or_else(|| w.sight.picture(w.game, area)) else {
+                return;
+            };
+            seer.see(&frame, reader)
         };
-        w.seen = Some((thumb, screen.clone()));
-        if !same || w.gone {
-            w.gone = false;
-            w.drawn = self.mirrored;
-            (self.tell)(News::Seen { screen, area });
+        w.read_at = Instant::now();
+        let settled = still || restless || w.gone.is_none();
+        let clear = screen.kind != Kind::Other
+            && !screen.items.is_empty()
+            && screen.items.iter().all(|i| i.sure);
+        if !settled && !clear {
+            // 아직 흐리다. 조금 뒤에 다시 읽는다.
+            return;
         }
+        let old = w.seen.as_ref().filter(|_| w.gone.is_none());
+        let same = old.is_some_and(|s| s.screen.agrees(&screen));
+        // 흔들리는 동안 덜 읽힌 것으로 잘 읽힌 것을 덮지 않는다.
+        let worse = (!still || screen.kind == Kind::Packs)
+            && !w.stirred
+            && old.is_some_and(|s| {
+                s.screen.kind == screen.kind && s.screen.known() >= screen.known()
+            });
+        w.stirred = false;
+        // 흔들리는 테마팩이나 전투처럼 결과가 그대로면 점점 뜸하게 본다.
+        w.wait = if same || worse {
+            (w.wait * 2).clamp(SOON * 2, SLOWEST)
+        } else {
+            SOON
+        };
+        if (same || worse) && !std::mem::take(&mut w.confirm) {
+            if let Some(s) = &mut w.seen {
+                s.thumb = thumb;
+                s.settled = settled;
+            }
+            return;
+        }
+        w.gone = None;
+        w.doubt = 0;
+        w.confirm = false;
+        w.drawn = self.mirrored;
+        w.seen = Some(Seen {
+            thumb,
+            screen: screen.clone(),
+            settled,
+        });
+        (self.tell)(News::Seen { screen, area });
     }
-}
-
-/// 가벼운 화면 복사를 먼저 쓰고, 검게 나오는 PC에서만 창 캡처를 쓴다.
-fn picture(game: HWND, area: Area) -> Option<Frame> {
-    gdi::capture(area)
-        .ok()
-        .filter(|f| !f.is_blank())
-        .or_else(|| wgc::capture(game, area).ok())
 }

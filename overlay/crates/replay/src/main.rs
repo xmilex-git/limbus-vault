@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use guide::data::Data;
 use platform::{image, ocr::Reader};
+use vision::frame::Area;
 use vision::icon::Icons;
 use vision::layout::Layout;
 use vision::screen::{Item, KEYWORDS, Seer, What};
@@ -74,7 +75,12 @@ fn main() {
         if !only.is_empty() && !only.contains(&id) {
             continue;
         }
-        let frame = image::read(&file).unwrap();
+        let mut frame = image::read(&file).unwrap();
+        // `SCALE=0.6`처럼 주면 작은 창에서 찍은 것처럼 줄여서 읽는다.
+        if let Some(k) = std::env::var("SCALE").ok().and_then(|k| k.parse().ok()) {
+            let all = Area::new(0, 0, frame.width as i32, frame.height as i32);
+            frame = frame.crop(all, k);
+        }
         let started = Instant::now();
         let screen = seer.see(&frame, &mut reader);
         let millis = started.elapsed().as_millis();

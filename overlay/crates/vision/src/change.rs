@@ -40,6 +40,43 @@ impl Thumb {
     }
 }
 
+/// 이만큼 바뀌면 화면이 통째로 바뀌는 중이다.
+const JUMP_CELLS: usize = 90;
+
+/// 화면이 지금 움직이는지. 자주 볼 때 쓴다.
+#[derive(Default)]
+pub struct Motion {
+    /// 최근 두 장. 한 장만 보면 천천히 나타나는 화면을 멈춘 것으로 착각한다.
+    recent: [Option<Thumb>; 2],
+    now: Option<usize>,
+    /// 요즘 늘 이만큼은 움직인다. 테마팩은 가만히 있어도 흔들린다.
+    usual: usize,
+    jumped: bool,
+}
+
+impl Motion {
+    pub fn add(&mut self, thumb: Thumb) {
+        let changed = |t: &Option<Thumb>| t.as_ref().map(|t| t.changed_cells(&thumb));
+        self.now = match (changed(&self.recent[0]), changed(&self.recent[1])) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            _ => None,
+        };
+        let now = self.now.unwrap_or(0);
+        self.jumped = now >= JUMP_CELLS && now > self.usual * 2;
+        self.usual = (self.usual * 7 + now) / 8;
+        self.recent = [Some(thumb), self.recent[0]];
+    }
+
+    pub fn still(&self) -> bool {
+        self.now.is_some_and(|n| n <= STILL_CELLS)
+    }
+
+    /// 평소보다 훨씬 크게 바뀌는 중이다.
+    pub fn jumped(&self) -> bool {
+        self.jumped
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Reason {
     /// 처음 보는 화면이 떠서 멈췄다.
@@ -181,6 +218,30 @@ mod tests {
         settle(&mut w, flat(50), 0);
         w.forget_saved();
         assert_eq!(settle(&mut w, flat(50), 1000), Some(Reason::Settled));
+    }
+
+    #[test]
+    fn a_swaying_screen_is_neither_still_nor_jumping_but_a_new_one_jumps() {
+        let mut m = Motion::default();
+        for i in 0..40 {
+            m.add(lit(if i % 4 < 2 { 0 } else { 150 }));
+        }
+        assert!(!m.still() && !m.jumped());
+        m.add(flat(120));
+        assert!(m.jumped());
+        for _ in 0..3 {
+            m.add(flat(120));
+        }
+        assert!(m.still() && !m.jumped());
+    }
+
+    #[test]
+    fn a_slow_fade_is_not_still() {
+        let mut m = Motion::default();
+        for i in 0..5 {
+            m.add(flat(i * 10));
+        }
+        assert!(!m.still());
     }
 
     #[test]

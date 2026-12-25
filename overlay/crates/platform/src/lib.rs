@@ -5,6 +5,7 @@ pub mod glass;
 pub mod image;
 pub mod laid;
 pub mod layered;
+pub mod live;
 pub mod net;
 pub mod ocr;
 pub mod paint;
