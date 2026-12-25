@@ -51,6 +51,21 @@ impl Frame {
             .all(|p| p[0] < 4 && p[1] < 4 && p[2] < 4)
     }
 
+    /// 안쪽만 남긴다. 그림을 하나 더 만들지 않는다.
+    pub fn keep(&mut self, area: Area) {
+        let whole = self.width as usize * 4;
+        let (left, row) = (area.x as usize * 4, area.width as usize * 4);
+        if (area.width as u32, area.height as u32) == (self.width, self.height) {
+            return;
+        }
+        for y in 0..area.height as usize {
+            let from = (y + area.y as usize) * whole + left;
+            self.pixels.copy_within(from..from + row, y * row);
+        }
+        self.pixels.truncate(area.height as usize * row);
+        (self.width, self.height) = (area.width as u32, area.height as u32);
+    }
+
     /// 일부를 잘라 `scale`배로 키우거나 줄인다. 그림 밖으로 나간 부분은 잘린다.
     pub fn crop(&self, area: Area, scale: f32) -> Frame {
         let (w, h) = (self.width as i32, self.height as i32);

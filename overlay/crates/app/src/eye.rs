@@ -12,6 +12,7 @@ use platform::gdi::{self, Canvas};
 use platform::live::Live;
 use platform::window::{self, Area};
 use platform::{Frame, ocr, wgc};
+use vision::bars::Border;
 use vision::change::{Motion, THUMB_H, THUMB_W, Thumb};
 use vision::screen::{Kind, Screen, Seer};
 use windows::Win32::Foundation::{HWND, POINT};
@@ -72,7 +73,7 @@ pub enum News {
     },
     /// 읽었던 화면이 사라졌다. 표시를 바로 치운다.
     Gone,
-    /// 창이 움직였거나 크기가 바뀌었다.
+    /// 창이나 그 안의 게임 화면이 움직였거나 크기가 바뀌었다.
     Moved(Area),
     /// 게임 화면 안의 이 자리(픽셀)를 눌렀다.
     Pressed(i32, i32),
@@ -175,7 +176,11 @@ struct Watch {
     game: HWND,
     keen: bool,
     sight: Sight,
+    /// 창 안쪽 전체. 검은 띠도 들어 있다.
     area: Option<Area>,
+    border: Border,
+    /// 검은 띠를 뺀, 마지막으로 알린 자리.
+    inside: Option<Area>,
     motion: Motion,
     seen: Option<Seen>,
     read_at: Instant,
@@ -206,6 +211,8 @@ impl Watch {
             keen,
             sight: Sight::new(game)?,
             area: None,
+            border: Border::default(),
+            inside: None,
             motion: Motion::default(),
             seen: None,
             read_at: Instant::now(),
@@ -252,6 +259,19 @@ impl Watch {
         unsafe { GetCursorPos(&mut at) }.ok()?;
         let (x, y) = (at.x - area.x, at.y - area.y);
         ((0..area.width).contains(&x) && (0..area.height).contains(&y)).then_some((x, y))
+    }
+
+    /// 방금 본 모습의 원본에서 게임이 그려진 자리만.
+    fn picture(&mut self, area: Area) -> Option<Frame> {
+        let mut frame = self.sight.picture(self.game, area)?;
+        self.border.add(&frame);
+        let inside = self.border.inside(area);
+        frame.keep(Area {
+            x: inside.x - area.x,
+            y: inside.y - area.y,
+            ..inside
+        });
+        Some(frame)
     }
 
     fn forget(&mut self) {
@@ -302,9 +322,9 @@ impl<F: Fn(News)> Eye<F> {
                 }
                 Ok(Order::Picture) => {
                     // 우리 창과 남의 창이 안 찍히는 방식으로 뜬다.
-                    let picture = self.watch.as_ref().and_then(|w| match &w.sight {
-                        Sight::Live(live) => live.picture().ok(),
-                        Sight::Copy(_) => wgc::capture(w.game, window::client_area(w.game)?).ok(),
+                    let picture = self.watch.as_mut().and_then(|w| match &w.sight {
+                        Sight::Live(_) => w.picture(w.area?),
+                        Sight::Copy(_) => wgc::capture(w.game, w.border.inside(w.area?)).ok(),
                     });
                     (self.tell)(News::Picture(picture));
                 }
@@ -354,11 +374,13 @@ impl<F: Fn(News)> Eye<F> {
         };
         if w.area.replace(area) != Some(area) {
             // 크기를 바꾸는 순간에는 늘어난 그림이 찍힌다. 한 번 쉬고 본다.
+            w.border = Border::default();
+            w.inside = None;
             w.forget();
             (self.tell)(News::Moved(area));
             return;
         }
-        if let Some((x, y)) = w.press(area) {
+        if let Some((x, y)) = w.press(w.border.inside(area)) {
             (self.tell)(News::Pressed(x, y));
         }
         // 화면을 그대로 뜨면 위에 덮인 창을 게임으로 잘못 읽는다.
@@ -422,9 +444,15 @@ impl<F: Fn(News)> Eye<F> {
                 && (w.doubt > 0 || w.motion.jumped() || w.glanced_at.elapsed() >= SOON);
         if glancing {
             w.glanced_at = Instant::now();
-            let Some(f) = w.sight.picture(w.game, area) else {
+            let Some(f) = w.picture(area) else {
                 return;
             };
+            let inside = w.border.inside(area);
+            if w.inside.replace(inside).unwrap_or(area) != inside {
+                // 띠를 처음 봤거나, 게임 안에서 해상도를 바꿨다.
+                w.forget();
+                (self.tell)(News::Moved(inside));
+            }
             let glance = seer.glance(&f);
             frame = Some(f);
             let left = match (glance, kind) {
@@ -479,7 +507,7 @@ impl<F: Fn(News)> Eye<F> {
                 w.read_at = Instant::now();
                 return;
             };
-            let Some(frame) = frame.or_else(|| w.sight.picture(w.game, area)) else {
+            let Some(frame) = frame.or_else(|| w.picture(area)) else {
                 return;
             };
             let screen = seer.see(&frame, reader);
@@ -528,6 +556,10 @@ impl<F: Fn(News)> Eye<F> {
             screen: screen.clone(),
             settled,
         });
-        (self.tell)(News::Seen { screen, area, back });
+        (self.tell)(News::Seen {
+            screen,
+            area: w.border.inside(area),
+            back,
+        });
     }
 }
