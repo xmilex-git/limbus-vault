@@ -1182,7 +1182,13 @@ fn band(kind: Kind, spot: Spot, item: Rect, game: Rect, tall: f32) -> Option<Rec
         Kind::Shop => {
             let w = item.w * 1.64;
             let x = item.x + (item.w - w) / 2.0;
-            return Some(Rect::new(x, item.y + item.h * 1.8, w, TAG));
+            // 21:9에서는 아랫줄 이름판 밑까지 수감자와 「나가기」가 올라온다. 그림 칸과 가격 사이로 옮긴다.
+            let y = if game.h < game.w * 0.45 {
+                item.bottom() - TAG * 0.3
+            } else {
+                item.y + item.h * 1.8
+            };
+            return Some(Rect::new(x, y, w, TAG));
         }
         // 칸 아래 테두리 위. 줄 사이가 좁다.
         Kind::Keyword => {
@@ -1986,6 +1992,27 @@ mod tests {
     }
 
     /// 추천마다 고리를 두르고, 작은 칸은 얇게 두른다.
+    /// 상점 아랫줄 설명은 화면 아래에 붙은 수감자 얼굴(기준 222 높이)에 안 닿는다.
+    #[test]
+    fn shop_tags_stay_above_the_sinners() {
+        for (w, h) in [
+            (2560, 1440),
+            (2560, 1369),
+            (3440, 1440),
+            (3440, 1370),
+            (2560, 1080),
+        ] {
+            let s = scale(w);
+            let layout = Layout::new(w as u32, h as u32);
+            let game = Rect::new(0.0, 0.0, w as f32 / s, h as f32 / s);
+            let slot = layout::shop().last().unwrap();
+            let item = rect(layout.area(slot.frame), s);
+            let tag = band(Kind::Shop, Spot::Usual, item, game, HEIGHT).unwrap();
+            let sinners = h as f32 - 222.0 * layout.scale;
+            assert!(tag.bottom() * s < sinners, "{w}×{h}");
+        }
+    }
+
     #[test]
     fn every_pick_wears_a_ring_that_fits() {
         let pick = |tier, best| Look::Pick { tier, best };
