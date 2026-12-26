@@ -509,6 +509,44 @@ fn a_must_pack_is_hunted_on_its_last_floor() {
     assert_eq!(names("중지덱", 5), ["심야청소 BokGak"]);
 }
 
+/// 중지덱은 한 길이다. 첫 팩만 따라가면 공략 노트의 차례가 그대로 나온다.
+#[test]
+fn the_middle_deck_follows_one_route() {
+    let data = data();
+    let g = &data.guides[guide(&data, "중지덱")];
+    let mut progress = Progress::default();
+    let mut route = Vec::new();
+    for floor in 1..=15 {
+        progress.at_floor(floor);
+        let a = Advisor {
+            data: &data,
+            guide: g,
+            progress: &progress,
+        };
+        let first = a.quarry(floor).unwrap().packs[0];
+        progress.picked(first);
+        route.push(data.pack(first).name.as_str());
+    }
+    let note = [
+        "공장 자동화",
+        "헬스 치킨",
+        "탄환이 찍은 마침표",
+        "LCB 정기검진 BokGak",
+        "심야청소 BokGak",
+        "2호선",
+        "20번구의 기적 BokGak",
+        "타래 엮기",
+        "1호선",
+        "3호선",
+        "거미집 ： 중지",
+        "즉결처형의 시간",
+        "거미집 ： 엄지",
+        "2호선 - 종착역",
+        "영겁의 굴레",
+    ];
+    assert_eq!(route, note);
+}
+
 #[test]
 fn guides_are_suggested_by_core_identities_first() {
     let data = data();
