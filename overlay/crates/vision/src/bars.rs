@@ -17,6 +17,9 @@ const UNEVEN: usize = 2;
 const REPEAT: usize = 6;
 /// 띠에서 글자가 있는 줄이 이만큼(몇 분의 일) 이하여야 덧그린 표시로 본다.
 const NOTE: usize = 4;
+/// 비율 때문에 생기는 띠는 이만큼(몇 분의 일)보다 넓고, 와이드를 꽉 채우는 화면의 위아래 띠는
+/// 이만큼을 넘지 않는다. 3440×1440에서 각각 440칸과 35줄이다.
+const SLIM: usize = 20;
 
 /// 한쪽 띠의 너비(좌우)와 높이(위아래).
 type Bars = (usize, usize);
@@ -42,39 +45,45 @@ fn measure(frame: &Frame) -> Option<Bars> {
     };
     // 비율을 맞추는 띠는 한 방향에만 생긴다.
     match (even(left, right), even(top, bottom)) {
-        (0, 0) => Some(written_on(frame)),
+        (0, 0) => Some(written_on(frame, top.max(bottom))),
         (x, 0) => Some((x, 0)),
         (0, y) => Some((0, y)),
         _ => Some((0, 0)),
     }
 }
 
-/// 덧그린 글자 때문에 양쪽이 달라 보이는 띠. 게임이 16:9로 그려졌을 때의 자리만 본다.
-fn written_on(frame: &Frame) -> Bars {
+/// 덧그린 글자 때문에 양쪽이 달라 보이는 띠. 게임이 16:9로 그려졌을 때의 자리와, 와이드를 꽉
+/// 채우는 화면(테마팩, 이벤트)이 위아래에 남기는 얇은 띠만 본다. `thick`은 위아래 중 넓은 쪽이다.
+fn written_on(frame: &Frame, thick: usize) -> Bars {
     let (w, h) = (frame.width as usize, frame.height as usize);
     let pixels = frame.pixels.as_chunks::<4>().0;
     let lit = |x: usize, y: usize| {
         let p = pixels[y * w + x];
         p[0] | p[1] | p[2] != 0
     };
+    // 한쪽은 완전히 까맣고 다른 쪽에만 글자가 조금 있어야 한다.
+    let noted =
+        |one: usize, other: usize, most: usize| one.min(other) == 0 && one.max(other) <= most;
     let x = w.saturating_sub(h * 16 / 9) / 2;
     let y = h.saturating_sub(w * 9 / 16) / 2;
-    if x >= THIN {
-        let few = |side: std::ops::Range<usize>| {
-            let rows = (0..h).filter(|&y| side.clone().any(|x| lit(x, y))).count();
-            rows <= h / NOTE
+    if x >= w / SLIM {
+        let rows = |side: std::ops::Range<usize>| {
+            (0..h).filter(|&y| side.clone().any(|x| lit(x, y))).count()
         };
-        if few(0..x) && few(w - x..w) {
+        if noted(rows(0..x), rows(w - x..w), h / NOTE) {
             return (x, 0);
         }
-    } else if y >= THIN {
-        let few = |side: std::ops::Range<usize>| {
-            let columns = (0..w).filter(|&x| side.clone().any(|y| lit(x, y))).count();
-            columns <= w / NOTE
-        };
-        if few(0..y) && few(h - y..h) {
-            return (0, y);
-        }
+    }
+    // 창 모드의 어두운 화면을 띠로 보지 않게, 모니터와 비율이 뚜렷이 다를 때만 본다.
+    let y = match (x >= w / SLIM, y >= h / SLIM) {
+        (true, _) if thick <= h / SLIM => thick,
+        (_, true) => y,
+        _ => 0,
+    };
+    let columns =
+        |side: std::ops::Range<usize>| (0..w).filter(|&x| side.clone().any(|y| lit(x, y))).count();
+    if y >= THIN && noted(columns(0..y), columns(h - y..h), w / NOTE) {
+        return (0, y);
     }
     (0, 0)
 }
@@ -172,6 +181,33 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_screen_keeps_its_slim_bars_under_a_frame_counter() {
+        let window = Area::new(0, 0, 860, 360);
+        let shot = |dark: u32, note: bool| {
+            let (w, h) = (860, 360);
+            let frame = Frame {
+                width: w,
+                height: h,
+                pixels: (0..w * h)
+                    .flat_map(|i| [u8::from((dark..h - dark).contains(&(i / w))), 0, 0, 255])
+                    .collect(),
+            };
+            let frame = if note {
+                noted(frame, 845..858, 1..4)
+            } else {
+                frame
+            };
+            let mut border = Border::default();
+            border.add(&frame);
+            border.inside(window)
+        };
+        assert_eq!(shot(9, true), Area::new(0, 9, 860, 342));
+        assert_eq!(shot(9, true), shot(9, false));
+        // 두꺼우면 그냥 어두운 화면이다.
+        assert_eq!(shot(60, true), window);
+    }
+
+    #[test]
     fn a_frame_counter_on_the_top_bar_is_not_the_game() {
         let tall = |note: bool| {
             let (w, h) = (160, 110);
@@ -193,6 +229,23 @@ mod tests {
         };
         assert_eq!(tall(true), Area::new(0, 10, 160, 90));
         assert_eq!(tall(true), tall(false));
+    }
+
+    #[test]
+    fn dim_edges_of_a_maximized_window_are_the_game() {
+        // 2560×1369 창의 이벤트 화면을 5분의 1로 줄인 비율. 양쪽 가장자리가 거의 까맣다.
+        let (w, h) = (512u32, 274u32);
+        let frame = Frame {
+            width: w,
+            height: h,
+            pixels: (0..w * h)
+                .flat_map(|i| [u8::from((18..494).contains(&(i % w))), 0, 0, 255])
+                .collect(),
+        };
+        let mut border = Border::default();
+        border.add(&noted(frame, 497..506, 10..40));
+        let window = Area::new(0, 0, 512, 274);
+        assert_eq!(border.inside(window), window);
     }
 
     #[test]

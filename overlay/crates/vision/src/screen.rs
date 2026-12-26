@@ -629,6 +629,26 @@ fn floor_of(text: &str) -> Option<u8> {
     (1..=15).contains(&floor).then_some(floor)
 }
 
+/// "6송", "6용" → 6. 글자가 하나 따라붙은 숫자만 보고, 읽을 때마다 다르면 믿지 않는다.
+fn leading_floor(texts: &[String]) -> Option<u8> {
+    let mut floors = texts.iter().filter_map(|t| {
+        let compact: String = t.chars().filter(|c| !c.is_whitespace()).collect();
+        let end = compact.find(|c: char| !c.is_ascii_digit())?;
+        let next = compact[end..].chars().next()?;
+        let floor: u8 = compact[..end].parse().ok()?;
+        (('가'..='힣').contains(&next) && (1..=15).contains(&floor)).then_some(floor)
+    });
+    let first = floors.next()?;
+    let mut again = 0;
+    floors
+        .all(|f| {
+            again += 1;
+            f == first
+        })
+        .then_some(first)
+        .filter(|_| again > 0)
+}
+
 /// "새로고침 4/5" → (4, 5). 이 글꼴의 4는 위가 트여 있어 9로 읽힌다.
 fn count_of(text: &str) -> Option<(u8, u8)> {
     let (left, total) = text.rsplit_once('/')?;
@@ -680,6 +700,16 @@ impl Look<'_> {
         let cells: Vec<(Area, f32)> = places.iter().map(|p| (self.spot(p), p.zoom)).collect();
         let texts = self.read_sheet(&cells, |i| places[i].ink);
         let mut floor = texts.iter().find_map(|t| floor_of(t));
+        if kind == Kind::Packs && floor.is_none() && self.layout.top < 0.0 {
+            // 제목 위가 잘리면 "층"이 "송"이나 "용"으로 읽힌다. 숫자는 그대로다.
+            let place = self.spot(places[0]);
+            let half = Area {
+                width: place.width / 2,
+                ..place
+            };
+            let cells = [0.5, 0.7, 0.8, 1.0].map(|zoom| (half, zoom));
+            floor = leading_floor(&self.read_sheet(&cells, |_| Ink::Bright));
+        }
         if kind == Kind::Map && floor.is_none() {
             // 지도 글자는 비쳐 보여서 뒤 그림에 따라 읽히는 크기가 다르다.
             floor = [1.3, 2.0, 0.6].into_iter().find_map(|zoom| {
@@ -2035,6 +2065,16 @@ mod tests {
         assert_eq!(count_of("O / 5"), Some((0, 5)));
         assert_eq!(count_of("새로고침 k/5"), None);
         assert_eq!(count_of("3452 1150"), None);
+    }
+
+    #[test]
+    fn a_cut_title_still_gives_its_number() {
+        let read = |t: &[&str]| leading_floor(&t.iter().map(|t| t.to_string()).collect::<Vec<_>>());
+        assert_eq!(read(&["6송", "6중", "", "6 용"]), Some(6));
+        assert_eq!(read(&["12송", "12용"]), Some(12));
+        assert_eq!(read(&["6송", "8송"]), None);
+        assert_eq!(read(&["6송", ""]), None);
+        assert_eq!(read(&["6", "99송", "송"]), None);
     }
 
     #[test]

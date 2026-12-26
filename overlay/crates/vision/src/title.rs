@@ -59,6 +59,9 @@ pub type Pattern = [f32; SIZE];
 /// 와이드 화면에서 제목 윗부분이 잘려도 이만큼까지는 남은 줄로 알아본다.
 const CUT: usize = H * 5 / 12;
 
+/// 가운데 맞춘 제목은 층 숫자의 너비에 따라 좌우로 밀린다. 잘린 제목은 이만큼씩 옮겨 가며 본다.
+const SWAY: [i32; 6] = [-8, -4, 0, 4, 8, 12];
+
 /// 그 자리에서 `(right, down)`(기준 좌표)만큼 옮긴 곳의 픽셀 자리.
 fn place(layout: &Layout, spot: &Spot, (right, down): (i32, i32)) -> Area {
     let mut area = spot.area;
@@ -105,7 +108,10 @@ fn alike(
     if cut == 0 || cut > CUT {
         return whole;
     }
-    let left = sample(frame, place(layout, spot, by)).map(|p| compare_below(known, &p, cut));
+    let left = SWAY.iter().filter_map(|right| {
+        let area = place(layout, spot, (by.0 + right, by.1));
+        sample(frame, area).map(|p| compare_below(known, &p, cut))
+    });
     whole.into_iter().chain(left).max_by(f32::total_cmp)
 }
 
@@ -131,24 +137,33 @@ pub fn dark_above(frame: &Frame, area: Area) -> i32 {
     (0..bottom).find(lit).unwrap_or(0)
 }
 
-/// 위쪽 `cut`줄을 빼고 비교한다.
-fn compare_below(a: &Pattern, b: &Pattern, cut: usize) -> f32 {
-    let part = |p: &Pattern| {
-        let rows = &p[cut * W..];
-        let mean = rows.iter().sum::<f32>() / rows.len() as f32;
-        let mut p = [0.0; SIZE];
-        for (v, r) in p[cut * W..].iter_mut().zip(rows) {
-            *v = r - mean;
+/// 위쪽 `cut`줄을 빼고 줄마다 따로 비교한다. 하드 층은 화면 가장자리로 갈수록 제목이 어두워지고
+/// 그 정도가 층마다 달라서, 줄끼리의 밝기 차이는 보지 않는다. 아는 무늬에 글씨가 많은 줄일수록 크게 친다.
+fn compare_below(known: &Pattern, seen: &Pattern, cut: usize) -> f32 {
+    let (mut sum, mut all) = (0.0, 0.0);
+    let rows = known.as_chunks::<W>().0.iter().zip(seen.as_chunks::<W>().0);
+    for (k, s) in rows.skip(cut) {
+        let mean = |r: &[f32; W]| r.iter().sum::<f32>() / W as f32;
+        let (km, sm) = (mean(k), mean(s));
+        let (mut both, mut kk, mut ss) = (0.0, 0.0, 0.0);
+        for (k, s) in k.iter().zip(s) {
+            let (k, s) = (k - km, s - sm);
+            both += k * s;
+            kk += k * k;
+            ss += s * s;
         }
-        let size = p.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
-        p.iter_mut().for_each(|v| *v /= size);
-        p
-    };
-    compare(&part(a), &part(b))
+        let weight = kk.sqrt();
+        sum += weight * both / (kk * ss).sqrt().max(1e-9);
+        all += weight;
+    }
+    sum / all.max(1e-9)
 }
 
 fn sample(frame: &Frame, area: Area) -> Option<Pattern> {
     let tall = frame.height as i32;
+    if area.x < 0 || area.x + area.width > frame.width as i32 {
+        return None;
+    }
     let mut p = [0.0; SIZE];
     let (sx, sy) = (area.width as f32 / W as f32, area.height as f32 / H as f32);
     for (i, v) in p.iter_mut().enumerate() {
@@ -302,11 +317,11 @@ mod tests {
     }
 
     /// 3440×1440에서 위 35줄이 띠에 잘리고, 남은 제목도 위로 갈수록 어두운 테마팩 화면.
-    fn wide_packs(titles: &Titles, kept: f32) -> Frame {
+    fn wide_packs(titles: &Titles, kept: f32, right: i32) -> Frame {
         let (w, h) = (3440u32, 1440u32);
         let at = SPOTS.iter().position(|s| s.kind == Kind::Packs).unwrap();
         let known = titles.0[at].unwrap();
-        let area = place(&Layout::new(w, h), &SPOTS[at], (0, 0));
+        let area = place(&Layout::new(w, h), &SPOTS[at], (right, 0));
         let mut pixels = vec![0; (w * h * 4) as usize];
         for y in 35..h as i32 {
             for x in 0..w as i32 {
@@ -334,8 +349,11 @@ mod tests {
     fn a_title_cut_by_a_wide_screen_is_still_known() {
         let titles = Titles::built_in();
         let guess = |f: &Frame| titles.find(f, &Layout::new(f.width, f.height));
-        assert_eq!(guess(&wide_packs(&titles, 1.0)), Guess::Sure(Kind::Packs));
-        assert_eq!(guess(&wide_packs(&titles, 0.0)), Guess::Nothing);
+        for right in [0, 4, 10] {
+            let packs = wide_packs(&titles, 1.0, right);
+            assert_eq!(guess(&packs), Guess::Sure(Kind::Packs), "{right}");
+        }
+        assert_eq!(guess(&wide_packs(&titles, 0.0, 0)), Guess::Nothing);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use guide::data::Data;
 use platform::{image, ocr::Reader};
+use vision::bars::Border;
 use vision::frame::Area;
 use vision::icon::Icons;
 use vision::layout::Layout;
@@ -81,6 +82,11 @@ fn main() {
             let all = Area::new(0, 0, frame.width as i32, frame.height as i32);
             frame = frame.crop(all, k);
         }
+        // 앱처럼 게임이 두른 검은 띠를 빼고 본다.
+        let all = Area::new(0, 0, frame.width as i32, frame.height as i32);
+        let mut border = Border::default();
+        border.add(&frame);
+        frame.keep(border.inside(all));
         let started = Instant::now();
         let screen = seer.see(&frame, &mut reader);
         let millis = started.elapsed().as_millis();
