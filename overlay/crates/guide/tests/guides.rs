@@ -86,6 +86,13 @@ fn event_answers_match_the_notes() {
         ("네오 흑수 호흡·파열덱", "톱니교단", 1, "의자에 앉아본다"),
         ("네오 흑수 호흡·파열덱", "두 행인과의 대화", 1, "고래 싸움"),
         ("네오 흑수 호흡·파열덱", "기습", 1, "도망가는 것을 잡는다"),
+        ("네오 흑수 호흡·파열덱", "탱고", 1, "모른 척"),
+        (
+            "네오 흑수 호흡·파열덱",
+            "참격 vs 관통 vs 타격",
+            1,
+            "참격을 담기에",
+        ),
         ("르루주 출혈·충전덱", "톱니교단", 1, "의자에 앉아본다"),
         ("르루주 출혈·충전덱", "생체 인증", 1, "인증을 받는다"),
         ("르루주 출혈·충전덱", "경혈식 무기 발견", 1, "무기를 줍는다"),
@@ -247,7 +254,7 @@ fn the_second_floor_hunts_for_a_pack() {
     let branch = gift(&data, "생강꽃 가지");
     let [fall, chicken] = ["낙화", "헬스 치킨"].map(|n| data.pack_id(n).unwrap());
     let good = [gift(&data, "순찰용 손전등")];
-    for deck in ["르누아르 진동·충전덱", "네오 흑수 호흡·파열덱"] {
+    for deck in ["르누아르 진동·충전덱", "거미집의 검 료슈 1인클"] {
         let mut progress = Progress {
             floor: 2,
             ..Progress::default()
@@ -274,6 +281,27 @@ fn the_second_floor_hunts_for_a_pack() {
         progress.has(branch);
         assert_eq!(see(&progress, chicken, Some(0)).1, None);
     }
+}
+
+/// 네오 흑수덱은 생강꽃 가지를 관측으로 들고 가서 2층에 낙화를 찾지 않는다.
+#[test]
+fn an_observed_gift_frees_the_second_floor() {
+    let data = data();
+    let g = &data.guides[guide(&data, "네오 흑수 호흡·파열덱")];
+    let [fall, chicken] = ["낙화", "헬스 치킨"].map(|n| data.pack_id(n).unwrap());
+    let progress = Progress {
+        floor: 2,
+        ..Progress::default()
+    };
+    let a = Advisor {
+        data: &data,
+        guide: g,
+        progress: &progress,
+    };
+    assert_eq!(g.plans.len(), 1);
+    assert_eq!(a.hunt(2, &[(fall, &[])], Some(3)), Some(Hunt::Refresh));
+    let found = Some(Hunt::Found(Vec::new()));
+    assert_eq!(a.hunt(2, &[(chicken, &[])], Some(3)), found);
 }
 
 /// 3·4층에만 나오는 두 팩은 두 층 안에 다 간다. 하나도 안 뜨면 다른 팩을 권하지 않고 새로고침한다.
