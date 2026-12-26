@@ -523,7 +523,7 @@ impl Seer {
             {
                 Vec::new()
             }
-            Kind::Fuse => look.grid(&layout::FUSE_COLUMNS, 420, 952, 152.0),
+            Kind::Fuse => look.fusing(),
             Kind::Sell | Kind::Upgrade => look.grid(&layout::GRID_COLUMNS, 330, 952, 152.0),
             Kind::Observe => look.grid(&layout::OBSERVE_COLUMNS, 440, 1186, 145.0),
             _ => Vec::new(),
@@ -751,7 +751,9 @@ impl Look<'_> {
     }
 
     fn dimmed(&self, place: &Place) -> bool {
-        brightness(&self.frame.crop(self.spot(place), 1.0)) < 120
+        // 와이드 화면에서는 제목이 맨 위로 밀려 가장자리의 어둠에 물든다. 합성창이 118, 그 위에 창이 뜨면 60이다.
+        let least = if self.layout.top < 0.0 { 90 } else { 120 };
+        brightness(&self.frame.crop(self.spot(place), 1.0)) < least
     }
 
     fn classify_by_reading(&mut self) -> (Kind, Option<u8>) {
@@ -1784,6 +1786,33 @@ impl Look<'_> {
     }
 
     /// 이름 없이 아이콘만 있는 격자. `cell`은 테두리까지의 칸 한 변(기준 좌표).
+    /// 합성창의 보유 목록. 지금 만들 수 있는 것이 있으면 게임이 노란 「합성 가능」 아래에 그 그림자를
+    /// 먼저 늘어놓는다. 가진 것은 갈색 「보유 E.G.O 기프트」 아래부터다.
+    fn fusing(&mut self) -> Vec<Item> {
+        let (top, bottom) = (380, 952);
+        let run = |banner: fn([u8; 3]) -> bool| {
+            let mut long = 0;
+            (top..=bottom).step_by(2).find(|y| {
+                long = if banner(self.pixel(1274, *y)) {
+                    long + 1
+                } else {
+                    0
+                };
+                long >= 8
+            })
+        };
+        let brown = run(|[b, g, r]| {
+            (110..215).contains(&r) && r > b.saturating_add(55) && (70..125).contains(&g)
+        });
+        let yellow = run(|[b, g, r]| r > 190 && g > 145 && b < 60);
+        let from = match (brown, yellow) {
+            (Some(y), _) => y,
+            (None, Some(_)) => return Vec::new(),
+            (None, None) => 420,
+        };
+        self.grid(&layout::FUSE_COLUMNS, from.max(420), bottom, 152.0)
+    }
+
     fn grid(&mut self, columns: &[i32], top: i32, bottom: i32, cell: f32) -> Vec<Item> {
         let mut items = Vec::new();
         for cx in columns {
