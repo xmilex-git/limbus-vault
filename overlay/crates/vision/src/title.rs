@@ -56,13 +56,11 @@ pub const SPOTS: [Spot; 21] = [
 /// 평균 0, 크기 1로 맞춘 밝기 무늬.
 pub type Pattern = [f32; SIZE];
 
-/// 그 자리에서 `(right, down)`(기준 좌표)만큼 옮긴 곳의 무늬. 밋밋한 자리면 `None`.
-pub fn look(
-    frame: &Frame,
-    layout: &Layout,
-    spot: &Spot,
-    (right, down): (i32, i32),
-) -> Option<Pattern> {
+/// 와이드 화면에서 제목 윗부분이 잘려도 이만큼까지는 남은 줄로 알아본다.
+const CUT: usize = H * 5 / 12;
+
+/// 그 자리에서 `(right, down)`(기준 좌표)만큼 옮긴 곳의 픽셀 자리.
+fn place(layout: &Layout, spot: &Spot, (right, down): (i32, i32)) -> Area {
     let mut area = spot.area;
     area.x += right;
     area.y += down;
@@ -70,6 +68,12 @@ pub fn look(
     if spot.pinned {
         area.y -= layout.top.round() as i32;
     }
+    area
+}
+
+/// 그 자리의 무늬. 밋밋한 자리면 `None`.
+pub fn look(frame: &Frame, layout: &Layout, spot: &Spot, by: (i32, i32)) -> Option<Pattern> {
+    let area = place(layout, spot, by);
     // 가로로 긴 창에서는 제목 칸의 빈 가장자리가 조금 잘린다. 그만큼은 가장자리 색으로 채운다.
     let (wide, tall) = (frame.width as i32, frame.height as i32);
     let spare = area.height / 7;
@@ -80,6 +84,71 @@ pub fn look(
     {
         return None;
     }
+    sample(frame, area)
+}
+
+/// 아는 무늬와 얼마나 닮았는지.
+fn alike(
+    frame: &Frame,
+    layout: &Layout,
+    spot: &Spot,
+    by: (i32, i32),
+    known: &Pattern,
+) -> Option<f32> {
+    let whole = look(frame, layout, spot, by).map(|p| compare(known, &p));
+    // 16:9보다 납작한 화면만 위가 잘린다.
+    let cut = if layout.top < 0.0 {
+        cut_of(frame, place(layout, spot, by))
+    } else {
+        0
+    };
+    if cut == 0 || cut > CUT {
+        return whole;
+    }
+    let left = sample(frame, place(layout, spot, by)).map(|p| compare_below(known, &p, cut));
+    whole.into_iter().chain(left).max_by(f32::total_cmp)
+}
+
+/// 화면 밖이거나 까만 띠에 들어간 무늬 줄 수.
+fn cut_of(frame: &Frame, area: Area) -> usize {
+    let gone = (dark_above(frame, area) - area.y).max(0) as usize;
+    (gone * H).div_ceil(area.height as usize)
+}
+
+/// `area`의 너비에서 화면 위쪽 끝부터 이어진 까만 줄이 끝나는 높이. 띠가 없으면 0이다.
+pub fn dark_above(frame: &Frame, area: Area) -> i32 {
+    let (wide, tall) = (frame.width as i32, frame.height as i32);
+    if area.x < 0 || area.x + area.width > wide || area.y + area.height > tall {
+        return 0;
+    }
+    let pixels = frame.pixels.as_chunks::<4>().0;
+    let lit = |y: &i32| {
+        let start = (y * wide + area.x) as usize;
+        let row = &pixels[start..start + area.width as usize];
+        row.iter().any(|p| p[0] | p[1] | p[2] != 0)
+    };
+    let bottom = area.y + area.height;
+    (0..bottom).find(lit).unwrap_or(0)
+}
+
+/// 위쪽 `cut`줄을 빼고 비교한다.
+fn compare_below(a: &Pattern, b: &Pattern, cut: usize) -> f32 {
+    let part = |p: &Pattern| {
+        let rows = &p[cut * W..];
+        let mean = rows.iter().sum::<f32>() / rows.len() as f32;
+        let mut p = [0.0; SIZE];
+        for (v, r) in p[cut * W..].iter_mut().zip(rows) {
+            *v = r - mean;
+        }
+        let size = p.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+        p.iter_mut().for_each(|v| *v /= size);
+        p
+    };
+    compare(&part(a), &part(b))
+}
+
+fn sample(frame: &Frame, area: Area) -> Option<Pattern> {
+    let tall = frame.height as i32;
     let mut p = [0.0; SIZE];
     let (sx, sy) = (area.width as f32 / W as f32, area.height as f32 / H as f32);
     for (i, v) in p.iter_mut().enumerate() {
@@ -149,12 +218,15 @@ impl Titles {
                 let known = known.as_ref()?;
                 moves
                     .iter()
-                    .filter_map(|d| Some(compare(known, &look(frame, layout, s, *d)?)))
+                    .filter_map(|d| alike(frame, layout, s, *d, known))
                     .max_by(f32::total_cmp)
                     .map(|score| (score, s.kind))
             })
             .collect();
-        decide(&scores)
+        match decide(&scores) {
+            Guess::Unclear if layout.top < 0.0 => stands_out(&scores),
+            guess => guess,
+        }
     }
 }
 
@@ -165,6 +237,21 @@ pub enum Guess {
     Nothing,
     /// 닮긴 했는데 확실하지 않다. OCR로 확인해야 한다.
     Unclear,
+}
+
+/// 제목이 잘린 납작한 화면. 점수는 낮아도 하나만 닮았으면 그 화면이다.
+fn stands_out(scores: &[(f32, Kind)]) -> Guess {
+    const LIKELY: f32 = 0.76;
+    const APART: f32 = 0.2;
+    let best = scores.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0));
+    match best {
+        Some((best, kind))
+            if best >= LIKELY && scores.iter().all(|(s, k)| *k == kind || best - s >= APART) =>
+        {
+            Guess::Sure(kind)
+        }
+        _ => Guess::Unclear,
+    }
 }
 
 fn decide(scores: &[(f32, Kind)]) -> Guess {
@@ -212,6 +299,52 @@ mod tests {
         assert_eq!(decide(&[(0.7, Kind::Shop)]), Guess::Unclear);
         assert_eq!(decide(&[(0.4, Kind::Shop)]), Guess::Nothing);
         assert_eq!(decide(&[]), Guess::Nothing);
+    }
+
+    /// 3440×1440에서 위 35줄이 띠에 잘리고, 남은 제목도 위로 갈수록 어두운 테마팩 화면.
+    fn wide_packs(titles: &Titles, kept: f32) -> Frame {
+        let (w, h) = (3440u32, 1440u32);
+        let at = SPOTS.iter().position(|s| s.kind == Kind::Packs).unwrap();
+        let known = titles.0[at].unwrap();
+        let area = place(&Layout::new(w, h), &SPOTS[at], (0, 0));
+        let mut pixels = vec![0; (w * h * 4) as usize];
+        for y in 35..h as i32 {
+            for x in 0..w as i32 {
+                let (u, v) = (x - area.x, y - area.y);
+                let title = (0..area.width).contains(&u) && (0..area.height).contains(&v);
+                let light = if title {
+                    let (i, j) = (u as usize * W / area.width as usize, v as usize * H);
+                    let fade = (0.5 + (y - 35) as f32 / 120.0).min(1.0);
+                    20.0 + (known[j / area.height as usize * W + i] * 2500.0 + 60.0) * fade * kept
+                } else {
+                    20.0
+                };
+                let p = ((y * w as i32 + x) * 4) as usize;
+                pixels[p..p + 3].fill(light.clamp(1.0, 255.0) as u8);
+            }
+        }
+        Frame {
+            width: w,
+            height: h,
+            pixels,
+        }
+    }
+
+    #[test]
+    fn a_title_cut_by_a_wide_screen_is_still_known() {
+        let titles = Titles::built_in();
+        let guess = |f: &Frame| titles.find(f, &Layout::new(f.width, f.height));
+        assert_eq!(guess(&wide_packs(&titles, 1.0)), Guess::Sure(Kind::Packs));
+        assert_eq!(guess(&wide_packs(&titles, 0.0)), Guess::Nothing);
+    }
+
+    #[test]
+    fn only_a_clear_winner_stands_out() {
+        let lone = [(0.8, Kind::Packs), (0.5, Kind::Shop)];
+        assert_eq!(stands_out(&lone), Guess::Sure(Kind::Packs));
+        let close = [(0.8, Kind::Packs), (0.7, Kind::Shop)];
+        assert_eq!(stands_out(&close), Guess::Unclear);
+        assert_eq!(stands_out(&[(0.7, Kind::Packs)]), Guess::Unclear);
     }
 
     #[test]

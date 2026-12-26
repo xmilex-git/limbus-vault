@@ -711,6 +711,11 @@ impl Look<'_> {
         let mut area = self.layout.area(place.area);
         if place.pinned {
             area.y -= self.layout.top.round() as i32;
+        } else if self.layout.top < 0.0 {
+            // 와이드 화면 위쪽의 까만 띠가 끼면 글자가 안 읽힌다.
+            let dark = crate::title::dark_above(self.frame, area).max(area.y);
+            area.height -= dark - area.y;
+            area.y = dark;
         }
         area
     }
@@ -1038,8 +1043,9 @@ impl Look<'_> {
     }
 
     /// 붉은 「보유 중」 꼬리표가 있는지. 나타나는 중이면 모른다.
-    fn tagged(&self, area: Area) -> Option<bool> {
-        match self.share(area, |[b, g, r]| r > 90 && g < 40 && b < 40) {
+    /// `red`는 꼬리표 바탕이 적어도 이만큼은 붉다는 값.
+    fn tagged(&self, area: Area, red: u8) -> Option<bool> {
+        match self.share(area, |[b, g, r]| r > red && g < 40 && b < 40) {
             n if n > 0.2 => Some(true),
             n if n < 0.01 => Some(false),
             _ => None,
@@ -1051,7 +1057,7 @@ impl Look<'_> {
         let of = |i: &Item| {
             let What::Gift(id) = i.what else { return None };
             let slot = slots().find(|s| self.layout.area(s.frame) == i.area)?;
-            Some((id, self.tagged(layout::card_tag(&slot))?))
+            Some((id, self.tagged(layout::card_tag(&slot), 90)?))
         };
         items.iter().filter(|i| i.sure).filter_map(of).collect()
     }
@@ -1064,7 +1070,8 @@ impl Look<'_> {
                 continue;
             };
             for place in layout::pack_bonus(&slot) {
-                let tag = self.tagged(layout::bonus_tag(place));
+                // 하드 층은 화면 가장자리가 어두워진다. 꼬리표는 84, 빈자리는 48쯤이다.
+                let tag = self.tagged(layout::bonus_tag(place), 66);
                 if let (Some(id), Some(tag)) = (self.bonus_at(place), tag) {
                     out.push((id, tag));
                 }
