@@ -3,7 +3,7 @@
 use guide::advise::{Advice, Advisor, Hunt, Rank, Tier};
 use guide::data::{Data, GiftId, PackId};
 use guide::odds::{self, Case, Safety, Team};
-use guide::shop::{Goal, Reroll, SWAPS, swaps};
+use guide::shop::{Goal, Recipe, Reroll, SWAPS, swaps};
 use guide::trial::Trial;
 use platform::Area;
 use platform::paint::{Align, Color, Rect};
@@ -193,8 +193,14 @@ pub struct Tips {
     pub list: Vec<Tip>,
     /// 지금 할 일 한 줄.
     pub say: Option<String>,
-    /// 상점에 같이 띄울, 아직 없는 4단계 기프트.
+    /// 상점에 같이 띄울, 아직 없는 4단계 기프트. 바로 사는 것만이고, 합성하는 것은 합성창에서 보여 준다.
     pub goals: Vec<Goal>,
+    /// 합성창에 같이 띄울 조합법.
+    pub recipes: Vec<Recipe>,
+    /// 만들면 안 되는데 재료가 거의 모인 것.
+    pub banned: Vec<GiftId>,
+    /// 지금 있는 테마팩.
+    pub pack: Option<PackId>,
     /// 스킬 교체 화면에 같이 띄울 목표.
     pub skill: Option<SkillPlan>,
     /// 키워드 새로고침 화면에 같이 띄울, 찾을 기프트.
@@ -221,6 +227,7 @@ impl Tips {
         let single = !matches!(screen.kind, Kind::Fuse | Kind::Observe);
         // 상점에서는 돈이 되는 만큼 다 산다.
         let every = screen.kind == Kind::Shop;
+        let fusing = screen.kind == Kind::Fuse;
         let banded = matches!(screen.kind, Kind::Cards | Kind::Packs | Kind::Event);
 
         let floor = screen.floor.unwrap_or(advisor.progress.floor);
@@ -247,7 +254,8 @@ impl Tips {
                         Rank::Extra => Look::Extra,
                         Rank::Pick => Look::Pick {
                             tier: a.tier(),
-                            best: single && (n == 0 || every),
+                            // 합성 재료는 이 층 한정만 다른 색이다.
+                            best: single && (n == 0 || every) || fusing && a.tier() != Tier::S,
                         },
                     };
                     (look, a.why.clone(), own.or(a.gifts.first().copied()))
@@ -255,6 +263,8 @@ impl Tips {
                 None if !item.sure && (banded || screen.kind == Kind::Shop) => {
                     (Look::Doubt, "인식 불확실".to_owned(), None)
                 }
+                // 합성창에는 가진 것만 나온다.
+                None if fusing => continue,
                 None if own.is_some_and(|g| advisor.progress.owned.contains(&g)) => {
                     (Look::Plain, "이미 있음".to_owned(), own)
                 }
@@ -349,11 +359,31 @@ impl Tips {
             kind: screen.kind,
             list,
             say,
-            goals: if every { advisor.goals() } else { Vec::new() },
+            goals: if every {
+                let goals = advisor.goals().into_iter();
+                goals.filter(|g| g.parts.is_empty()).collect()
+            } else {
+                Vec::new()
+            },
+            recipes: if fusing {
+                advisor.recipes()
+            } else {
+                Vec::new()
+            },
+            banned: if fusing { advisor.banned() } else { Vec::new() },
+            pack: advisor.here().filter(|_| fusing),
             skill,
             seek,
             shade,
         }
+    }
+
+    /// 합성창에서 그 재료를 몇 번째 조합에 넣는지와 그 색.
+    fn number(&self, part: GiftId) -> Option<(usize, Color)> {
+        let ready = self.recipes.iter().filter(|r| r.ready());
+        let mut mine = ready.filter(|r| r.parts.iter().any(|p| p.0 == part));
+        let r = mine.next()?;
+        Some((r.number?, if r.local { TIER_S } else { MINT }))
     }
 
     pub fn best(&self) -> Option<&Tip> {
@@ -1026,18 +1056,15 @@ fn advise(screen: &Screen, advisor: &Advisor, team: &Team) -> Vec<Option<Advice>
             }
         }
         Kind::Fuse => {
-            // 재료가 다 모인 합성만. 먼저 만들 것의 재료가 앞 번호를 받는다.
-            let must = |id| advisor.guide.crafts.iter().any(|c| c.must && c.to == id);
-            for (n, id) in advisor.ready().into_iter().enumerate() {
-                let made = advisor.data.gift(id);
-                let first = must(id);
+            // 재료가 다 모인 합성만. 이 층 한정이 먼저다.
+            for r in advisor.recipes().into_iter().filter(Recipe::ready) {
                 for (i, part) in &gifts {
-                    if out[*i].is_none() && made.recipe.contains(part) {
+                    if r.parts.iter().any(|p| p.0 == *part) {
                         out[*i] = Some(Advice {
                             rank: Rank::Pick,
-                            score: if first { 1000 } else { 550 } - n as i32,
-                            gifts: vec![id],
-                            why: format!("{} 만들 재료", made.name),
+                            score: if r.local { 1500 } else { 550 } - r.number.unwrap_or(0) as i32,
+                            gifts: vec![r.gift],
+                            why: format!("{} 만들 재료", advisor.data.gift(r.gift).name),
                         });
                     }
                 }
@@ -1182,6 +1209,8 @@ pub struct Plan {
     board: Option<Rect>,
     /// 스킬 교체 목표나 새로고침해서 찾을 것.
     goal: Option<Rect>,
+    /// 합성창의 조합법이 쓸 수 있는 자리.
+    recipes: Option<Rect>,
 }
 
 /// 무엇을 어디에 그릴지 정한다. 그릴 것이 없으면 `None`.
@@ -1221,15 +1250,24 @@ pub fn plan(tips: &Tips, game: (i32, i32)) -> Option<Plan> {
     let board = (!tips.goals.is_empty()).then(|| {
         let whole = Layout::new(game.0 as u32, game.1 as u32).area(layout::SHOP_PICTURE);
         let r = rect(whole, s);
-        let (rows, grid) = board_rows(&tips.goals, r.h);
-        let h = BOARD_HEAD + rows as f32 * BOARD_ROW + grid as f32 * BOARD_CELL + 6.0;
+        let h = BOARD_HEAD + board_rows(&tips.goals, r.h) as f32 * BOARD_CELL + 6.0;
         Rect { h, ..r }
+    });
+    let recipes = (!tips.recipes.is_empty() || !tips.banned.is_empty()).then(|| {
+        let layout = Layout::new(game.0 as u32, game.1 as u32);
+        let r = rect(layout.area(layout::FUSE_SPARE), s);
+        // 가로로 긴 창에서는 위쪽 단추가 화면 높이를 따라간다.
+        let top = if layout.top < 0.0 { 0.185 } else { 0.118 };
+        let y = r.y.max(whole.h * top);
+        let h = r.bottom().min(whole.h - 8.0) - y;
+        let x = r.x.max(6.0);
+        Rect::new(x, y, (r.right() - x).max(RECIPE_WIDTH), h)
     });
     let spare = |area| rect(Layout::new(game.0 as u32, game.1 as u32).area(area), s);
     let goal = tips.skill.as_ref().map(|_| spare(layout::SWAP_SPARE));
     let goal = goal.or(tips.seek.as_ref().map(|_| spare(layout::REFRESH_SPARE)));
     let bounds = boxes
-        .chain([board, goal])
+        .chain([board, goal, recipes])
         .flatten()
         .map(|r| r.inset(-14.0))
         .chain(tips.shade.iter().map(|a| rect(*a, s)))
@@ -1254,6 +1292,7 @@ pub fn plan(tips: &Tips, game: (i32, i32)) -> Option<Plan> {
         bands,
         board,
         goal,
+        recipes,
     })
 }
 
@@ -1326,7 +1365,7 @@ impl Plan {
         self.s
     }
 
-    pub fn paint(&self, ui: &Ui, tips: &Tips) {
+    pub fn paint(&self, ui: &Ui, tips: &Tips, data: &Data) {
         let s = self.s;
         let (dx, dy) = (-(self.area.x as f32) / s, -(self.area.y as f32) / s);
         let sought = tips.list.iter().any(|t| t.look.vital());
@@ -1357,10 +1396,19 @@ impl Plan {
                 banner(ui, area);
                 continue;
             }
+            if let Some((number, color)) = tip.gift.and_then(|g| tips.number(g)) {
+                let d = 32.0;
+                let r = Rect::new(area.right() - d + 9.0, area.y - 10.0, d, d);
+                number_badge(ui, r, number, color);
+                continue;
+            }
             match band {
                 Some(r) => strip(ui, r.moved(dx, dy), tip),
                 None => corner(ui, area, tip),
             }
+        }
+        if let Some(r) = self.recipes {
+            recipes(ui, r.moved(dx, dy), tips, data);
         }
         if let Some(r) = self.board {
             board(ui, r.moved(dx, dy), tips);
@@ -1535,37 +1583,29 @@ fn tag(ui: &Ui, area: Rect, tip: &Tip) {
 }
 
 const BOARD_HEAD: f32 = 30.0;
-const BOARD_ROW: f32 = 39.0;
-/// 합성이 아닌 것은 셋씩 늘어놓는다.
+/// 셋씩 늘어놓는다.
 const BOARD_CELL: f32 = 34.0;
 
-/// 합성하는 것과 아닌 것이 각각 몇 줄인지. 자리가 모자라면 합성하는 것의 뒤쪽을 줄인다.
-fn board_rows(goals: &[Goal], height: f32) -> (usize, usize) {
-    let fused = goals.iter().filter(|g| !g.parts.is_empty()).count();
-    let grid = (goals.len() - fused).div_ceil(3).min(3);
-    let room = height - BOARD_HEAD - 6.0 - grid as f32 * BOARD_CELL;
-    (fused.min((room / BOARD_ROW) as usize), grid)
+/// 몇 줄을 보여 줄지.
+fn board_rows(goals: &[Goal], height: f32) -> usize {
+    let room = ((height - BOARD_HEAD - 6.0) / BOARD_CELL) as usize;
+    goals.len().div_ceil(3).min(room)
 }
 
-/// 아직 없는 4단계: 합성하는 것은 남은 재료와 조합식, 나머지는 이름과 속성만.
+/// 아직 없는데 바로 살 수 있는 4단계의 이름과 속성.
 fn board(ui: &Ui, area: Rect, tips: &Tips) {
     ui.plate(area, GREY);
     let mut left = Rect::new(area.x + 12.0, area.y, area.w - 24.0, area.h);
     let head = left.cut_top(BOARD_HEAD);
-    let (rows, grid) = board_rows(&tips.goals, area.h + 1.0);
-    let fused = tips.goals.iter().filter(|g| !g.parts.is_empty());
-    let single: Vec<&Goal> = tips.goals.iter().filter(|g| g.parts.is_empty()).collect();
-    let hidden = tips.goals.len() - rows - single.len().min(grid * 3);
-    let mut text = format!("아직 없는 4단계 {}개", tips.goals.len());
+    let rows = board_rows(&tips.goals, area.h + 1.0);
+    let mut text = format!("바로 살 수 있는 4단계 {}개", tips.goals.len());
+    let hidden = tips.goals.len().saturating_sub(rows * 3);
     if hidden > 0 {
-        text += &format!(". {hidden}개는 띠를 눌러 「합성」에서");
+        text += &format!(". {hidden}개는 못 보여 줌");
     }
     let at = Rect::new(head.x, head.y + 7.0, head.w, 18.0);
     ui.text(at, &text, SMALL, DIM);
-    for goal in fused.take(rows) {
-        goal_row(ui, left.cut_top(BOARD_ROW), goal);
-    }
-    for three in single.chunks(3).take(grid) {
+    for three in tips.goals.chunks(3).take(rows) {
         let mut row = left.cut_top(BOARD_CELL);
         let w = row.w / 3.0;
         for goal in three {
@@ -1652,27 +1692,244 @@ fn skill_goal(ui: &Ui, area: Rect, plan: &SkillPlan) {
     }
 }
 
-/// 목록 한 줄. 가진 재료는 흐리게 하고 테두리를 두른다.
-fn goal_row(ui: &Ui, area: Rect, goal: &Goal) {
-    let mut r = Rect::new(area.x, area.y, area.w, area.h - 4.0);
-    let icon = r.cut_left(33.0);
-    ui.gift(Rect::new(icon.x, r.y + 1.0, 33.0, 33.0), goal.gift, false);
-    r.cut_left(10.0);
-    let d = 27.0;
-    let parts = r.cut_right(goal.parts.len() as f32 * (d + 5.0));
-    for (i, (part, have)) in goal.parts.iter().enumerate() {
-        let x = parts.x + 5.0 + i as f32 * (d + 5.0);
-        let at = Rect::new(x, r.y + 4.0, d, d);
-        ui.gift(at, *part, *have);
-        if *have {
-            ui.pen.stroke(at, 6.0, 1.5, MINT.fade(0.8));
+/// 조합법 판의 최소 너비.
+const RECIPE_WIDTH: f32 = 262.0;
+const RECIPE_ICON: f32 = 42.0;
+
+/// 번호 칸. 조합법과 보유 목록에 같은 번호가 붙는다.
+fn number_badge(ui: &Ui, area: Rect, number: usize, color: Color) {
+    ui.pen
+        .fill(area.inset(-2.0), area.h * 0.3 + 2.0, Color(BACK.0, 1.0));
+    ui.pen.fill(area, area.h * 0.3, color);
+    let font = if area.h > 28.0 { TITLE } else { HEAD };
+    ui.pen
+        .text(area, &number.to_string(), font, Align::Centre, INK);
+}
+
+/// 조합법 하나의 크기와 글.
+struct Card<'a> {
+    recipe: &'a Recipe,
+    title: &'a str,
+    names: String,
+    note: String,
+    /// 제목, 재료 이름, 안내의 높이.
+    rows: [f32; 3],
+}
+
+impl<'a> Card<'a> {
+    fn new(ui: &Ui, recipe: &'a Recipe, data: &'a Data, width: f32) -> Self {
+        let name = |id: GiftId| data.gift(id).name.as_str();
+        let title = name(recipe.gift);
+        let parts: Vec<&str> = recipe.parts.iter().map(|p| name(p.0)).collect();
+        // 이름 가운데에서는 줄을 안 바꾼다.
+        let names = parts.join(" + ").replace(' ', "\u{a0}");
+        let names = names.replace("+\u{a0}", "+ ");
+        let mut notes = Vec::new();
+        if let Some(whole) = recipe.whole {
+            notes.push(format!("{} 재료", name(whole)));
+        }
+        let lost: Vec<&str> = recipe
+            .parts
+            .iter()
+            .filter(|p| !p.1)
+            .map(|p| name(p.0))
+            .collect();
+        if !lost.is_empty() {
+            notes.push(format!("없음: {}", lost.join(", ")));
+        }
+        if !recipe.how.is_empty() {
+            notes.push(recipe.how.clone());
+        }
+        let note = notes.join("\n");
+        let w = width - 20.0;
+        let tall = |text: &str, font, w| match text {
+            "" => 0.0,
+            _ => ui.pen.measure(text, font, w).1.ceil() + 1.0,
+        };
+        Self {
+            rows: [
+                tall(title, HEAD, w - 30.0).max(22.0),
+                tall(&names, SMALL, w),
+                tall(&note, SMALL, w),
+            ],
+            recipe,
+            title,
+            names,
+            note,
         }
     }
-    r.cut_right(6.0);
-    ui.text(Rect::new(r.x, r.y, r.w, 18.0), &goal.name, STRONG, TEXT);
-    let ink = if goal.local { YELLOW } else { DIM };
-    let ink = if goal.ready() { MINT } else { ink };
-    ui.text(Rect::new(r.x, r.y + 18.0, r.w, 16.0), &goal.note, TINY, ink);
+
+    fn height(&self) -> f32 {
+        16.0 + self.rows.iter().sum::<f32>() + RECIPE_ICON + 6.0
+    }
+
+    fn paint(&self, ui: &Ui, area: Rect) {
+        let r = self.recipe;
+        let color = match (r.ready(), r.local) {
+            (false, _) => YELLOW,
+            (_, true) => TIER_S,
+            _ => MINT,
+        };
+        ui.pen.fill(area, 11.0, color.fade(0.09));
+        ui.pen.stroke(area.inset(0.5), 11.0, 1.2, color.fade(0.55));
+        let mut left = Rect::new(area.x + 10.0, area.y + 7.0, area.w - 20.0, area.h - 12.0);
+        let mut head = left.cut_top(self.rows[0]);
+        let mark = head.cut_right(30.0);
+        let mark = Rect::new(mark.right() - 24.0, mark.y - 1.0, 24.0, 24.0);
+        match r.number {
+            Some(n) => number_badge(ui, mark, n, color),
+            None => {
+                let have = r.parts.len() - r.missing();
+                let text = format!("{have}/{}", r.parts.len());
+                ui.pen
+                    .text(mark.inset(-6.0), &text, STRONG, Align::Right, color);
+            }
+        }
+        ui.para(&mut head, self.title, HEAD, color);
+
+        // 재료 + 재료 ▶ 완성.
+        let icons = left.cut_top(RECIPE_ICON + 6.0);
+        let d = RECIPE_ICON;
+        let sign = 15.0;
+        let mut x = icons.x;
+        for (i, (part, have)) in r.parts.iter().enumerate() {
+            if i > 0 {
+                let at = Rect::new(x, icons.y + 2.0, sign, d);
+                ui.pen.text(at, "+", HEAD, Align::Centre, DIM);
+                x += sign;
+            }
+            let at = Rect::new(x, icons.y + 2.0, d, d);
+            ui.gift(at, *part, false);
+            if *have {
+                ui.pen.stroke(at, d * 0.2, 1.0, WHITE.fade(0.25));
+            } else {
+                ui.pen.dashed(at, d * 0.2, 1.5, YELLOW);
+            }
+            x += d;
+        }
+        let at = Rect::new(x, icons.y + 2.0, sign + 7.0, d);
+        ui.pen.text(at, "▶", SMALL, Align::Centre, color);
+        let at = Rect::new(x + sign + 7.0, icons.y, d + 4.0, d + 4.0);
+        ui.gift(at, r.gift, false);
+        ui.pen.stroke(at, d * 0.2, 1.8, color);
+
+        ui.text(left.cut_top(self.rows[1]), &self.names, SMALL, TEXT);
+        if self.rows[2] > 0.0 {
+            let ink = if r.ready() { DIM } else { YELLOW };
+            ui.text(left.cut_top(self.rows[2]), &self.note, SMALL, ink);
+        }
+    }
+}
+
+const RECIPE_GAP: f32 = 7.0;
+const RECIPE_HEAD: f32 = 26.0;
+
+/// 합성창 왼쪽의 조합법. 이 층 한정은 맨 위에 다른 칸으로 떼어 강조한다.
+fn recipes(ui: &Ui, area: Rect, tips: &Tips, data: &Data) {
+    let inner = area.w - 20.0;
+    let cards = |local: bool| -> Vec<Card> {
+        let mine = tips.recipes.iter().filter(|r| r.local == local);
+        mine.map(|r| Card::new(ui, r, data, inner)).collect()
+    };
+    let mut left = area;
+    let special = cards(true);
+    if !special.is_empty() {
+        let head = 61.0;
+        let (n, h) = fit(&special, left.h - head - 10.0);
+        let plate = left.cut_top(head + h + 10.0);
+        ring(ui, plate, 16.0, TIER_S);
+        ui.pen.fill(plate, 16.0, Color(BACK.0, 0.95));
+        ui.pen.stroke(plate.inset(1.0), 16.0, 2.5, TIER_S);
+        let title = Rect::new(plate.x + 10.0, plate.y + 9.0, inner, 28.0);
+        ui.pen.fill(title, 9.0, TIER_S);
+        ui.pen
+            .text(title, "이 층 한정 조합", TITLE, Align::Centre, INK);
+        let pack = tips.pack.map_or("", |p| data.pack(p).name.as_str());
+        let text = match special.len() - n {
+            0 => pack.to_owned(),
+            more => format!("{pack} · {more}개 더 있음"),
+        };
+        let mut r = Rect::new(plate.x + 10.0, title.bottom() + 3.0, inner, plate.h);
+        let at = r.cut_top(21.0);
+        ui.pen.text(at, &text, STRONG, Align::Centre, TIER_S);
+        for c in &special[..n] {
+            c.paint(ui, r.cut_top(c.height()));
+            r.cut_top(RECIPE_GAP);
+        }
+        left.cut_top(12.0);
+    }
+
+    let usual = cards(false);
+    let banned: Vec<&str> = tips
+        .banned
+        .iter()
+        .map(|g| data.gift(*g).name.as_str())
+        .collect();
+    let banned = match banned[..] {
+        [] => String::new(),
+        _ => format!("제작 금지: {}", banned.join(", ")),
+    };
+    let foot = match banned.is_empty() {
+        true => 0.0,
+        false => ui.pen.measure(&banned, SMALL, inner).1.ceil() + 9.0,
+    };
+    let ready = usual.iter().filter(|c| c.recipe.ready()).count();
+    let groups = [
+        ("지금 합성 가능", &usual[..ready]),
+        ("재료 모자람", &usual[ready..]),
+    ];
+    let mut shown = Vec::new();
+    let mut h = 0.0;
+    for (title, cards) in groups {
+        let room = left.h - h - RECIPE_HEAD - foot - 14.0;
+        // 모자란 것이 뒤에 있으면 몇 개인지 적을 줄은 남긴다.
+        let first = cards.first().is_some_and(|c| c.recipe.ready());
+        let later = first && usual.len() > ready;
+        let (n, tall) = fit(cards, room - if later { RECIPE_HEAD } else { 0.0 });
+        if !cards.is_empty() && room >= 0.0 {
+            shown.push((title, cards, n));
+            h += RECIPE_HEAD + tall;
+        }
+    }
+    if h + foot == 0.0 {
+        return;
+    }
+    let plate = left.cut_top(h + foot + 14.0);
+    ui.pen.fill(plate, 16.0, Color(BACK.0, 0.95));
+    ui.pen.stroke(plate.inset(0.5), 16.0, 1.0, GREY.fade(0.42));
+    let mut r = Rect::new(plate.x + 10.0, plate.y + 6.0, inner, plate.h - 8.0);
+    for (title, cards, n) in shown {
+        let text = match cards.len() - n {
+            0 => format!("{title} {n}개"),
+            more if cards[0].recipe.ready() => {
+                format!("{title} {}개 · {more}개는 이어서 나옴", cards.len())
+            }
+            more => format!("{title} {}개 · {more}개 생략", cards.len()),
+        };
+        ui.text(r.cut_top(RECIPE_HEAD - 3.0), &text, STRONG, DIM);
+        for c in &cards[..n] {
+            c.paint(ui, r.cut_top(c.height()));
+            r.cut_top(RECIPE_GAP);
+        }
+        r.cut_top(3.0);
+    }
+    if foot > 0.0 {
+        ui.text(r.cut_top(foot), &banned, SMALL, RED);
+    }
+}
+
+/// `room` 안에 앞에서부터 몇 개가 들어가는지와 그 높이.
+fn fit(cards: &[Card], room: f32) -> (usize, f32) {
+    let mut h = 0.0;
+    let mut n = 0;
+    for c in cards {
+        let next = h + c.height() + RECIPE_GAP;
+        if next > room {
+            break;
+        }
+        (h, n) = (next, n + 1);
+    }
+    (n, h)
 }
 
 /// 키워드 새로고침 칸의 표시. 줄 사이가 좁아 칸 안쪽 위에 둔다.
@@ -1740,6 +1997,9 @@ mod tests {
             ],
             say: None,
             goals: Vec::new(),
+            recipes: Vec::new(),
+            banned: Vec::new(),
+            pack: None,
             skill: None,
             seek: None,
             shade: Vec::new(),

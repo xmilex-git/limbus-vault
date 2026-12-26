@@ -115,7 +115,7 @@ fn main() {
         let canvas = Canvas::new(plan.area.width, plan.area.height).unwrap();
         painter
             .draw(&canvas, plan.scale(), |pen| {
-                plan.paint(&ui::Ui::new(pen, &icons, None), tips);
+                plan.paint(&ui::Ui::new(pen, &icons, None), tips, &data);
             })
             .unwrap();
         if let Some(mut hoops) = Hoops::new(marks::hoops(tips, size), size) {

@@ -80,6 +80,9 @@ pub fn sold(slot: &Slot) -> Area {
 /// 상점 왼쪽 텔레비전. 그림뿐이라 덮어도 된다.
 pub const SHOP_PICTURE: Area = Area::new(252, 262, 656, 398);
 
+/// 합성창 왼쪽. 창 테두리뿐이라 덮어도 된다. 위에는 「E.G.O 기프트」 단추가 있다.
+pub const FUSE_SPARE: Area = Area::new(14, 141, 314, 1100);
+
 /// 스킬 교체 화면의 "○○ 스킬 교체".
 pub const SWAP_TITLE: Area = Area::new(440, 200, 700, 80);
 /// "SKILL 1x3"의 끝 숫자 셋.

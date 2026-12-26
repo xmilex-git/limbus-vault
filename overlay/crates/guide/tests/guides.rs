@@ -873,6 +873,81 @@ fn a_ready_middle_ingredient_is_worth_fusing() {
     assert!(a.treasure(gift(&data, "미니어처 전봇대")).is_some());
 }
 
+/// 합성창에는 이 층 한정 조합이 먼저 나오고, 없는 재료는 얻는 길을 적는다.
+#[test]
+fn recipes_put_this_floor_first() {
+    let data = data();
+    let owned = [
+        "진실의 종",
+        "감합된 톱니바퀴",
+        "닉시 다이버전스",
+        "은빛 시계 케이스",
+        "빛바랜 시계 케이스",
+        "이력서",
+        "피뢰침",
+        "무정전 전원장치",
+        "미니어처 전봇대",
+        "녹슨 시계침",
+    ];
+    let pack = "시간살인시간 BokGak";
+    let (g, progress) = shopper(&data, "르누아르 진동·충전덱", pack, &owned);
+    let a = Advisor {
+        data: &data,
+        guide: &data.guides[g],
+        progress: &progress,
+    };
+    let all = a.recipes();
+    let name = |id: GiftId| data.gift(id).name.as_str();
+    let at = |n: &str| all.iter().position(|r| name(r.gift) == n).unwrap();
+    let (e, y) = (at("회중시계： 타입 E"), at("회중시계： 타입 Y"));
+    assert_eq!((e, y), (0, 1), "{all:?}");
+    assert_eq!((all[e].number, all[y].number), (Some(1), None));
+    assert!(all[y].how.contains("상점 진동 새로고침"), "{}", all[y].how);
+    assert!(all.iter().skip(2).all(|r| !r.local), "{all:?}");
+    // 중간 재료부터 만든다. 게임에 넣는 재료 그대로 보여 준다.
+    let (middle, last) = (&all[at("인슐레이터")], &all[at("제 5종 영구기관")]);
+    assert!(middle.ready() && middle.whole == Some(last.gift));
+    assert_eq!((last.parts.len(), last.missing()), (3, 1));
+    assert_eq!(last.how, "인슐레이터 먼저 합성");
+    assert!(all[at("연성진동")].ready());
+    let banned: Vec<&str> = a.banned().into_iter().map(name).collect();
+    assert_eq!(banned, ["회중시계： 타입 L", "회중시계： 타입 P"]);
+}
+
+/// 하나뿐인 재료를 두 조합에 같이 쓰라고 하지 않는다.
+#[test]
+fn a_part_goes_into_one_recipe_only() {
+    let data = data();
+    for guide in &data.guides {
+        let progress = Progress {
+            floor: 6,
+            owned: (0..data.gifts.len() as GiftId)
+                .filter(|g| data.gift(*g).recipe.is_empty())
+                .collect(),
+            fuse_all: Some(true),
+            ..Progress::default()
+        };
+        let a = Advisor {
+            data: &data,
+            guide,
+            progress: &progress,
+        };
+        let all = a.recipes();
+        let ready: Vec<_> = all.iter().filter(|r| r.ready()).collect();
+        assert!(!ready.is_empty(), "{}", guide.deck);
+        let mut parts: Vec<GiftId> = ready
+            .iter()
+            .flat_map(|r| r.parts.iter().map(|p| p.0))
+            .collect();
+        let count = parts.len();
+        parts.sort_unstable();
+        parts.dedup();
+        assert_eq!(parts.len(), count, "{}", guide.deck);
+        let numbers: Vec<usize> = ready.iter().filter_map(|r| r.number).collect();
+        assert_eq!(numbers, (1..=ready.len()).collect::<Vec<_>>());
+    }
+}
+
 #[test]
 fn skills_move_towards_the_guide() {
     assert_eq!(swaps([3, 2, 1], [0, 1, 5]), [0, 1, 3]);

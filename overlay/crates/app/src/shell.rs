@@ -619,7 +619,7 @@ impl App {
             let icons = &self.state.supply.icons;
             painter?
                 .draw(&canvas, plan.scale(), |pen| {
-                    plan.paint(&Ui::new(pen, icons, None), tips);
+                    plan.paint(&Ui::new(pen, icons, None), tips, self.state.data());
                 })
                 .ok()?;
             let (x, y) = (self.area.x + plan.area.x, self.area.y + plan.area.y);

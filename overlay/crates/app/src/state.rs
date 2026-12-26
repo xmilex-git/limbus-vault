@@ -387,9 +387,17 @@ impl State {
                 }
             }
             Kind::Acquired | Kind::GiftList | Kind::Fuse | Kind::Upgrade | Kind::Sell => {
-                let fused = screen.kind == Kind::Acquired && self.before == Kind::Fuse;
+                let got = screen.kind == Kind::Acquired;
                 for w in sure() {
                     if let What::Gift(g) = w {
+                        // 합성창을 못 봤어도, 상점에서 안 파는 것이 재료를 다 가졌을 때 생겼으면 합성한 것이다.
+                        let made = data.gift(*g);
+                        let owned = |r: &GiftId| self.progress.owned.contains(r);
+                        let must_be = self.before == Kind::Shop
+                            && !made.sold
+                            && !made.recipe.is_empty()
+                            && made.recipe.iter().all(owned);
+                        let fused = got && (self.before == Kind::Fuse || must_be);
                         self.progress.gained(&data, *g, fused);
                     }
                 }
@@ -1315,6 +1323,26 @@ mod tests {
         assert_eq!(s.progress.owned, [made]);
     }
 
+    /// 합성창을 못 읽고 지나갔어도 상점에서 안 파는 것이 생겼으면 재료를 쓴 것이다.
+    #[test]
+    fn a_missed_fusion_still_uses_up_the_ingredients() {
+        let mut s = state();
+        let id = |s: &State, n: &str| s.data().gift_id(n).unwrap();
+        let made = id(&s, "연성진동");
+        let parts = s.data().gift(made).recipe.clone();
+        let spare = id(&s, "이력서");
+        s.progress.owned = [&parts[..], &[spare]].concat();
+        s.seen(screen(Kind::Shop, None, &[]));
+        s.seen(screen(Kind::Other, None, &[]));
+        s.seen(screen(Kind::Acquired, None, &[What::Gift(made)]));
+        assert_eq!(s.progress.owned, [spare, made]);
+        // 재료가 모자라면 다른 길로 얻은 것이다.
+        s.progress.owned = vec![parts[0]];
+        s.seen(screen(Kind::Shop, None, &[]));
+        s.seen(screen(Kind::Acquired, None, &[What::Gift(made)]));
+        assert_eq!(s.progress.owned, [parts[0], made]);
+    }
+
     #[test]
     fn a_shop_marks_every_gift_worth_buying() {
         let mut s = state();
@@ -1335,7 +1363,18 @@ mod tests {
         assert_eq!(marked.count(), 3);
         assert!(tips.say.as_ref().unwrap().starts_with("살 것 3개"));
         assert!(!tips.goals.is_empty());
+        // 조합법은 합성창을 열어야 보여 준다.
+        assert!(tips.goals.iter().all(|g| g.parts.is_empty()) && tips.recipes.is_empty());
         assert!(crate::marks::plan(tips, (2560, 1440)).is_some());
+        let parts = ["진실의 종", "감합된 톱니바퀴", "닉시 다이버전스"].map(|n| gift(&s, n));
+        s.seen(Screen {
+            size: (3440, 1440),
+            ..screen(Kind::Fuse, None, &parts)
+        });
+        let tips = s.tips.as_ref().unwrap();
+        assert_eq!(tips.recipes.iter().filter(|r| r.ready()).count(), 1);
+        assert!(tips.goals.is_empty() && tips.list.len() == 3);
+        assert!(crate::marks::plan(tips, (3440, 1440)).is_some());
 
         // 키워드 새로고침: 하나만 추천하고, 진열된 살 것을 먼저 사라고 한다.
         s.act(Act::Choose(deck(&s, "르누아르 진동·충전덱")));

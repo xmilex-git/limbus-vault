@@ -34,6 +34,33 @@ impl Goal {
     }
 }
 
+/// 합성창에 보여 줄 조합법 하나.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Recipe {
+    /// 만들어지는 것.
+    pub gift: GiftId,
+    /// 게임에서 넣는 재료 그대로와, 지금 쓸 수 있는지.
+    pub parts: Vec<(GiftId, bool)>,
+    /// 이것이 중간 재료면 무엇의 재료인지.
+    pub whole: Option<GiftId>,
+    /// 지금 있는 테마팩에서만 나오는 것이 들어간다.
+    pub local: bool,
+    /// 지금 합성할 수 있으면 할 차례. 1부터.
+    pub number: Option<usize>,
+    /// 없는 재료를 얻는 길.
+    pub how: String,
+}
+
+impl Recipe {
+    pub fn missing(&self) -> usize {
+        self.parts.iter().filter(|p| !p.1).count()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.missing() == 0
+    }
+}
+
 /// 상점을 그 키워드로 새로고침할 까닭.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Reroll {
@@ -288,34 +315,42 @@ impl Advisor<'_> {
         };
         let mut out: Vec<GiftId> = (0..self.data.gifts.len() as GiftId).filter(left).collect();
         out.sort_by_key(|id| Reverse((self.is_must(*id), self.data.gift(*id).grade)));
-        let how = |id: GiftId| {
-            let g = self.data.gift(id);
-            if self.progress.floor > 10 {
-                let shop = if g.sold {
-                    ". 상점에 뜨면 구매"
-                } else {
-                    ""
-                };
-                return format!("클리어하면 받음{shop}");
+        out.into_iter().map(|id| (id, self.ways(id))).collect()
+    }
+
+    /// 지금 있는 층에서 그 기프트를 얻는 길.
+    fn ways(&self, id: GiftId) -> String {
+        let pack = self.here();
+        let g = self.data.gift(id);
+        if self.progress.floor > 10 && !g.packs.is_empty() {
+            let shop = if g.sold {
+                ". 상점에 뜨면 구매"
+            } else {
+                ""
+            };
+            return format!("클리어하면 받음{shop}");
+        }
+        let mut ways = Vec::new();
+        if self.progress.bonus.contains(&id) {
+            ways.push("클리어 보너스로 나옴".to_owned());
+        }
+        for e in self
+            .data
+            .events
+            .iter()
+            .filter(|e| pack.is_some_and(|p| e.packs.contains(&p)))
+        {
+            if e.choices.iter().any(|c| c.gifts.contains(&id)) {
+                ways.push(format!("이벤트 {}", e.name));
             }
-            let mut ways = Vec::new();
-            if self.progress.bonus.contains(&id) {
-                ways.push("클리어 보너스로 나옴".to_owned());
-            }
-            for e in self.data.events.iter().filter(|e| e.packs.contains(&pack)) {
-                if e.choices.iter().any(|c| c.gifts.contains(&id)) {
-                    ways.push(format!("이벤트 {}", e.name));
-                }
-            }
-            if g.sold {
-                ways.push(match g.keyword.as_str() {
-                    "범용" => "상점 일반 새로고침".into(),
-                    k => format!("상점 {k} 새로고침"),
-                });
-            }
-            ways.join(" · ")
-        };
-        out.into_iter().map(|id| (id, how(id))).collect()
+        }
+        if g.sold {
+            ways.push(match g.keyword.as_str() {
+                "범용" => "상점 일반 새로고침".into(),
+                k => format!("상점 {k} 새로고침"),
+            });
+        }
+        ways.join(" · ")
     }
 
     /// 이 팩을 꼭 가야 하는 까닭이 되는 기프트. 공략이 따로 필수라고 적은 것.
@@ -485,35 +520,113 @@ impl Advisor<'_> {
 
     /// 재료가 다 모여 지금 합성할 수 있는 것. 중간 재료도 들어간다.
     pub fn ready(&self) -> Vec<GiftId> {
-        let whole = |id: GiftId| {
-            let recipe = &self.data.gift(id).recipe;
-            !recipe.is_empty() && recipe.iter().all(|r| self.has(*r))
-        };
-        let mut out: Vec<GiftId> = self
-            .craftable()
-            .into_iter()
-            .filter(|(_, missing)| missing.is_empty())
-            .map(|(c, _)| c.to)
-            .collect();
-        let mut look: Vec<GiftId> = self
-            .craftable()
-            .into_iter()
-            .map(|(c, _)| c.to)
-            .chain(self.goals().into_iter().map(|g| g.gift))
-            .collect();
-        let mut at = 0;
-        while let Some(&id) = look.get(at) {
-            at += 1;
-            if whole(id) && !out.contains(&id) {
-                out.push(id);
-            }
-            for &r in &self.data.gift(id).recipe {
-                if !self.has(r) && !look.contains(&r) {
-                    look.push(r);
-                }
+        let ready = self.recipes().into_iter().filter(Recipe::ready);
+        ready.map(|r| r.gift).collect()
+    }
+
+    /// 합성창에 보여 줄 조합법. 이 층 한정이 먼저고, 그 안에서는 지금 되는 것, 모자란 것이 적은 것 차례다.
+    pub fn recipes(&self) -> Vec<Recipe> {
+        let here = self.here();
+        let mut targets: Vec<(GiftId, bool)> = Vec::new();
+        let crafts = self.craftable().into_iter();
+        let crafts = crafts.filter(|(c, missing)| missing.is_empty() || self.obtainable(c.to, 0));
+        let goals = self.goals().into_iter().filter(|g| !g.parts.is_empty());
+        for (to, must) in crafts
+            .map(|(c, _)| (c.to, c.must))
+            .chain(goals.map(|g| (g.gift, g.must)))
+        {
+            if !targets.iter().any(|t| t.0 == to) {
+                targets.push((to, must));
             }
         }
-        out
+        let mut out: Vec<(Recipe, bool)> = Vec::new();
+        for (to, must) in targets {
+            let local = here.is_some_and(|p| self.belongs(to, p, 0));
+            self.steps(to, None, local, 0, &mut |r| {
+                if !out.iter().any(|o| o.0.gift == r.gift) {
+                    out.push((r, must));
+                }
+            });
+        }
+        out.sort_by_key(|(r, must)| (!r.local, r.missing(), !must));
+
+        // 하나뿐인 재료는 먼저 만들 것이 가져간다.
+        let mut used: Vec<(GiftId, usize)> = Vec::new();
+        let mut number = 0;
+        for (r, _) in &mut out {
+            for (part, have) in &mut r.parts {
+                if let Some((_, by)) = used.iter().find(|u| u.0 == *part)
+                    && *have
+                {
+                    *have = false;
+                    r.how = format!("{}: {by}번에 사용", self.data.gift(*part).name);
+                }
+            }
+            if r.ready() {
+                number += 1;
+                r.number = Some(number);
+                used.extend(r.parts.iter().map(|p| (p.0, number)));
+            }
+        }
+        out.sort_by_key(|(r, must)| (!r.local, r.missing(), !must));
+        out.into_iter().map(|(r, _)| r).collect()
+    }
+
+    /// `pack`에서만 나오는 것이거나, 그런 재료로 만든다.
+    fn belongs(&self, id: GiftId, pack: PackId, depth: u8) -> bool {
+        let g = self.data.gift(id);
+        g.packs.contains(&pack)
+            || depth < 5 && g.recipe.iter().any(|r| self.belongs(*r, pack, depth + 1))
+    }
+
+    /// `to`를 만드는 조합법. 없는 재료도 합성해야 하면 그것부터.
+    fn steps(
+        &self,
+        to: GiftId,
+        whole: Option<GiftId>,
+        local: bool,
+        depth: u8,
+        add: &mut impl FnMut(Recipe),
+    ) {
+        let parts: Vec<(GiftId, bool)> = self
+            .data
+            .gift(to)
+            .recipe
+            .iter()
+            .map(|r| (*r, self.has(*r)))
+            .collect();
+        let mut ways: Vec<String> = Vec::new();
+        for (part, _) in parts.iter().filter(|p| !p.1) {
+            let made = !self.data.gift(*part).recipe.is_empty();
+            let way = if made && depth < 5 {
+                self.steps(*part, Some(to), local, depth + 1, add);
+                format!("{} 먼저 합성", self.data.gift(*part).name)
+            } else {
+                self.ways(*part)
+            };
+            if !way.is_empty() && !ways.contains(&way) {
+                ways.push(way);
+            }
+        }
+        add(Recipe {
+            gift: to,
+            parts,
+            whole,
+            local,
+            number: None,
+            how: ways.join(" / "),
+        });
+    }
+
+    /// 만들면 안 되는데 재료가 다 있거나 하나만 모자란 것.
+    pub fn banned(&self) -> Vec<GiftId> {
+        let near = |c: &&crate::data::Craft| {
+            let recipe = &self.data.gift(c.to).recipe;
+            let have = recipe.iter().filter(|r| self.has(**r)).count();
+            self.plan_ok(c.plan) && !recipe.is_empty() && have + 1 >= recipe.len()
+        };
+        let crafts = self.guide.avoid_crafts.iter();
+        crafts.filter(near).map(|c| c.to).collect()
     }
 
     /// 수감자의 목표 스킬 구성. 공략에 없는 인격이면 `None`.
