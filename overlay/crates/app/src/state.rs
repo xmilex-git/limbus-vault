@@ -388,18 +388,28 @@ impl State {
             }
             Kind::Acquired | Kind::GiftList | Kind::Fuse | Kind::Upgrade | Kind::Sell => {
                 let got = screen.kind == Kind::Acquired;
-                for w in sure() {
-                    if let What::Gift(g) = w {
-                        // 합성창을 못 봤어도, 상점에서 안 파는 것이 재료를 다 가졌을 때 생겼으면 합성한 것이다.
-                        let made = data.gift(*g);
-                        let owned = |r: &GiftId| self.progress.owned.contains(r);
-                        let must_be = self.before == Kind::Shop
-                            && !made.sold
-                            && !made.recipe.is_empty()
-                            && made.recipe.iter().all(owned);
-                        let fused = got && (self.before == Kind::Fuse || must_be);
-                        self.progress.gained(&data, *g, fused);
-                    }
+                let seen: Vec<GiftId> = sure()
+                    .filter_map(|w| match w {
+                        What::Gift(g) => Some(*g),
+                        _ => None,
+                    })
+                    .collect();
+                for &g in &seen {
+                    // 합성창을 못 봤어도, 상점에서 안 파는 것이 재료를 다 가졌을 때 생겼으면 합성한 것이다.
+                    // 목록에서 처음 본 것도 그렇다.
+                    let made = data.gift(g);
+                    let owned = |r: &GiftId| self.progress.owned.contains(r);
+                    let missed = !owned(&g)
+                        && (!got || self.before == Kind::Shop)
+                        && !made.sold
+                        && !made.recipe.is_empty()
+                        && made.recipe.iter().all(owned);
+                    let fused = got && self.before == Kind::Fuse || missed;
+                    self.progress.gained(&data, g, fused);
+                }
+                // 같은 목록에 재료도 보이면 남아 있는 것이다.
+                for &g in &seen {
+                    self.progress.has(g);
                 }
             }
             Kind::Shop => {
@@ -1336,6 +1346,12 @@ mod tests {
         s.seen(screen(Kind::Other, None, &[]));
         s.seen(screen(Kind::Acquired, None, &[What::Gift(made)]));
         assert_eq!(s.progress.owned, [spare, made]);
+        // 나중에 강화 목록에서 보고 알아도 마찬가지다. 같이 보이는 재료는 남은 것이다.
+        s.progress.owned = [&parts[..], &[spare]].concat();
+        let list = [What::Gift(made), What::Gift(parts[1])];
+        s.seen(screen(Kind::Upgrade, None, &list));
+        assert_eq!(s.progress.owned, [spare, made, parts[1]]);
+        s.seen(screen(Kind::Other, None, &[]));
         // 재료가 모자라면 다른 길로 얻은 것이다.
         s.progress.owned = vec![parts[0]];
         s.seen(screen(Kind::Shop, None, &[]));
