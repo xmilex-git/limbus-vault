@@ -36,8 +36,15 @@ impl Trial {
     /// 「공격 레벨 +3, 최대 체력 +5%」. 아는 것이 하나도 없으면 `None`.
     pub fn parse(level: u8, text: &str) -> Option<Self> {
         let mut text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-        // 글자 읽기가 늘 같은 꼴로 틀리는 것. 「5%」는 「50/0」, 「+1」은 「+l」이 된다.
-        for (bad, good) in [("0/0", "%"), ("+l", "+1"), ("+I", "+1"), ("+|", "+1")] {
+        // 글자 읽기가 늘 같은 꼴로 틀리는 것. 「5%」는 「50/0」, 「+1」은 「+l」이 되고, 게임이 붙여 쓴
+        // 「+2,최대」는 「+기최대」가 된다.
+        for (bad, good) in [
+            ("0/0", "%"),
+            ("+l", "+1"),
+            ("+I", "+1"),
+            ("+|", "+1"),
+            ("벨+기최대", "벨+2,최대"),
+        ] {
             text = text.replace(bad, good);
         }
         let mut t = Self {
@@ -65,7 +72,7 @@ impl Trial {
             let is = |a: &str| name.contains(a);
             // 「체력」과 「피해」는 자주 뭉개져서 같이 적힌 말로도 알아본다.
             let health = is("체력") || is("최대");
-            let harm = is("피해") || is("가하는");
+            let harm = is("피해") || is("가하는") || is("량증가");
             match () {
                 // 전투 전체에 걸리는 「보스 전투 최대 체력」도 여기다.
                 () if health => t.health += value,
@@ -304,6 +311,12 @@ mod tests {
         let t = trial(2, "공격 레벨 + l, 최대 세틱 +2.50/0,\n가하는 표!öH량 +50/0");
         assert_eq!((t.attack, t.health, t.harm), (1, 2.5, 5.0));
         assert_eq!(trial(1, "받는 표!해량 -50/0").guard, 5.0);
+        let t = trial(
+            1,
+            "합 위력 +3, 공격 레벨 +2, 방어레벨 +기최대 체력 +42.5%, Ⅱ]해량 증가",
+        );
+        assert_eq!((t.power, t.defense, t.health), (3, 2, 42.5));
+        assert_eq!(trial(1, "최대 체력 +40%, 표!öH량 증가 10%,").harm, 10.0);
         for bad in [
             "기본 위력 + ㅣ, 공격 레벨 +1",
             "끔싁 래픧 +4, 최대 체력 +10%",

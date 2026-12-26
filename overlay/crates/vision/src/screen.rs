@@ -1170,7 +1170,12 @@ impl Look<'_> {
             .map(|c| crate::digits::plus(self.frame.crop(self.layout.area(c[1]), 1.0)))
             .map(|n| n.and_then(|n| u8::try_from(n).ok()))
             .collect();
-        for (zoom, ink) in [(1.4, Ink::Plain), (1.0, Ink::Plain), (0.8, Ink::Bright)] {
+        for (zoom, ink) in [
+            (1.4, Ink::Plain),
+            (1.0, Ink::Plain),
+            (0.8, Ink::Bright),
+            (1.2, Ink::Plain),
+        ] {
             let left: Vec<usize> = (0..cards.len()).filter(|i| found[*i].is_none()).collect();
             if left.is_empty() {
                 break;

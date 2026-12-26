@@ -1161,7 +1161,16 @@ fn band(kind: Kind, spot: Spot, item: Rect, game: Rect, tall: f32) -> Option<Rec
     }
     let r = match kind {
         // 그 사이로 유리 고리가 지나간다.
-        Kind::Cards => Rect::new(item.x, item.y - tall - 26.0, item.w, tall),
+        // 가로로 긴 창에서는 카드 위가 좁다. 카드에 바짝 붙여서라도 기프트 이름을 안 가리게 한다.
+        Kind::Cards => {
+            let roomy = item.y - tall - 26.0;
+            let y = if roomy < 2.0 {
+                (item.y - tall - 2.0).min(2.0)
+            } else {
+                roomy
+            };
+            Rect::new(item.x, y, item.w, tall)
+        }
         // 바로 밑의 클리어 보너스 줄 아래.
         Kind::Packs => Rect::new(item.x, item.y + item.h * 1.235, item.w, tall),
         // 선택지 글 바로 아래부터 다음 선택지의 글 위까지.

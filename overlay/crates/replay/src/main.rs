@@ -119,6 +119,10 @@ fn main() {
                 };
                 println!("   보유 중 {:?} 없음 {:?}", of(true), of(false));
             }
+            for trial in &screen.trials {
+                let line = trial.map_or("못 읽음".into(), |t| format!("{t:?}"));
+                println!("   고난 {line}");
+            }
             if let Some(limited) = &screen.limited {
                 println!(
                     "   팩 한정 {:?}",

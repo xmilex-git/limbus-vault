@@ -116,12 +116,18 @@ pub fn plus(mut picture: Frame) -> Option<u32> {
     }
     let strokes = Strokes::new(&picture)?;
     let boxes = strokes.boxes();
-    let (_, number) = boxes.split_first()?;
+    // 부호는 숫자보다 낮다. 가로획이 얇아 안 잡히면 세로획만 남아 1처럼 보인다.
+    let tall = |b: &(usize, usize, usize, usize)| b.3 - b.2;
+    let tallest = boxes.iter().map(tall).max()?;
+    let number = boxes.iter().filter(|b| tall(b) * 6 > tallest * 5);
+    if number.clone().count() == boxes.len() {
+        return None;
+    }
     let mut value = 0;
     for b in number {
         value = value * 10 + digit(&strokes, *b)?;
     }
-    (!number.is_empty()).then_some(value)
+    Some(value)
 }
 
 fn digit(strokes: &Strokes, place: (usize, usize, usize, usize)) -> Option<u32> {
@@ -220,6 +226,26 @@ mod tests {
         let big = picture(THIRTY_TWO, 200);
         let all = crate::frame::Area::new(0, 0, big.width as i32, big.height as i32);
         assert_eq!(read(&big.crop(all, 0.6)), Some(32));
+    }
+
+    /// 3440×1440에서 가로획이 칸 높이의 12분의 1도 안 되는 "+1".
+    #[test]
+    fn a_thin_plus_is_not_a_one() {
+        let mut rows = vec![".".repeat(70); 62];
+        let mut draw = |x: std::ops::Range<usize>, y: std::ops::Range<usize>| {
+            for row in &mut rows[y] {
+                row.replace_range(x.clone(), &"#".repeat(x.len()));
+            }
+        };
+        draw(12..18, 21..49);
+        draw(2..28, 33..38);
+        draw(36..42, 12..52);
+        draw(31..36, 13..20);
+        let mut frame = picture(&rows.join("\n"), 200);
+        for p in frame.pixels.as_chunks_mut::<4>().0 {
+            p[1] = p[2];
+        }
+        assert_eq!(plus(frame), Some(1));
     }
 
     #[test]

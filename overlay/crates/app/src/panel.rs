@@ -87,7 +87,8 @@ impl View<'_> {
             (Kind::Map, _) => (80.0 * k, 312.0 * k),
             // 펼치면 카드를 덮는다. 카드 왼쪽이 비어 있다.
             (Kind::Cards, Shape::Open) => (60.0 * k, top + 200.0 * k),
-            (Kind::Cards, _) if tight => (60.0 * k, (190.0 * k + top).max(26.0 * k)),
+            // 카드 위의 좁은 틈은 카드마다 붙는 판이 쓴다. 카드 아래 왼쪽이 비어 있다.
+            (Kind::Cards, _) if tight => (60.0 * k, h - size.1 as f32 - 44.0 * k),
             // 글씨뿐인 "상점" 간판 위.
             (Kind::Shop, Shape::Bar) if tight => (500.0 * k - size.0 as f32 / 2.0, 20.0 * k),
             (Kind::Packs, Shape::Bar) if tight => (720.0 * k - size.0 as f32 / 2.0, 20.0 * k),
