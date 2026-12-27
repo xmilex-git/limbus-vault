@@ -443,7 +443,11 @@ impl State {
     /// 게임이 가졌다, 안 가졌다고 보여 주는 대로 바로잡는다.
     fn correct(&mut self, data: &Data, screen: &Screen) {
         // 막 얻은 뒤에 아까의 카드가 잠깐 다시 보이면 꼬리표가 옛것이다.
-        let stale = screen.kind == Kind::Cards && self.before == Kind::Acquired;
+        let old = screen.kind == Kind::Cards && self.before == Kind::Acquired;
+        // 테마팩 화면이 어둡게 나타나는 동안에는 꼬리표가 있어도 안 보인다. 그때는 층이나 팩 이름도 흐리다.
+        let faint = screen.kind == Kind::Packs
+            && (screen.floor.is_none() || screen.items.iter().any(|i| !i.sure));
+        let stale = old || faint;
         for (gift, have) in &screen.marked {
             if *have {
                 self.progress.has(*gift);
@@ -1257,6 +1261,23 @@ mod tests {
         assert!(!s.seen(entry()));
         s.seen(screen(Kind::StartKeyword, None, &[]));
         assert_eq!(s.progress.guide, Some(1));
+    }
+
+    /// 테마팩 화면이 나타나는 중이면 「보유 중」이 안 보여도 가진 것을 지우지 않는다.
+    #[test]
+    fn a_fading_pack_screen_does_not_take_gifts_away() {
+        let mut s = state();
+        s.act(Act::Choose(0));
+        let packs = |floor| Screen {
+            marked: vec![(3, false)],
+            ..screen(Kind::Packs, floor, &[])
+        };
+        s.seen(screen(Kind::Packs, Some(3), &[]));
+        s.progress.has(3);
+        s.seen(packs(None));
+        assert_eq!(s.progress.owned, [3]);
+        s.seen(packs(Some(3)));
+        assert!(s.progress.owned.is_empty(), "또렷하면 게임을 믿는다");
     }
 
     /// 길 선이 겹쳐 1층이 11층으로 읽혀도 층이 안 바뀌고, 이미 바뀌었어도 기록은 남는다.
