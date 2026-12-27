@@ -18,6 +18,8 @@ pub struct Progress {
     pub visited: Vec<(u8, PackId)>,
     /// 지금 층의 팩을 고를 때 본 클리어 보너스. 못 봤으면 비어 있다.
     pub bonus: Vec<GiftId>,
+    /// 이 층의 팩을 고르는 화면에 있던 것. 못 봤으면 비어 있다. 저장하지 않는다.
+    pub offered: Vec<PackId>,
     pub owned: Vec<GiftId>,
     /// 편성에서 읽은 인격.
     pub lineup: Vec<u16>,
@@ -62,6 +64,7 @@ impl Progress {
     fn go(&mut self, floor: u8) {
         if floor != self.floor {
             self.bonus.clear();
+            self.offered.clear();
         }
         self.floor = floor;
     }

@@ -372,6 +372,7 @@ impl State {
                     }
                 }
                 self.roll();
+                self.progress.offered.clone_from(&self.packs);
             }
             // 클리어 보상이나 등장 가능 탭에 보이는 것은 가진 것이 아니다.
             Kind::GiftList if screen.tab != Some(GiftTab::Owned) => {

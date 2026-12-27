@@ -138,15 +138,17 @@ impl Advisor<'_> {
     }
 
     /// 지금 있는 테마팩. 들어가는 것을 못 봤으면 얻은 기프트로 알아내고, 그것도 없으면 이 층에 꼭 가야 할 팩이 하나뿐일 때 거기로 갔다고 본다.
+    /// 고르는 화면에 그 팩이 없었으면 다른 데로 간 것이라 모른다고 한다.
     pub fn here(&self) -> Option<PackId> {
         let floor = self.progress.floor;
         let mut seen = self.progress.visited.iter().rev();
         if let Some(v) = seen.find(|v| v.0 == floor) {
             return Some(v.1);
         }
+        let offered = &self.progress.offered;
         self.traced()
             .or_else(|| match self.quarry(floor)?.packs[..] {
-                [only] => Some(only),
+                [only] => Some(only).filter(|p| offered.is_empty() || offered.contains(p)),
                 _ => None,
             })
     }

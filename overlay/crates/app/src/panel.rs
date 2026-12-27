@@ -664,8 +664,11 @@ fn gifts(ui: &mut Ui, a: &Advisor, area: &mut Rect) {
         .map(|w| w.gift)
         .collect();
     // 층마다 먹을 것도 필수지만 다 늘어놓으면 길어서 이 층과 다음 층 것만 따로 보인다.
+    // 이 층 팩에 이미 들어갔으면 이 층의 다른 팩은 못 간다.
+    let inside = a.here().is_some();
     let mut here: Vec<GiftId> = a
         .stops(a.progress.floor.max(1))
+        .filter(|_| !inside)
         .chain(a.stops(a.progress.floor + 1))
         .flat_map(|s| s.gifts.iter().copied())
         .filter(|g| !must.contains(g))

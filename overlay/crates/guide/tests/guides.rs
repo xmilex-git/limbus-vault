@@ -506,7 +506,8 @@ fn a_must_pack_is_hunted_on_its_last_floor() {
     assert_eq!(names("르누아르 진동·충전덱", 9).len(), 6);
     assert_eq!(names("르누아르 진동·충전덱", 10), ["2호선"]);
     assert_eq!(names("르루주 출혈·충전덱", 2), ["헬스 치킨"]);
-    assert_eq!(names("중지덱", 5), ["심야청소 BokGak"]);
+    assert_eq!(names("중지덱", 3), ["탄환이 찍은 마침표"]);
+    assert_eq!(names("중지덱", 5).len(), 7);
 }
 
 /// 중지덱은 한 길이다. 첫 팩만 따라가면 공략 노트의 차례가 그대로 나온다.
@@ -545,6 +546,54 @@ fn the_middle_deck_follows_one_route() {
         "영겁의 굴레",
     ];
     assert_eq!(route, note);
+}
+
+/// 중지덱의 4~10층 팩은 뜬 것부터 간다. 어디로 갔는지는 짐작하지 않는다.
+#[test]
+fn the_middle_deck_takes_whatever_comes_from_the_fourth_floor() {
+    let data = data();
+    let id = |n: &str| data.pack_id(n).unwrap();
+    let see = |deck: &str, progress: &Progress| {
+        let a = Advisor {
+            data: &data,
+            guide: &data.guides[guide(&data, deck)],
+            progress,
+        };
+        let packs = a.quarry(progress.floor).map_or(Vec::new(), |q| q.packs);
+        (packs, a.here())
+    };
+    let mut progress = Progress::default();
+    let start = ["공장 자동화", "헬스 치킨", "탄환이 찍은 마침표"];
+    for (floor, pack) in (1..).zip(start) {
+        progress.at_floor(floor);
+        progress.picked(id(pack));
+    }
+    progress.at_floor(4);
+    let fourth = [
+        "LCB 정기검진 BokGak",
+        "심야청소 BokGak",
+        "2호선",
+        "20번구의 기적 BokGak",
+    ];
+    assert_eq!(see("중지덱", &progress), (fourth.map(id).to_vec(), None));
+    progress.picked(id("20번구의 기적 BokGak"));
+    assert_eq!(see("중지덱", &progress).1, Some(id("20번구의 기적 BokGak")));
+    progress.at_floor(5);
+    let fifth = see("중지덱", &progress).0;
+    assert_eq!(fifth.len(), 6);
+    assert!(fifth.contains(&id("LCB 정기검진 BokGak")));
+
+    // 공략 팩이 하나뿐인 층이라도 고르는 화면에 없었으면 거기로 간 것이 아니다.
+    let (deck, only) = ("정통 화진덱", id("20번구의 기적 BokGak"));
+    let mut lost = Progress {
+        floor: 4,
+        ..Progress::default()
+    };
+    assert_eq!(see(deck, &lost).1, Some(only));
+    lost.offered = vec![id("2호선"), id("LCB 정기검진 BokGak")];
+    assert_eq!(see(deck, &lost).1, None);
+    lost.offered.push(only);
+    assert_eq!(see(deck, &lost).1, Some(only));
 }
 
 #[test]
