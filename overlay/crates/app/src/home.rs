@@ -41,8 +41,8 @@ pub fn paint(ui: &mut Ui, s: &State, size: (f32, f32), scroll: f32, solid: bool)
     sidebar(ui, s, side);
     ui.glass(pane, RADIUS);
     let mut top = Rect::new(pane.x + 26.0, pane.y, pane.w - 52.0, 62.0);
-    window_buttons(ui, pane);
-    top.cut_right(78.0);
+    window_buttons(ui, pane, s.settings.pinned);
+    top.cut_right(110.0);
     header(ui, s, top);
 
     let body = Rect::new(pane.x + 1.0, pane.y + 62.0, pane.w - 2.0, pane.h - 74.0);
@@ -235,20 +235,30 @@ pub fn logo(ui: &Ui, area: Rect) {
     ui.pen.stroke(area.inset(line / 2.0), r, line, edge);
 }
 
-fn window_buttons(ui: &mut Ui, pane: Rect) {
-    let pill = Rect::new(pane.right() - 86.0, pane.y + 14.0, 72.0, 32.0);
+fn window_buttons(ui: &mut Ui, pane: Rect, pinned: bool) {
+    let pill = Rect::new(pane.right() - 118.0, pane.y + 14.0, 104.0, 32.0);
     ui.glass(pill, 16.0);
     let all = [
+        (sign::PIN, Act::Pin, WHITE.fade(0.18)),
         (sign::MINIMISE, Act::Minimise, WHITE.fade(0.18)),
         (sign::CLOSE, Act::Close, RED.fade(0.75)),
     ];
     for (i, (symbol, act, hover)) in all.into_iter().enumerate() {
         let r = Rect::new(pill.x + 4.0 + i as f32 * 32.0, pill.y + 4.0, 32.0, 24.0);
+        let on = act == Act::Pin && pinned;
+        if on {
+            ui.pen.fill(r, 12.0, MINT.fade(0.22));
+        }
         if ui.touch(r, act) {
             ui.pen.fill(r, 12.0, hover);
         }
+        let color = match act {
+            Act::Pin if on => MINT,
+            Act::Pin => DIM,
+            _ => TEXT,
+        };
         ui.pen
-            .text(r, symbol, Font(10, Weight::Symbol), Align::Centre, TEXT);
+            .text(r, symbol, Font(10, Weight::Symbol), Align::Centre, color);
     }
 }
 

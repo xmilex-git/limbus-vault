@@ -52,6 +52,8 @@ pub struct Settings {
     pub capture: bool,
     /// 본 창을 닫아도 알림 영역에 남아 오버레이를 계속 띄운다.
     pub stay: bool,
+    /// 본 창을 다른 창보다 항상 위에 둔다.
+    pub pinned: bool,
     /// 사용자가 끌어서 옮긴 만큼 (게임 너비를 1로 본 비율).
     pub moved: (f32, f32),
     /// 본 창이 마지막에 있던 자리와 크기 (화면 픽셀). 다음에 그대로 띄운다.
@@ -69,6 +71,7 @@ impl Default for Settings {
             panel: true,
             capture: false,
             stay: false,
+            pinned: true,
             moved: (0.0, 0.0),
             window: None,
         }
@@ -82,13 +85,14 @@ impl Settings {
             format!("창\t{}\t{}\t{}\t{}\n", a.x, a.y, a.width, a.height)
         });
         format!(
-            "단축키\t{}\t{}\n표시\t{}\n패널\t{}\n캡처\t{}\n트레이\t{}\n옮김\t{}\t{}\n{window}",
+            "단축키\t{}\t{}\n표시\t{}\n패널\t{}\n캡처\t{}\n트레이\t{}\n항상 위\t{}\n옮김\t{}\t{}\n{window}",
             self.hotkey.mods,
             self.hotkey.key,
             on(self.marks),
             on(self.panel),
             on(self.capture),
             on(self.stay),
+            on(self.pinned),
             self.moved.0,
             self.moved.1
         )
@@ -111,6 +115,7 @@ impl Settings {
                 ["패널", v] => s.panel = v != "끔",
                 ["캡처", v] => s.capture = v == "켬",
                 ["트레이", v] => s.stay = v == "켬",
+                ["항상 위", v] => s.pinned = v != "끔",
                 ["옮김", x, y] => {
                     let read = |v: &str| v.parse().ok().filter(|v: &f32| v.abs() <= 1.0);
                     if let (Some(x), Some(y)) = (read(x), read(y)) {
@@ -145,6 +150,7 @@ mod tests {
             panel: true,
             capture: true,
             stay: true,
+            pinned: false,
             moved: (0.25, -0.1),
             window: Some(Area::new(-1065, 551, 980, 660)),
         };

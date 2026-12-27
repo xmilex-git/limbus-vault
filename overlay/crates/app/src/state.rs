@@ -468,8 +468,11 @@ impl State {
     /// 지도에 적힌 팩이 이 층에서 들어간 팩이거나, 이 층에서 고를 수 있던 팩인지.
     fn stays(&self, screen: &Screen) -> bool {
         let p = &self.progress;
+        // 고르는 화면에서 층을 못 읽었으면 그 팩들은 다음 층의 것일 수 있다. 지도가 다음 층이라고 하면 그 말을 믿는다.
+        let next = screen.floor.is_some_and(|f| !p.is_odd(f));
         let mut here = mapped(screen);
-        p.floor > 0 && here.any(|id| p.visited.contains(&(p.floor, id)) || p.offered.contains(&id))
+        let known = |id: PackId| p.visited.contains(&(p.floor, id));
+        p.floor > 0 && here.any(|id| known(id) || !next && p.offered.contains(&id))
     }
 
     /// 지도에 적힌 팩이 1층에서 들어간 그 팩인지. 그러면 새 등반이 아니라 층을 잘못 알고 있던 것이다.
@@ -660,6 +663,11 @@ impl State {
             Act::ShowPanel => self.change_settings(|s| s.panel = !s.panel),
             Act::ShowCapture => self.change_settings(|s| s.capture = !s.capture),
             Act::Stay => self.change_settings(|s| s.stay = !s.stay),
+            Act::Pin => {
+                self.change_settings(|s| s.pinned = !s.pinned);
+                let on = if self.settings.pinned { "켬" } else { "끔" };
+                self.say(format!("항상 위에 표시 {on}"));
+            }
             Act::ResetPlace => {
                 self.change_settings(|s| s.moved = (0.0, 0.0));
                 self.say("안내 띠 자리 되돌림");
@@ -1278,6 +1286,22 @@ mod tests {
         assert_eq!(s.progress.owned, [3]);
         s.seen(packs(Some(3)));
         assert!(s.progress.owned.is_empty(), "또렷하면 게임을 믿는다");
+    }
+
+    /// 고르는 화면에서 2층을 못 읽어도, 지도에 2층이라고 나오면 2층이다.
+    #[test]
+    fn the_map_tells_the_next_floor_when_the_pack_screen_did_not() {
+        let pack = |id| What::Pack {
+            id,
+            bonus: Vec::new(),
+        };
+        let mut s = state();
+        s.act(Act::Choose(0));
+        s.seen(screen(Kind::Map, Some(1), &[pack(5)]));
+        s.seen(screen(Kind::Packs, None, &[pack(6), pack(7)]));
+        s.seen(screen(Kind::Map, Some(2), &[pack(6)]));
+        assert_eq!(s.progress.floor, 2);
+        assert_eq!(s.progress.visited, [(1, 5), (2, 6)]);
     }
 
     /// 길 선이 겹쳐 1층이 11층으로 읽혀도 층이 안 바뀌고, 이미 바뀌었어도 기록은 남는다.

@@ -37,6 +37,7 @@ pub const SYMBOL: Font = Font(12, Weight::Symbol);
 pub mod sign {
     pub const CLOSE: &str = "\u{E8BB}";
     pub const MINIMISE: &str = "\u{E921}";
+    pub const PIN: &str = "\u{E718}";
     pub const DOWN: &str = "\u{E70D}";
     pub const UP: &str = "\u{E70E}";
     pub const CHECK: &str = "\u{E73E}";
@@ -109,6 +110,8 @@ pub enum Act {
     Update,
     OpenReleases,
     OpenFolder,
+    /// 본 창을 다른 창보다 항상 위에 둘지.
+    Pin,
     Minimise,
     Close,
     Quit,

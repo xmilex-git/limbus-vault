@@ -525,6 +525,9 @@ impl App {
         if capturing && !self.state.capturing {
             self.listen_hotkey();
         }
+        if act == Act::Pin {
+            self.pin_home();
+        }
         if act == Act::ShowCapture {
             self.refresh_home(true);
         }
@@ -775,6 +778,7 @@ impl App {
                 dirty: false,
                 reader: None,
             });
+            self.pin_home();
             self.paint_home();
             unsafe {
                 let _ = ShowWindow(hwnd, SW_SHOW);
@@ -782,6 +786,18 @@ impl App {
                 SetTimer(Some(hwnd), LOOK, SOON, None);
             }
         }
+    }
+
+    /// 본 창을 다른 창보다 항상 위에 두거나, 보통 창처럼 둔다.
+    fn pin_home(&self) {
+        let Some(h) = &self.home else { return };
+        let after = if self.state.settings.pinned {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let _ = unsafe { SetWindowPos(h.hwnd, Some(after), 0, 0, 0, 0, flags) };
     }
 
     /// 본 창의 자리와 크기를 적어 둔다. 프로그램이 갑자기 꺼져도 남게 때때로 부른다.
@@ -1303,8 +1319,7 @@ fn create(
     }
 }
 
-/// 본 창을 만든다. 아직 안 보인다.
-/// 본 창을 만든다. `last`는 지난번에 있던 자리다.
+/// 본 창을 만든다. 아직 안 보인다. `last`는 지난번에 있던 자리다.
 fn create_home(last: Option<Area>) -> Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
