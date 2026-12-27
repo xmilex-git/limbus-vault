@@ -64,6 +64,18 @@ const CUT: usize = H * 5 / 12;
 /// 가운데 맞춘 제목은 층 숫자의 너비에 따라 좌우로 밀린다. 잘린 제목은 이만큼씩 옮겨 가며 본다.
 const SWAY: [i32; 6] = [-8, -4, 0, 4, 8, 12];
 
+/// 지도 제목 「1층 탐사 중」은 왼쪽 맞춤이라, 숫자가 넓거나 두 자리면 뒤의 글자가 이만큼까지 오른쪽으로 밀린다.
+/// 무늬는 1층에서 뽑았다.
+const PUSHED: [(i32, i32); 15] = {
+    let mut all = [(0, 0); 15];
+    let mut i = 0;
+    while i < all.len() {
+        all[i].0 = i as i32 * 4;
+        i += 1;
+    }
+    all
+};
+
 /// 그 자리에서 `(right, down)`(기준 좌표)만큼 옮긴 곳의 픽셀 자리.
 fn place(layout: &Layout, spot: &Spot, (right, down): (i32, i32)) -> Area {
     let mut area = spot.area;
@@ -247,6 +259,7 @@ impl Titles {
                     Kind::Cards => &[(0, 0), (0, 4), (0, -4), (0, -8)],
                     // 와이드 화면에서는 제목만 창 맨 위에 붙는다.
                     Kind::Observe => &[(0, 0), (0, to_top)],
+                    Kind::Map => &PUSHED,
                     _ => &[(0, 0)],
                 };
                 let known = known.as_ref()?;

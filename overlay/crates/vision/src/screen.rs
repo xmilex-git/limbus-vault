@@ -720,14 +720,19 @@ impl Look<'_> {
             let cells = [0.5, 0.7, 0.8, 1.0].map(|zoom| (half, zoom));
             floor = leading_floor(&self.read_sheet(&cells, |_| Ink::Bright));
         }
-        if kind == Kind::Map && floor.is_none() {
-            // 지도 글자는 비쳐 보여서 뒤 그림에 따라 읽히는 크기가 다르다.
-            floor = [1.3, 2.0, 0.6].into_iter().find_map(|zoom| {
-                let cells = [(self.spot(places[0]), zoom)];
-                floor_of(&self.read_sheet(&cells, |_| Ink::Red)[0])
-            });
+        if kind == Kind::Map {
+            floor = floor.or_else(|| self.map_floor());
         }
         (kind, floor)
+    }
+
+    /// 지도 글자는 비쳐 보여서 뒤 그림에 따라 읽히는 크기가 다르다. 크기를 바꿔 다시 읽는다.
+    fn map_floor(&mut self) -> Option<u8> {
+        let spot = self.spot(places_of(Kind::Map).next()?);
+        [1.3, 2.0, 0.6, 1.0].into_iter().find_map(|zoom| {
+            let text = self.read_sheet(&[(spot, zoom)], |_| Ink::Red);
+            floor_of(&text[0])
+        })
     }
 
     /// 제목 무늬만으로 본 화면 종류.
@@ -843,7 +848,8 @@ impl Look<'_> {
         }
         let floor = matches!(best.1, Kind::Packs | Kind::PackObserve | Kind::Map)
             .then(|| floor_of(&texts[best.2]))
-            .flatten();
+            .flatten()
+            .or_else(|| (best.1 == Kind::Map).then(|| self.map_floor()).flatten());
         (best.1, floor)
     }
 
