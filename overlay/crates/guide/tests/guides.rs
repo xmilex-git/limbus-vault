@@ -584,9 +584,9 @@ fn the_middle_deck_takes_whatever_comes_from_the_fourth_floor() {
     assert!(fifth.contains(&id("LCB 정기검진 BokGak")));
 
     // 공략 팩이 하나뿐인 층이라도 고르는 화면에 없었으면 거기로 간 것이 아니다.
-    let (deck, only) = ("정통 화진덱", id("20번구의 기적 BokGak"));
+    let (deck, only) = ("정통 화진덱", id("교본"));
     let mut lost = Progress {
-        floor: 4,
+        floor: 5,
         ..Progress::default()
     };
     assert_eq!(see(deck, &lost).1, Some(only));
@@ -594,6 +594,53 @@ fn the_middle_deck_takes_whatever_comes_from_the_fourth_floor() {
     assert_eq!(see(deck, &lost).1, None);
     lost.offered.push(only);
     assert_eq!(see(deck, &lost).1, Some(only));
+}
+
+/// 화진덱의 3·4층은 탄환이 찍은 마침표와 20번구의 기적 중 뜬 것부터. 원판과 BokGak은 하나만 간다.
+#[test]
+fn the_burn_deck_takes_the_third_and_fourth_floor_in_any_order() {
+    let data = data();
+    let id = |n: &str| data.pack_id(n).unwrap();
+    let guide = &data.guides[guide(&data, "정통 화진덱")];
+    let left = |progress: &Progress| -> Vec<&str> {
+        let a = Advisor {
+            data: &data,
+            guide,
+            progress,
+        };
+        let packs = a.quarry(progress.floor).map_or(Vec::new(), |q| q.packs);
+        packs.iter().map(|p| data.pack(*p).name.as_str()).collect()
+    };
+    let (bullet, first, again) = (
+        "탄환이 찍은 마침표",
+        "20번구의 기적",
+        "20번구의 기적 BokGak",
+    );
+    let mut third = Progress::default();
+    for (floor, pack) in (1..).zip(["신앙과 침식", "낙화"]) {
+        third.at_floor(floor);
+        third.picked(id(pack));
+    }
+    third.at_floor(3);
+    assert_eq!(left(&third), [bullet, first]);
+
+    let mut fourth = third.clone();
+    fourth.picked(id(bullet));
+    fourth.at_floor(4);
+    assert_eq!(left(&fourth), [first, again]);
+
+    // 인형 셋을 다 얻었거나 이미 합쳤으면 BokGak은 안 간다. 덜 얻었어도 이 층이 마지막인 쪽이 먼저다.
+    let mut fourth = third;
+    fourth.picked(id(first));
+    fourth.at_floor(4);
+    assert_eq!(left(&fourth)[0], bullet);
+    let mut made = fourth.clone();
+    for doll in ["슬픈 봉제인형", "거대한 선물 보따리", "털방울 모자"] {
+        fourth.has(data.gift_id(doll).unwrap());
+    }
+    assert_eq!(left(&fourth), [bullet]);
+    made.has(data.gift_id("기쁜 봉제인형").unwrap());
+    assert_eq!(left(&made), [bullet]);
 }
 
 #[test]
