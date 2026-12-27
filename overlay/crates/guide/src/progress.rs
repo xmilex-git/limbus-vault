@@ -61,6 +61,12 @@ impl Progress {
         self.go(floor);
     }
 
+    /// 층을 잘못 알고 있었다. 새 등반이 아니니 그 뒤 층에 적은 것만 지운다.
+    pub fn back_to(&mut self, floor: u8) {
+        self.visited.retain(|(f, _)| *f <= floor);
+        self.go(floor);
+    }
+
     fn go(&mut self, floor: u8) {
         if floor != self.floor {
             self.bonus.clear();

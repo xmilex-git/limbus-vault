@@ -209,6 +209,8 @@ impl EventMatch {
 /// 읽기 전에 글자만 도드라지게 바꾸는 방법.
 #[derive(Clone, Copy, PartialEq)]
 enum Ink {
+    /// 가장 센 색만 보고 키운다. 새빨갛거나 새파란 글자는 그대로 두면 어둡게만 보인다.
+    Vivid,
     /// 살짝 흐리게.
     Soft,
     /// 그대로.
@@ -249,7 +251,7 @@ const CENTRE: &[(&str, Kind)] = &[
     ("층 선택", Kind::Packs),
 ];
 
-const PLACES: [Place; 16] = [
+const PLACES: [Place; 17] = [
     // 가운데 제목은 바탕 무늬 때문에 끝 글자가 잘 깨진다. 크기를 바꿔 세 번 읽고 가장 잘 맞는 것을 쓴다.
     Place {
         area: Area::new(960, 140, 660, 116),
@@ -359,6 +361,14 @@ const PLACES: [Place; 16] = [
     Place {
         area: Area::new(280, 40, 440, 100),
         pinned: false,
+        ink: Ink::Bright,
+        zoom: 0.8,
+        titles: &[("E.G.O 기프트 관측", Kind::Observe)],
+    },
+    // 와이드 화면에서는 이 제목만 창 맨 위에 붙는다.
+    Place {
+        area: Area::new(280, 40, 440, 100),
+        pinned: true,
         ink: Ink::Bright,
         zoom: 0.8,
         titles: &[("E.G.O 기프트 관측", Kind::Observe)],
@@ -727,8 +737,8 @@ impl Look<'_> {
             // 확인 창이 뜨면 뒤 화면의 제목은 그대로 보이지만 어두워진다.
             Guess::Sure(kind)
                 if places_of(kind)
-                    .next()
-                    .is_some_and(|p| !p.pinned && self.dimmed(p)) =>
+                    .find(|p| self.spot(p).height > 0)
+                    .is_some_and(|p| kind != Kind::Map && self.dimmed(p)) =>
             {
                 Some(Kind::Other)
             }
@@ -804,7 +814,7 @@ impl Look<'_> {
                 continue;
             }
             // 상점과 편성 위에 확인 창이 뜨면 제목은 그대로 보이지만 어두워진다.
-            if !place.pinned && self.dimmed(place) {
+            if kind != Kind::Map && self.dimmed(place) {
                 continue;
             }
             // 지도 위에 창이 뜨면 창이 이긴다.
@@ -925,8 +935,13 @@ impl Look<'_> {
             if left.is_empty() {
                 break;
             }
-            let cells: Vec<Area> = left.iter().map(|&i| slots[i].name).collect();
-            for (&i, text) in left.iter().zip(self.read_cells(&cells, zoom, ink)) {
+            // 짧은 글 한 줄만 있으면 글자로 안 볼 때가 많다. 색으로 볼 때는 다 읽은 칸까지 두 번 늘어놓는다.
+            let rows: Vec<usize> = match ink {
+                Ink::Vivid => (0..slots.len()).chain(0..slots.len()).collect(),
+                _ => left,
+            };
+            let cells: Vec<Area> = rows.iter().map(|&i| slots[i].name).collect();
+            for (&i, text) in rows.iter().zip(self.read_cells(&cells, zoom, ink)) {
                 if let Some(m) = find(i, &text)
                     && found[i].as_ref().is_none_or(|(old, _)| m.score > old.score)
                 {
@@ -945,13 +960,18 @@ impl Look<'_> {
                 (zoom, Ink::Plain),
                 (zoom * 1.4, Ink::Plain),
                 (zoom * 0.8, Ink::Bright),
+                (zoom * 0.6, Ink::Vivid),
+                (zoom * 0.375, Ink::Vivid),
                 // 또렷하면 획 사이 틈 때문에 오히려 못 읽는 이름이 있다.
                 (zoom, Ink::Soft),
                 (zoom * 0.8, Ink::Soft),
             ],
             |_, t| {
                 // "프레스티지 카드++"처럼 강화 표시가 붙는다.
-                seer.gifts.find(t.trim_end_matches(['+', ' ']))
+                let m = seer.gifts.find(t.trim_end_matches(['+', ' ']))?;
+                // 새빨간 이름은 "酋= =련"처럼 깨져서 짧은 이름과 우연히 닮는다.
+                let broken = t.chars().any(|c| ('一'..='鿿').contains(&c));
+                (!broken || m.score >= 0.8).then_some(m)
             },
         );
         slots
@@ -2001,6 +2021,7 @@ fn apply(ink: Ink, piece: &mut Frame) {
     let grey: Option<fn(&[u8]) -> u8> = match ink {
         Ink::Plain | Ink::Soft | Ink::Thrice(..) => return,
         Ink::Bright => None,
+        Ink::Vivid => Some(|p| p[0].max(p[1]).max(p[2])),
         Ink::Blue => Some(|p| p[0]),
         Ink::Red => Some(|p| p[2]),
         Ink::Name(_) => Some(|p| {

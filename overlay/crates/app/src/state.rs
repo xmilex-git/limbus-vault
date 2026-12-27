@@ -273,6 +273,11 @@ impl State {
             Kind::Formation if screen.entry && self.progress.started() => Some(0),
             _ => screen.floor,
         };
+        // 지도의 길 선이 "1층" 앞을 지나가면 "11층"으로 읽힌다. 팩이 그대로면 층도 그대로다.
+        let floor = match kind {
+            Kind::Map if self.stays(&screen) => Some(self.progress.floor),
+            _ => floor,
+        };
         let deduced = floor.is_none().then(|| self.deduce(&screen)).flatten();
         let floor = floor.or(deduced.map(|d| d.0));
         let mut again = false;
@@ -283,10 +288,13 @@ impl State {
         if let Some(f) = floor {
             if f == 0 || self.progress.is_odd(f) || deduced.is_some() {
                 if self.odd.take() == Some(f) {
-                    if f == 0 || f == 1 && self.progress.floor > 1 {
+                    let back = f == 1 && self.began_in(&screen);
+                    if f == 0 || f == 1 && self.progress.floor > 1 && !back {
                         self.start_over();
                     }
-                    if f > 0 {
+                    if back {
+                        self.progress.back_to(f);
+                    } else if f > 0 {
                         self.progress.jump(f);
                     }
                     if let Some((_, pack)) = deduced {
@@ -451,6 +459,18 @@ impl State {
             };
             self.progress.owned.retain(|g| !gone(g));
         }
+    }
+
+    /// 지도에 적힌 팩이 이 층에서 들어간 팩이거나, 이 층에서 고를 수 있던 팩인지.
+    fn stays(&self, screen: &Screen) -> bool {
+        let p = &self.progress;
+        let mut here = mapped(screen);
+        p.floor > 0 && here.any(|id| p.visited.contains(&(p.floor, id)) || p.offered.contains(&id))
+    }
+
+    /// 지도에 적힌 팩이 1층에서 들어간 그 팩인지. 그러면 새 등반이 아니라 층을 잘못 알고 있던 것이다.
+    fn began_in(&self, screen: &Screen) -> bool {
+        mapped(screen).any(|id| self.progress.visited.contains(&(1, id)))
     }
 
     /// 층 번호를 못 읽었을 때, 지금 있는 테마팩으로 짐작한 층과 그 팩.
@@ -767,6 +787,16 @@ impl State {
         // 화면에서 읽은 번호도 옛 데이터의 것이다. 곧 다시 읽는다.
         self.rest();
     }
+}
+
+/// 지도에서 확실히 읽은 팩.
+fn mapped(screen: &Screen) -> impl Iterator<Item = PackId> {
+    let sure = screen.items.iter().filter(|i| i.sure);
+    sure.filter(|_| screen.kind == Kind::Map)
+        .filter_map(|i| match i.what {
+            What::Pack { id, .. } => Some(id),
+            _ => None,
+        })
 }
 
 fn number(what: &What) -> u16 {
@@ -1227,6 +1257,38 @@ mod tests {
         assert!(!s.seen(entry()));
         s.seen(screen(Kind::StartKeyword, None, &[]));
         assert_eq!(s.progress.guide, Some(1));
+    }
+
+    /// 길 선이 겹쳐 1층이 11층으로 읽혀도 층이 안 바뀌고, 이미 바뀌었어도 기록은 남는다.
+    #[test]
+    fn a_misread_floor_does_not_clear_the_run() {
+        let pack = |id| What::Pack {
+            id,
+            bonus: Vec::new(),
+        };
+        let mut s = state();
+        s.act(Act::Choose(0));
+        s.progress.has(3);
+        s.seen(screen(Kind::Packs, Some(1), &[pack(5), pack(6)]));
+        for floor in [11, 11, 1, 1] {
+            assert!(!s.seen(screen(Kind::Map, Some(floor), &[pack(5)])));
+            assert_eq!(s.progress.floor, 1);
+        }
+        assert_eq!(s.progress.visited, [(1, 5)]);
+        // 팩 이름까지 못 읽었다.
+        s.seen(screen(Kind::Map, Some(11), &[]));
+        s.seen(screen(Kind::Map, Some(11), &[]));
+        assert_eq!(s.progress.floor, 11);
+        s.seen(screen(Kind::Map, Some(1), &[pack(5)]));
+        s.seen(screen(Kind::Map, Some(1), &[pack(5)]));
+        assert_eq!((s.progress.floor, &s.progress.owned[..]), (1, &[3][..]));
+        assert_eq!(s.progress.visited, [(1, 5)]);
+        assert_eq!(s.progress.guide, Some(0));
+        // 다른 팩으로 1층이면 새 등반이다.
+        s.progress.floor = 4;
+        s.seen(screen(Kind::Map, Some(1), &[pack(7)]));
+        s.seen(screen(Kind::Map, Some(1), &[pack(7)]));
+        assert!(s.progress.owned.is_empty());
     }
 
     #[test]

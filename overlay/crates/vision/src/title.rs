@@ -4,8 +4,10 @@
 //! 미리 만들어 둔 무늬와 비교하면 OCR보다 훨씬 싸다. 애매할 때만 OCR로 넘긴다.
 //! 무늬(`data/titles.bin`)는 `replay <폴더> --learn`이 모은 화면에서 만든다.
 
+use std::ops::Range;
+
 use crate::frame::{Area, Frame};
-use crate::layout::Layout;
+use crate::layout::{Layout, observe_tab};
 use crate::screen::Kind;
 
 const W: usize = 64;
@@ -98,6 +100,14 @@ fn alike(
     by: (i32, i32),
     known: &Pattern,
 ) -> Option<f32> {
+    if spot.kind == Kind::Observe && by.1 != 0 {
+        let clear = above_tabs(spot, by);
+        return (H / 2..H)
+            .contains(&clear)
+            .then_some(())
+            .and_then(|()| look(frame, layout, spot, by))
+            .map(|p| compare_rows(known, &p, 0..clear));
+    }
     let whole = look(frame, layout, spot, by).map(|p| compare(known, &p));
     // 16:9보다 납작한 화면만 위가 잘린다.
     let cut = if layout.top < 0.0 {
@@ -110,7 +120,7 @@ fn alike(
     }
     let left = SWAY.iter().filter_map(|right| {
         let area = place(layout, spot, (by.0 + right, by.1));
-        sample(frame, area).map(|p| compare_below(known, &p, cut))
+        sample(frame, area).map(|p| compare_rows(known, &p, cut..H))
     });
     whole.into_iter().chain(left).max_by(f32::total_cmp)
 }
@@ -137,12 +147,18 @@ pub fn dark_above(frame: &Frame, area: Area) -> i32 {
     (0..bottom).find(lit).unwrap_or(0)
 }
 
-/// 위쪽 `cut`줄을 빼고 줄마다 따로 비교한다. 하드 층은 화면 가장자리로 갈수록 제목이 어두워지고
+/// 와이드 관측 화면에서는 키워드 칸이 제목 바로 아래까지 올라온다. 거기 안 닿는 무늬 줄 수.
+fn above_tabs(spot: &Spot, by: (i32, i32)) -> usize {
+    let room = observe_tab(0).y - (spot.area.y + by.1);
+    (room.max(0) as usize * H / spot.area.height as usize).min(H)
+}
+
+/// `rows`줄만 줄마다 따로 비교한다. 하드 층은 화면 가장자리로 갈수록 제목이 어두워지고
 /// 그 정도가 층마다 달라서, 줄끼리의 밝기 차이는 보지 않는다. 아는 무늬에 글씨가 많은 줄일수록 크게 친다.
-fn compare_below(known: &Pattern, seen: &Pattern, cut: usize) -> f32 {
+fn compare_rows(known: &Pattern, seen: &Pattern, lines: Range<usize>) -> f32 {
     let (mut sum, mut all) = (0.0, 0.0);
     let rows = known.as_chunks::<W>().0.iter().zip(seen.as_chunks::<W>().0);
-    for (k, s) in rows.skip(cut) {
+    for (k, s) in rows.take(lines.end).skip(lines.start) {
         let mean = |r: &[f32; W]| r.iter().sum::<f32>() / W as f32;
         let (km, sm) = (mean(k), mean(s));
         let (mut both, mut kk, mut ss) = (0.0, 0.0, 0.0);
@@ -221,13 +237,16 @@ impl Titles {
     }
 
     pub fn find(&self, frame: &Frame, layout: &Layout) -> Guess {
+        let to_top = (-layout.top / layout.scale).round() as i32;
         let scores: Vec<(f32, Kind)> = SPOTS
             .iter()
             .zip(&self.0)
             .filter_map(|(s, known)| {
-                // 마우스를 올린 카드는 그 사이 어디쯤에 있다.
                 let moves: &[(i32, i32)] = match s.kind {
+                    // 마우스를 올린 카드는 그 사이 어디쯤에 있다.
                     Kind::Cards => &[(0, 0), (0, 4), (0, -4), (0, -8)],
+                    // 와이드 화면에서는 제목만 창 맨 위에 붙는다.
+                    Kind::Observe => &[(0, 0), (0, to_top)],
                     _ => &[(0, 0)],
                 };
                 let known = known.as_ref()?;

@@ -2,6 +2,8 @@
 
 use std::fmt::Write;
 
+use platform::Area;
+
 pub const MOD_ALT: u32 = 1;
 pub const MOD_CONTROL: u32 = 2;
 pub const MOD_SHIFT: u32 = 4;
@@ -52,6 +54,8 @@ pub struct Settings {
     pub stay: bool,
     /// 사용자가 끌어서 옮긴 만큼 (게임 너비를 1로 본 비율).
     pub moved: (f32, f32),
+    /// 본 창이 마지막에 있던 자리와 크기 (화면 픽셀). 다음에 그대로 띄운다.
+    pub window: Option<Area>,
 }
 
 impl Default for Settings {
@@ -66,6 +70,7 @@ impl Default for Settings {
             capture: false,
             stay: false,
             moved: (0.0, 0.0),
+            window: None,
         }
     }
 }
@@ -73,8 +78,11 @@ impl Default for Settings {
 impl Settings {
     pub fn to_text(&self) -> String {
         let on = |b| if b { "켬" } else { "끔" };
+        let window = self.window.map_or(String::new(), |a| {
+            format!("창\t{}\t{}\t{}\t{}\n", a.x, a.y, a.width, a.height)
+        });
         format!(
-            "단축키\t{}\t{}\n표시\t{}\n패널\t{}\n캡처\t{}\n트레이\t{}\n옮김\t{}\t{}\n",
+            "단축키\t{}\t{}\n표시\t{}\n패널\t{}\n캡처\t{}\n트레이\t{}\n옮김\t{}\t{}\n{window}",
             self.hotkey.mods,
             self.hotkey.key,
             on(self.marks),
@@ -109,6 +117,12 @@ impl Settings {
                         s.moved = (x, y);
                     }
                 }
+                ["창", x, y, w, h] => {
+                    let all = [x, y, w, h].map(|v| v.parse::<i32>().ok());
+                    if let [Some(x), Some(y), Some(w @ 1..), Some(h @ 1..)] = all {
+                        s.window = Some(Area::new(x, y, w, h));
+                    }
+                }
                 _ => {}
             }
         }
@@ -132,6 +146,7 @@ mod tests {
             capture: true,
             stay: true,
             moved: (0.25, -0.1),
+            window: Some(Area::new(-1065, 551, 980, 660)),
         };
         assert_eq!(Settings::from_text(&s.to_text()), s);
         assert_eq!(s.hotkey.label(), "Alt+F3");

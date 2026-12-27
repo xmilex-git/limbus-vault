@@ -30,7 +30,7 @@ use windows::Win32::Graphics::Dwm::{
     DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmFlush, DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect, ScreenToClient};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -757,7 +757,7 @@ impl App {
             }
             return;
         }
-        if let Ok(hwnd) = create_home() {
+        if let Ok(hwnd) = create_home(self.state.settings.window) {
             let solid = layered::hide_from_capture(hwnd).is_err();
             self.home = Some(HomeWindow {
                 hwnd,
@@ -784,7 +784,22 @@ impl App {
         }
     }
 
+    /// 본 창의 자리와 크기를 적어 둔다. 프로그램이 갑자기 꺼져도 남게 때때로 부른다.
+    fn remember_home(&mut self) {
+        let Some(h) = &self.home else { return };
+        let mut r = RECT::default();
+        // 최소화한 창은 화면 밖에 있는 것으로 나온다.
+        if unsafe { IsIconic(h.hwnd).as_bool() || GetWindowRect(h.hwnd, &mut r).is_err() } {
+            return;
+        }
+        let now = Some(Area::new(r.left, r.top, r.right - r.left, r.bottom - r.top));
+        if self.state.settings.window != now {
+            self.state.change_settings(|s| s.window = now);
+        }
+    }
+
     fn close_home(&mut self) {
+        self.remember_home();
         if let Some(h) = self.home.take() {
             let _ = unsafe { DestroyWindow(h.hwnd) };
         }
@@ -1080,6 +1095,7 @@ unsafe extern "system" fn main_proc(
         }
         WM_TIMER => {
             if wparam.0 == CHECK {
+                with(App::remember_home);
                 with(App::front);
                 return LRESULT(0);
             }
@@ -1288,7 +1304,8 @@ fn create(
 }
 
 /// 본 창을 만든다. 아직 안 보인다.
-fn create_home() -> Result<HWND> {
+/// 본 창을 만든다. `last`는 지난번에 있던 자리다.
+fn create_home(last: Option<Area>) -> Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
         // `WS_THICKFRAME`이 있어야 가장자리를 끌어 크기를 바꿀 수 있다. 보이는 테두리와 그림자,
@@ -1308,9 +1325,25 @@ fn create_home() -> Result<HWND> {
         let h = ((home::SIZE.1 * s) as i32).min(screen_h - 80);
         let (x, y) = ((screen_w - w) / 2, (screen_h - h) / 2);
         let flags = SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE;
+        let (x, y, w, h) = last
+            .filter(|a| on_screen(*a))
+            .map_or((x, y, w, h), |a| (a.x, a.y, a.width, a.height));
+        SetWindowPos(hwnd, None, x, y, w, h, flags)?;
+        // 배율이 다른 모니터로 가면 Windows가 크기를 바꾼다. 원래 크기로 되돌린다.
         SetWindowPos(hwnd, None, x, y, w, h, flags)?;
         Ok(hwnd)
     }
+}
+
+/// 제목 줄이 지금 있는 모니터에 걸쳐 있는지. 모니터를 뗐으면 창을 끌어올 수 없다.
+fn on_screen(a: Area) -> bool {
+    let caption = RECT {
+        left: a.x + a.width / 4,
+        top: a.y,
+        right: a.x + a.width * 3 / 4,
+        bottom: a.y + 30,
+    };
+    !unsafe { MonitorFromRect(&caption, MONITOR_DEFAULTTONULL) }.is_invalid()
 }
 
 pub fn run() -> Result<()> {

@@ -42,6 +42,11 @@ fn main() {
     let icons =
         std::sync::Arc::new(Icons::parse(std::fs::read(pack.join("icons.bin")).unwrap()).unwrap());
     let mut picture = image::read(Path::new(&args[0])).unwrap();
+    // 앱처럼 게임이 두른 검은 띠를 빼고 본다.
+    let all = platform::Area::new(0, 0, picture.width as i32, picture.height as i32);
+    let mut border = vision::bars::Border::default();
+    border.add(&picture);
+    picture.keep(border.inside(all));
     let mut reader = ocr::Reader::new().unwrap().unwrap();
     let screen = Seer::new(&data, icons.clone()).see(&picture, &mut reader);
 
