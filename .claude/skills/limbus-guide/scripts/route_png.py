@@ -6,6 +6,7 @@
 #   1 편성/교체 스킬/시작 기프트 : 세로 인격 일러스트 표 + 시작 기프트 + 메모
 #   2 등반 루트 (1~10층)        : 층 칸 10개. 층 꼬리표 → 팩 카드 그림 → 기프트 아이콘
 #      칸에 "alt": {pack, label, items} 를 주면 같은 층의 다른 팩을 작은 카드로 아래에 붙인다
+#      1번 장 아래 줄(선택): bench [대기 인격 공식명], crafts [{combo, to}], shop_groups [{label, gifts}]
 #   3 익스트림 등반 루트 (11~15층): 팩 카드를 가운데 크게, 아래에 기프트
 #   4 속성별 기프트 (명세에 by_keyword가 있을 때만): 먹을 기프트 전부를 속성별로 작은 아이콘 + 이름
 #      by_keyword: [{label, items: [{g, at: 얻는 곳 꼬리표(예: 8층·합성), opt}]}]
@@ -108,6 +109,10 @@ body{width:1280px;height:720px;background:#fff;font-family:"Malgun Gothic","Appl
 .lbl{font-size:12px;font-weight:900;color:#555;margin-bottom:6px}
 .notes{flex:1;font-size:14px;font-weight:700;line-height:1.6;color:#222;padding-left:18px;border-left:4px solid #161616}
 .notes li{margin-left:16px}
+.more{display:flex;gap:26px;margin-top:10px;align-items:flex-start}
+.more .lbl{margin-bottom:4px} .more .row{display:flex;gap:8px}
+.more .bn{width:70px;text-align:center} .more .bn img{width:46px;height:46px;border-radius:6px;object-fit:cover;object-position:50%% 18%%}
+.more .bn .nm{font-size:9.5px} .more .combo{width:122px;height:78px} .more .start .g{width:62px} .more .start{gap:4px} .more .start .nm{font-size:10px}
 
 /* 4: 속성별 기프트 */
 .kwcols{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:-6px}
@@ -239,11 +244,23 @@ def slide_team(spec):
                     + ''.join(f'<div class="g" style="width:{size + 22}px">{frame(x, size)}<div class="nm">{esc(x)}</div></div>' for x in g['gifts'])
                     + '</div></div>' for g in groups)
     notes = ''.join(f'<li>{esc(n)}</li>' for n in spec.get('notes', []))
+    # 아래 줄: 대기 인격 · 먼저 만들 합성 · 상점에서 살 것
+    more = ''
+    if spec.get('bench'):
+        more += '<div><div class="lbl">대기 (왼쪽부터 ' + str(len(spec['team']) + 1) + '번)</div><div class="row">'
+        more += ''.join(f'<div class="bn"><img src="{asset("인격", b)}"><div class="nm">{esc(b)}</div></div>' for b in spec['bench']) + '</div></div>'
+    if spec.get('crafts'):
+        more += f'<div><div class="lbl">{esc(spec.get("crafts_label", "먼저 만들 합성"))}</div><div class="row">{route_items(spec["crafts"])[0]}</div></div>'
+    for g in spec.get('shop_groups', []):
+        more += (f'<div><div class="lbl">{esc(g["label"])}</div><div class="start">'
+                 + ''.join(f'<div class="g">{frame(x, 46)}<div class="nm">{esc(x)}</div></div>' for x in g['gifts']) + '</div></div>')
+    tight = '<style>.pc .art{height:190px} .pc .pn{height:50px} .pc .ps{height:30px} .pc .pe{height:24px} .below{margin-top:14px}</style>' if more else ''
     # 12명(대기 포함)처럼 칸이 좁으면 일러스트 아래쪽 이름 글자가 보이지 않게 낮게 자르고 키워드 칩을 줄인다
     narrow = ('<style>.pc .art{height:106px} .pc .kws{left:3px;bottom:4px;gap:2px} .pc .kws *{white-space:nowrap;font-size:8px;padding:1px 4px}'
               '.pc .pn{font-size:12px;height:62px;padding:0 2px} .pc .pn small{font-size:9.5px;letter-spacing:-.3px} .pc .ps{font-size:15px}</style>') if len(spec['team']) > 8 else ''
-    body = (narrow + head(spec, '편성 / 교체 스킬 / 시작 기프트', spec.get('team_memo', ''))
-            + f'<div class="team">{cells}</div><div class="below"><div class="sgs">{start}</div><ul class="notes">{notes}</ul></div>')
+    body = (narrow + tight + head(spec, '편성 / 교체 스킬 / 시작 기프트', spec.get('team_memo', ''))
+            + f'<div class="team">{cells}</div><div class="below"><div class="sgs">{start}</div><ul class="notes">{notes}</ul></div>'
+            + (f'<div class="more">{more}</div>' if more else ''))
     return page(spec, body, legend=False)
 
 def slide_route(spec):
@@ -283,8 +300,9 @@ def slide_keyword(spec):
     def group(g):
         cells = ''
         for i in g['items']:
+            span = " style='grid-column:span 2'" if wide(i) else ''
             at = f'<span class="at">{esc(i["at"])}</span>' if i.get('at') else ''
-            cells += (f'<div class="g{" opt" if i.get("opt") else ""}"{" style='grid-column:span 2'" if wide(i) else ""}>{at}{frame(i["g"], 38)}'
+            cells += (f'<div class="g{" opt" if i.get("opt") else ""}"{span}>{at}{frame(i["g"], 38)}'
                       f'<div class="nm">{esc(i["g"])}</div></div>')
         parts = g['label'].split('·')
         label = '<br>'.join('<br>'.join(esc(p)) if len(parts) == 1 else esc(p) for p in parts)
