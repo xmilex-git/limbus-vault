@@ -1,0 +1,723 @@
+/// 본 창의 내용. 흐린 배경 위에 뜬 유리판들로 그린다.
+namespace app.home
+
+pub const SIZE: (f32, f32) = (980.0, 660.0)
+pub const SMALLEST: (f32, f32) = (800.0, 520.0)
+/// 이 높이까지는 끌어서 창을 옮긴다.
+pub const CAPTION: f32 = 56.0
+priv const SIDE: f32 = 196.0
+priv const GAP: f32 = 14.0
+pub const RADIUS: f32 = 22.0
+priv const BIG: win.paint.Font = win.paint.Font { size: 26, weight: .Bold }
+priv const ICON: win.paint.Font = win.paint.Font { size: 15, weight: .Symbol }
+priv const BUTTON: win.paint.Font = win.paint.Font { size: 10, weight: .Symbol }
+priv const APP_NAME: str = "메피스토펠레스"
+
+/// 뒤를 볼 수 없는 PC에서 유리 대신 칠하는 색.
+priv const SOLID: win.paint.Color = win.paint.Color { rgb: 0x12_171D, alpha: 1.0 }
+/// 창 안의 판과 그 가장자리, 마우스를 올린 곳.
+priv const SHEET: f32 = 0.04
+priv const EDGE: f32 = 0.08
+priv const HOVER: f32 = 0.10
+
+/// 떠 있는 유리판 두 장의 자리. 창에는 이 둘만 있고 나머지는 뚫려 있다.
+pub fn panes(size: (f32, f32)) -> [win.paint.Rect; 2] {
+    let x = SIDE + GAP
+    [win.paint.Rect.new(0.0, 0.0, SIDE, size.1), win.paint.Rect.new(x, 0.0, size.0 - x, size.1)]
+}
+
+/// 창 전체를 그린다. `solid`면 뒤를 볼 수 없는 PC라 바탕을 칠한다.
+pub fn paint(mut ui: app.ui.Ui, s: app.state.State, size: (f32, f32), scroll: f32, solid: bool) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let both = panes(size)
+    let side = both[0]
+    let pane = both[1]
+    if solid {
+        ui.pen.fill(side, RADIUS, .Flat(SOLID))
+        ui.pen.fill(pane, RADIUS, .Flat(SOLID))
+    }
+    sidebar(mut ui, s, side)
+    sheet(mut ui, pane, RADIUS)
+    window_buttons(mut ui, pane, s.settings.pinned)
+    header(mut ui, s, win.paint.Rect.new(pane.x + 26.0, pane.y, pane.w - 162.0, 62.0))
+
+    let body = win.paint.Rect.new(pane.x + 1.0, pane.y + 62.0, pane.w - 2.0, pane.h - 74.0)
+    let reading: Option<u64> = if (s.page is .Guides) && s.reading { s.looking } else { .None }
+    let stale = if ui.reader is .Some(r) { reading != .Some(r.guide) } else { false }
+    if stale {
+        let held = std.mem.take(mut ui.reader)
+        if move held is .Some(old) { app.reader.Reader.close(move old, mut ui.pen) }
+    }
+    if reading.is_some() { app.reader.back(mut ui, body) }
+    ui.limit = .Some(body)
+    let area = win.paint.Rect.new(pane.x + 26.0, body.y + 2.0 - scroll, pane.w - 52.0, 100_000.0)
+    let start = area.y
+    ui.pen.push_clip(body)
+    match s.page {
+        .Guides => {
+            if s.looking is .Some(g) {
+                if s.reading {
+                    read_page(mut ui, s, g, mut area)
+                } else {
+                    guide_page(mut ui, s, g, mut area)
+                }
+            } else {
+                guides_page(mut ui, s, mut area)
+            }
+        }
+        .Run => run_page(mut ui, s, mut area)
+        .Settings => settings_page(mut ui, s, mut area)
+    }
+    ui.tall = area.y - start + 14.0
+    ui.pen.pop_clip()
+    ui.limit = .None
+    if ui.tall > body.h {
+        let track = body.h - 12.0
+        let h = (body.h / ui.tall * track).max(36.0)
+        let y = body.y + 6.0 + scroll / (ui.tall - body.h) * (track - h)
+        ui.pen.fill(win.paint.Rect.new(pane.right() - 9.0, y, 4.0, h), 2.0, .Flat(app.ui.WHITE.fade(0.28)))
+    }
+    let over = ui.over
+    if over is .Some(o) {
+        if !s.reading { float_gift(mut ui, s, o.0, o.1, pane) }
+    }
+    if s.notice is .Some(n) {
+        let w = ui.pen.measure(n, app.ui.STRONG, 600.0).0 + 36.0
+        let r = win.paint.Rect.new(pane.x + (pane.w - w) / 2.0, pane.bottom() - 54.0, w, 36.0)
+        ui.pen.fill(r, 18.0, .Flat(win.paint.Color.of(0x1C_2630, 0.96)))
+        hairline(mut ui, r, 18.0)
+        ui.pen.text(r, n, app.ui.STRONG, .Centre, app.ui.TEXT)
+    }
+    let held = std.mem.take(mut ui.reader)
+    if move held is .Some(r) {
+        if s.zoom is .Some(n) {
+            r.zoom(mut ui, n, pane, RADIUS)
+        } else {
+            r.unzoom(mut ui.pen)
+        }
+        ui.reader = .Some(r)
+    }
+}
+
+/// 굴릴 수 있는 만큼.
+pub fn deepest(size: (f32, f32), tall: f32) -> f32 {
+    (tall - (size.1 - 74.0)).max(0.0)
+}
+
+/// 창 안의 판. 고른 색 한 겹에 가는 테두리 하나다.
+priv fn sheet(mut ui: app.ui.Ui, area: win.paint.Rect, radius: f32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    ui.pen.fill(area, radius, .Flat(app.ui.WHITE.fade(SHEET)))
+    hairline(mut ui, area, radius)
+}
+
+priv fn hairline(mut ui: app.ui.Ui, area: win.paint.Rect, radius: f32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    ui.pen.stroke(area.inset(0.5), radius, 1.0, .Flat(app.ui.WHITE.fade(EDGE)))
+}
+
+priv fn hover(mut ui: app.ui.Ui, area: win.paint.Rect, radius: f32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    ui.pen.fill(area, radius, .Flat(app.ui.WHITE.fade(HOVER)))
+}
+
+priv fn skip(mut area: win.paint.Rect, h: f32) { let _ = area.cut_top(h) }
+
+priv fn read_page(mut ui: app.ui.Ui, s: app.state.State, g: u64, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let held = std.mem.take(mut ui.reader)
+    let r = match move held {
+        .Some(old) => old
+        .None => app.reader.Reader.open(s, g)
+    }
+    r.paint(mut ui, s, mut area)
+    ui.reader = .Some(r)
+}
+
+/// 마우스를 올린 기프트의 설명.
+priv fn float_gift(mut ui: app.ui.Ui, s: app.state.State, gift: u16, at: win.paint.Rect, pane: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let which: Option<u64> = if s.looking.is_some() { s.looking } else { s.progress.guide }
+    if which is .Some(g) {
+        let advisor = guide.advise.Advisor { data: s.data(), guide: s.data().guides[g], progress: s.progress }
+        app.card.float_gift(mut ui, s.data(), .Some(advisor), gift, at, pane)
+    } else {
+        app.card.float_gift(mut ui, s.data(), .None, gift, at, pane)
+    }
+}
+
+priv fn sidebar(mut ui: app.ui.Ui, s: app.state.State, area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    sheet(mut ui, area, RADIUS)
+    let inner = win.paint.Rect.new(area.x + 12.0, area.y + 18.0, area.w - 24.0, area.h)
+    let brand = inner.cut_top(44.0)
+    let mark = win.paint.Rect.new(brand.x + 2.0, brand.y + 3.0, 38.0, 38.0)
+    logo(mut ui, mark)
+    let x = mark.right() + 10.0
+    let w = brand.right() - x
+    ui.text(win.paint.Rect.new(x, brand.y + 4.0, w, 20.0), APP_NAME, app.ui.HEAD, app.ui.TEXT)
+    ui.text(win.paint.Rect.new(x, brand.y + 23.0, w, 15.0), "시지프의 거울", app.ui.SMALL, app.ui.DIM)
+    skip(mut inner, 16.0)
+    page_button(mut ui, s, mut inner, .Guides, app.ui.sign.BOOK, "공략")
+    page_button(mut ui, s, mut inner, .Run, app.ui.sign.FLAG, "이번 등반")
+    page_button(mut ui, s, mut inner, .Settings, app.ui.sign.GEAR, "설정")
+
+    // 지금 무엇을 보고 있는지.
+    let card = win.paint.Rect.new(area.x + 12.0, area.bottom() - 82.0, area.w - 24.0, 70.0)
+    sheet(mut ui, card, 14.0)
+    let color: win.paint.Color = app.ui.GREY
+    let title: str = "게임 대기 중"
+    let text: str = "림버스 실행 필요"
+    match s.status {
+        .Waiting => {}
+        .Watching => {
+            color = app.ui.MINT
+            title = "화면 인식 중"
+            text = seeing(s)
+        }
+        .NoReader => {
+            color = app.ui.YELLOW
+            title = "글자 인식 불가"
+            text = "설정에서 해결 방법 확인"
+        }
+    }
+    ui.pen.fill(win.paint.Rect.new(card.x + 14.0, card.y + 20.0, 8.0, 8.0), 4.0, .Flat(color))
+    let left = card.x + 32.0
+    let wide = card.w - 40.0
+    ui.text(win.paint.Rect.new(left, card.y + 14.0, wide, 20.0), title, app.ui.STRONG, app.ui.TEXT)
+    ui.text(win.paint.Rect.new(left, card.y + 35.0, wide, 18.0), text, app.ui.SMALL, app.ui.DIM)
+}
+
+priv fn seeing(s: app.state.State) -> str {
+    if s.screen.is_none() { return "읽는 중" }
+    if s.kind() is .Other { return "도울 것이 없는 화면" }
+    "${app.panel.floor_label(s.progress)} · ${s.kind().label()}"
+}
+
+priv fn page_button(mut ui: app.ui.Ui, s: app.state.State, mut inner: win.paint.Rect, page: app.ui.Page, symbol: str, label: str) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let r = inner.cut_top(40.0)
+    skip(mut inner, 4.0)
+    let over = ui.touch(r, .Page(page))
+    let on = s.page == page
+    if on || over { hover(mut ui, r, 12.0) }
+    if on { hairline(mut ui, r, 12.0) }
+    let ink: win.paint.Color = if on { app.ui.TEXT } else { app.ui.DIM }
+    let color: win.paint.Color = if on { app.ui.MINT } else { app.ui.DIM }
+    ui.pen.text(win.paint.Rect.new(r.x + 8.0, r.y, 26.0, r.h), symbol, ICON, .Centre, color)
+    ui.text(win.paint.Rect.new(r.x + 42.0, r.y, r.w - 50.0, r.h), label, app.ui.STRONG, ink)
+    if (page is .Settings) && s.new_version.is_some() {
+        ui.pen.fill(win.paint.Rect.new(r.right() - 18.0, r.y + 16.0, 8.0, 8.0), 4.0, .Flat(app.ui.MINT))
+    }
+}
+
+/// 로고 그림을 기억하는 번호. 처음 그린 크기로 풀어 두므로 크기를 바꾸면 잊어야 한다.
+pub const LOGO: u32 = 0xFFFF_FFFF
+/// 원본 로고의 한 변.
+priv const LOGO_SIDE: f32 = 256.0
+
+/// 버스 메피스토펠레스의 앞모습. 실행 파일 아이콘도 이것을 쓴다.
+/// 작으면 가늘어서 안 보이므로 시계가 있는 얼굴을 키운다.
+pub fn logo(mut ui: app.ui.Ui, area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let r = area.h * 0.24
+    ui.pen.fill(area, r, .Down(win.paint.Color.of(0x34_1A1A, 1.0), win.paint.Color.of(0x0E_0A0C, 1.0)))
+    // 원본에서 보여 줄 네모: 왼쪽, 위, 한 변.
+    let near = area.h * ui.pen.scale < 60.0
+    let x: f32 = if near { 74.0 } else { 0.0 }
+    let y: f32 = if near { 82.0 } else { 0.0 }
+    let side: f32 = if near { 108.0 } else { LOGO_SIDE }
+    let zoom = area.w * 0.96 / side
+    let at = win.paint.Rect.new(
+        area.x + area.w * 0.02 - x * zoom,
+        area.y + area.h * 0.02 - y * zoom,
+        LOGO_SIDE * zoom,
+        LOGO_SIDE * zoom,
+    )
+    if !ui.pen.has_picture(LOGO) {
+        let most = (at.w * ui.pen.scale).ceil().to_u32()
+        load_logo(mut ui, most)
+    }
+    ui.pen.push_clip(area.inset(area.h * 0.02))
+    ui.pen.picture(LOGO, at, 1.0)
+    ui.pen.pop_clip()
+    let line = (area.h * 0.03).max(1.0 / ui.pen.scale)
+    ui.pen.stroke(area.inset(line / 2.0), r, line, .Down(win.paint.Color.of(0xF2_C14E, 0.55), win.paint.Color.of(0xB0_2A2A, 0.45)))
+}
+
+/// 못 읽으면 바탕만 보인다.
+priv fn load_logo(mut ui: app.ui.Ui, most: u32) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let frame = try {
+        let bytes = ui.source.logo()?
+        win.image.unpack_within(bytes, most)?
+    } catch {
+        app.supply.Broken { .. } => return,
+        win.com.Failed { .. } => return,
+    }
+    ui.pen.keep_picture(LOGO, frame)
+}
+
+priv fn window_buttons(mut ui: app.ui.Ui, pane: win.paint.Rect, pinned: bool) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let pill = win.paint.Rect.new(pane.right() - 118.0, pane.y + 14.0, 104.0, 32.0)
+    sheet(mut ui, pill, 16.0)
+    let pin: win.paint.Color = if pinned { app.ui.MINT } else { app.ui.DIM }
+    window_button(mut ui, pill, 0.0, app.ui.sign.PIN, .Pin, pinned, pin)
+    window_button(mut ui, pill, 1.0, app.ui.sign.MINIMISE, .Minimise, false, app.ui.TEXT)
+    window_button(mut ui, pill, 2.0, app.ui.sign.CLOSE, .Close, false, app.ui.TEXT)
+}
+
+priv fn window_button(mut ui: app.ui.Ui, pill: win.paint.Rect, i: f32, symbol: str, act: app.ui.Act, on: bool, color: win.paint.Color) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let r = win.paint.Rect.new(pill.x + 4.0 + i * 32.0, pill.y + 4.0, 32.0, 24.0)
+    if on { ui.pen.fill(r, 12.0, .Flat(app.ui.MINT.fade(0.22))) }
+    if ui.touch(r, act) { hover(mut ui, r, 12.0) }
+    ui.pen.text(r, symbol, BUTTON, .Centre, color)
+}
+
+priv fn header(mut ui: app.ui.Ui, s: app.state.State, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let area = room
+    let title: str = match s.page {
+        .Guides => "공략"
+        .Run => "이번 등반"
+        .Settings => "설정"
+    }
+    if s.page is .Guides {
+        if s.looking is .Some(g) {
+            let back = area.cut_left(44.0)
+            ui.round(win.paint.Rect.new(back.x - 4.0, back.y + 15.0, 32.0, 32.0), app.ui.sign.BACK, .Page(.Guides))
+            let use_it = area.cut_right(116.0)
+            let r = win.paint.Rect.new(use_it.x, use_it.y + 14.0, use_it.w, 34.0)
+            if s.progress.guide == .Some(g) {
+                ui.pen.fill(r, 17.0, .Flat(app.ui.MINT.fade(0.14)))
+                ui.pen.text(r, "사용 중", app.ui.STRONG, .Centre, app.ui.MINT)
+            } else {
+                ui.button(r, "이 공략 쓰기", .Choose(g), .Main)
+            }
+            let _ = area.cut_right(10.0)
+            let ways = area.cut_right(150.0)
+            two_way(mut ui, win.paint.Rect.new(ways.x, ways.y + 14.0, ways.w, 34.0), s.reading, g)
+            let _ = area.cut_right(10.0)
+            title = s.data().guides[g].deck.clone()
+        }
+    }
+    ui.text(area, title, app.ui.TITLE, app.ui.TEXT)
+}
+
+/// 정리한 것과 원본 글을 오가는 단추.
+priv fn two_way(mut ui: app.ui.Ui, area: win.paint.Rect, reading: bool, which: u64) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    sheet(mut ui, area, 17.0)
+    let w = area.w / 2.0
+    way(mut ui, win.paint.Rect.new(area.x, area.y, w, area.h).inset(3.0), "요약", .Digest, !reading)
+    way(mut ui, win.paint.Rect.new(area.x + w, area.y, w, area.h).inset(3.0), "공략 글", .Read(which), reading)
+}
+
+priv fn way(mut ui: app.ui.Ui, r: win.paint.Rect, label: str, act: app.ui.Act, on: bool) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let over = ui.touch(r, act)
+    if on || over { hover(mut ui, r, 14.0) }
+    let ink: win.paint.Color = if on { app.ui.TEXT } else { app.ui.DIM }
+    ui.pen.text(r, label, app.ui.STRONG, .Centre, ink)
+}
+
+priv fn section(mut ui: app.ui.Ui, mut area: win.paint.Rect, text: str) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    skip(mut area, 6.0)
+    let line = area.cut_top(28.0)
+    ui.text(line, text, app.ui.HEAD, app.ui.TEXT)
+}
+
+/// 카드를 그리고 안쪽 자리를 돌려준다.
+priv fn card(mut ui: app.ui.Ui, mut area: win.paint.Rect, h: f32) -> win.paint.Rect needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let r = area.cut_top(h)
+    skip(mut area, 10.0)
+    sheet(mut ui, r, 16.0)
+    win.paint.Rect.new(r.x + 16.0, r.y, r.w - 32.0, r.h)
+}
+
+priv fn guides_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let known = !s.progress.lineup.is_empty()
+    let hint = if known {
+        "게임에서 읽은 편성과 잘 맞는 순서. 맨 앞 덱을 자동 선택하고, 직접 고르면 그것을 씀."
+    } else {
+        "게임에서 편성 화면을 열면 잘 맞는 공략을 자동 선택함."
+    }
+    ui.para(mut area, hint, app.ui.BODY, app.ui.DIM)
+    skip(mut area, 12.0)
+    let order: Vec<(u64, Option<guide.advise.Fit>)> = []
+    if known {
+        for f in s.fits { order.push((f.guide, .Some(f))) }
+    }
+    for g in 0..s.data().guides.len() {
+        if !order.any({ o => o.0 == g }) { order.push((g, .None)) }
+    }
+    let gap: f32 = 12.0
+    let h: f32 = 116.0
+    let w = (area.w - gap) / 2.0
+    let line = area
+    for i in 0..order.len() {
+        if i % 2 == 0 {
+            line = area.cut_top(h)
+            skip(mut area, gap)
+        }
+        let x = line.x + (i % 2).to_f32() * (w + gap)
+        guide_card(mut ui, s, win.paint.Rect.new(x, line.y, w, h), order[i].0, order[i].1)
+    }
+}
+
+priv fn guide_card(mut ui: app.ui.Ui, s: app.state.State, r: win.paint.Rect, id: u64, fit: Option<guide.advise.Fit>) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let g: view guide.data.Guide = s.data().guides[id]
+    let over = ui.touch(r, .Look(id))
+    let chosen = s.progress.guide == .Some(id)
+    if over { hover(mut ui, r, 18.0) } else { ui.pen.fill(r, 18.0, .Flat(app.ui.WHITE.fade(SHEET))) }
+    if chosen {
+        ui.pen.fill(r, 18.0, .Flat(app.ui.MINT.fade(0.08)))
+        ui.pen.stroke(r.inset(0.5), 18.0, 1.5, .Flat(app.ui.MINT.fade(0.8)))
+    } else {
+        hairline(mut ui, r, 18.0)
+    }
+    let inner = win.paint.Rect.new(r.x + 18.0, r.y + 14.0, r.w - 36.0, r.h)
+    if fit is .Some(f) {
+        let b = inner.cut_right(34.0)
+        let (letter, color) = app.panel.grade(f)
+        ui.badge(win.paint.Rect.new(b.x, r.y + 16.0, 34.0, 34.0), letter, color)
+        let _ = inner.cut_right(8.0)
+    }
+    let title = inner.cut_top(24.0)
+    let w = ui.pen.measure(g.deck, app.ui.HEAD, 400.0).0.min(title.w - 62.0)
+    ui.text(win.paint.Rect.new(title.x, title.y, w, title.h), g.deck, app.ui.HEAD, app.ui.TEXT)
+    if chosen {
+        let how = if s.progress.by_hand { "사용 중" } else { "자동 선택" }
+        let _ = ui.pill(title.x + w + 8.0, title.y + 13.0, how, app.ui.MINT)
+    }
+    let under: str = g.level.clone()
+    if fit is .Some(f) {
+        let text = app.panel.fit_text(mut ui, s.data(), s.progress, f, inner.w - 50.0)
+        under.push(" · ")
+        under.push(text)
+    }
+    let below = inner.cut_top(20.0)
+    ui.text(below, under, app.ui.SMALL, app.ui.DIM)
+    // 핵심 기프트 그림. 어떤 덱인지 한눈에 보인다.
+    let most = ((r.w - 36.0 + 6.0) / 38.0).to_u64()
+    let shown: u64 = 0
+    for want in g.wants {
+        if !want.must || shown >= most { continue }
+        ui.gift(win.paint.Rect.new(r.x + 18.0 + shown.to_f32() * 38.0, r.y + 70.0, 32.0, 32.0), want.gift, false)
+        shown += 1
+    }
+}
+
+priv fn guide_page(mut ui: app.ui.Ui, s: app.state.State, id: u64, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let g: view guide.data.Guide = s.data().guides[id]
+    let advisor = guide.advise.Advisor { data: s.data(), guide: g, progress: s.progress }
+    let x = area.x
+    let y = area.cut_top(30.0).y
+    x += ui.chip(x, y, g.level, app.ui.MINT) + 6.0
+    for k in g.keywords { x += ui.chip(x, y, k, app.ui.GREY) + 6.0 }
+    for note in g.notes {
+        ui.para(mut area, note, app.ui.BODY, app.ui.DIM)
+        skip(mut area, 4.0)
+    }
+
+    section(mut ui, mut area, "편성")
+    members(mut ui, s, g, mut area)
+
+    section(mut ui, mut area, "시작")
+    if !g.start_keyword.is_empty() {
+        gift_line(mut ui, mut area, "시작 키워드 ${g.start_keyword}", "", g.start_gifts)
+    }
+    for p in g.plans { gift_line(mut ui, mut area, "관측 ${p.name}", p.why, p.observe) }
+
+    section(mut ui, mut area, "층마다 갈 팩. 기프트 전부 필수")
+    for stop in g.stops {
+        let label = "${floors(stop.floors)}  ${stop.name(s.data())}"
+        if stop.spare { label.push(" (대신)") }
+        if stop.plan is .Some(p) {
+            if p.to_u64() < g.plans.len() { label.push(" · ${g.plans[p].name}") }
+        }
+        gift_line(mut ui, mut area, label, stop.why, stop.gifts)
+    }
+    let nothing: Vec<u16> = []
+    if !g.avoid_packs.is_empty() {
+        section(mut ui, mut area, "피할 팩")
+        for a in g.avoid_packs {
+            gift_line(mut ui, mut area, "${floors(a.floors)}  ${s.data().pack(a.pack).name}", a.why, nothing)
+        }
+    }
+
+    section(mut ui, mut area, "합성")
+    for c in g.crafts {
+        let made: view guide.data.Gift = s.data().gift(c.to)
+        let why: str = if c.must { "필수 · ${c.why}" } else { c.why.clone() }
+        let all: Vec<u16> = [c.to]
+        for r in made.recipe { all.push(r) }
+        gift_line(mut ui, mut area, "${made.name}  ←  ${advisor.names(made.recipe)}", why, all)
+    }
+    for c in g.avoid_crafts {
+        let all: Vec<u16> = [c.to]
+        gift_line(mut ui, mut area, "${s.data().gift(c.to).name} 제작 금지", c.why, all)
+    }
+
+    section(mut ui, mut area, "꼭 얻을 기프트")
+    let rest: Vec<u16> = []
+    for w in g.wants {
+        if !advisor.is_must(w.gift) {
+            rest.push(w.gift)
+            continue
+        }
+        let gift: view guide.data.Gift = s.data().gift(w.gift)
+        let why: str = if w.why.is_empty() { lines_of(gift.effect) } else { w.why.clone() }
+        let all: Vec<u16> = [w.gift]
+        gift_line(mut ui, mut area, gift.name, why, all)
+    }
+    if !rest.is_empty() {
+        section(mut ui, mut area, "있으면 좋은 기프트")
+        plain_grid(mut ui, mut area, rest)
+        hint(mut ui, mut area)
+    }
+}
+
+/// 한 문장에 한 줄.
+priv fn lines_of(effect: str) -> str {
+    let out: str = ""
+    for one in app.card.sentences(effect) {
+        if !out.is_empty() { out.push("\n") }
+        out.push(one)
+    }
+    out
+}
+
+/// "1·3층"
+priv fn floors(all: [u8]) -> str {
+    if all.is_empty() { return "" }
+    let first = all[0]
+    let last = all[all.len() - 1]
+    if all.len() == 1 { return "${first}층" }
+    if last >= first && (last - first).to_u64() + 1 == all.len() { return "${first}~${last}층" }
+    let out: str = ""
+    for i in 0..all.len() {
+        if i > 0 { out.push("·") }
+        out.push_u64(all[i].to_u64())
+    }
+    out.push("층")
+    out
+}
+
+priv fn members(mut ui: app.ui.Ui, s: app.state.State, g: guide.data.Guide, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let gap: f32 = 8.0
+    let h: f32 = 48.0
+    let w = (area.w - 2.0 * gap) / 3.0
+    let row = area
+    for i in 0..g.members.len() {
+        if i % 3 == 0 {
+            row = area.cut_top(h)
+            skip(mut area, gap)
+        }
+        let r = win.paint.Rect.new(row.x + (i % 3).to_f32() * (w + gap), row.y, w, h)
+        member(mut ui, s, g.members[i], r)
+    }
+}
+
+priv fn member(mut ui: app.ui.Ui, s: app.state.State, m: guide.data.Member, r: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let id: view guide.data.Identity = s.data().identities[m.identity]
+    sheet(mut ui, r, 12.0)
+    if s.progress.lineup.contains(m.identity) {
+        ui.pen.stroke(r.inset(0.5), 12.0, 1.0, .Flat(app.ui.MINT.fade(0.55)))
+    }
+    let x = r.x + 12.0
+    let ink: win.paint.Color = if m.bench { app.ui.DIM } else { app.ui.TEXT }
+    let sinner: str = if id.sinner.to_u64() < guide.data.SINNERS.len() { guide.data.SINNERS[id.sinner].clone() } else { "" }
+    let name = win.paint.Rect.new(x, r.y + 5.0, r.w - 24.0, 19.0)
+    let w = ui.pen.measure(sinner, app.ui.STRONG, 300.0).0
+    ui.text(name, sinner, app.ui.STRONG, ink)
+    if m.core { let _ = ui.pill(x + w + 6.0, name.y + 10.0, "핵심", app.ui.MINT) }
+    let side: str = if m.bench { "대기" } else { m.skill.clone() }
+    let wide = ui.pen.measure(side, app.ui.SMALL, 120.0).0 + 1.0
+    ui.text(win.paint.Rect.new(name.right() - wide, name.y, wide, 19.0), side, app.ui.SMALL, app.ui.DIM)
+    ui.text(win.paint.Rect.new(x, r.y + 24.0, r.w - 24.0, 18.0), id.shown_title(), app.ui.SMALL, app.ui.DIM)
+}
+
+/// 글 한두 줄과 기프트 그림들이 든 카드. 글이 길면 그만큼 커진다.
+priv fn gift_line(mut ui: app.ui.Ui, mut area: win.paint.Rect, label: str, why: str, gifts: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let count: u64 = if gifts.len() < 7 { gifts.len() } else { 7 }
+    let icons = count.to_f32() * 38.0
+    let room = area.w - 32.0 - icons - (if count > 0 { 12.0 } else { 0.0 })
+    let under: f32 = if why.is_empty() { 0.0 } else { ui.pen.measure(why, app.ui.SMALL, room).1 + 4.0 }
+    let title = ui.pen.measure(label, app.ui.STRONG, room).1
+    let least: f32 = if count > 0 { 52.0 } else { 42.0 }
+    let r = card(mut ui, mut area, (title + under + 24.0).max(least))
+    skip(mut area, -3.0)
+    let text = win.paint.Rect.new(r.x, r.y + (r.h - title - under) / 2.0, room, r.h)
+    ui.para(mut text, label, app.ui.STRONG, app.ui.TEXT)
+    if !why.is_empty() {
+        skip(mut text, 4.0)
+        ui.para(mut text, why, app.ui.SMALL, app.ui.DIM)
+    }
+    let first = r.right() - icons + 6.0
+    for i in 0..count {
+        let at = win.paint.Rect.new(first + i.to_f32() * 38.0, r.y + (r.h - 32.0) / 2.0, 32.0, 32.0)
+        ui.gift(at, gifts[i], false)
+        if ui.hovered(at) { ui.over = .Some((gifts[i], at)) }
+    }
+}
+
+/// 눌리지 않는 그림 표.
+priv fn plain_grid(mut ui: app.ui.Ui, mut area: win.paint.Rect, gifts: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let per = ((area.w + 6.0) / 44.0).floor().max(1.0).to_u64()
+    let line = area
+    for i in 0..gifts.len() {
+        if i % per == 0 { line = area.cut_top(44.0) }
+        let at = win.paint.Rect.new(line.x + (i % per).to_f32() * 44.0, line.y, 38.0, 38.0)
+        ui.gift(at, gifts[i], false)
+        if ui.hovered(at) { ui.over = .Some((gifts[i], at)) }
+    }
+}
+
+/// 그림만 늘어놓은 곳 아래의 한마디.
+priv fn hint(mut ui: app.ui.Ui, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let line = area.cut_top(24.0)
+    ui.text(line, "그림에 마우스 올리면 설명 표시됨", app.ui.SMALL, app.ui.DIM)
+}
+
+/// `list` 가운데 가진 것의 수.
+priv fn have(p: guide.progress.Progress, list: [u16]) -> u64 {
+    let n: u64 = 0
+    for g in list {
+        if p.owned.contains(g) { n += 1 }
+    }
+    n
+}
+
+priv fn run_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let .Some(a) = s.advisor() else {
+        let text = "고른 공략 없음. 편성 화면을 열면 자동 선택함. 공략이 있으면 층과 얻은 기프트가 자동으로 기록됨."
+        ui.para(mut area, text, app.ui.BODY, app.ui.DIM)
+        skip(mut area, 12.0)
+        let row = area.cut_top(36.0)
+        ui.button(row.cut_left(130.0), "공략 고르기", .Page(.Guides), .Main)
+        return
+    }
+    let r = card(mut ui, mut area, 84.0)
+    let fresh = r.cut_right(104.0)
+    ui.button(win.paint.Rect.new(fresh.x, r.y + 25.0, fresh.w, 34.0), "새 등반", .NewRun, .Quiet)
+    if s.progress.guide is .Some(g) {
+        let read = r.cut_right(100.0)
+        ui.button(win.paint.Rect.new(read.x, r.y + 25.0, 92.0, 34.0), "공략 글", .Read(g), .Quiet)
+    }
+    ui.round(win.paint.Rect.new(r.x, r.y + 27.0, 30.0, 30.0), app.ui.sign.MINUS, .FloorDown)
+    ui.pen.text(win.paint.Rect.new(r.x + 34.0, r.y, 74.0, r.h), app.panel.floor_label(s.progress), BIG, .Centre, app.ui.MINT)
+    ui.round(win.paint.Rect.new(r.x + 112.0, r.y + 27.0, 30.0, 30.0), app.ui.sign.PLUS, .FloorUp)
+    let x = r.x + 164.0
+    let w = r.right() - x - 12.0
+    ui.text(win.paint.Rect.new(x, r.y + 22.0, w, 20.0), a.guide.deck, app.ui.HEAD, app.ui.TEXT)
+    let must: Vec<u16> = []
+    let rest: Vec<u16> = []
+    for want in a.guide.wants {
+        if want.must { must.push(want.gift) }
+    }
+    for want in a.guide.wants {
+        if !must.contains(want.gift) { rest.push(want.gift) }
+    }
+    let others: Vec<u16> = []
+    for g in s.progress.owned {
+        if !must.contains(g) && !rest.contains(g) { others.push(g) }
+    }
+    let line = "필수 ${have(s.progress, must)}/${must.len()} · 얻은 기프트 ${s.progress.owned.len()}개"
+    ui.text(win.paint.Rect.new(x, r.y + 43.0, w, 18.0), line, app.ui.SMALL, app.ui.DIM)
+
+    if a.guide.plans.len() > 1 {
+        section(mut ui, mut area, "관측 세트")
+        let row = area.cut_top(34.0)
+        let now: u64 = if s.progress.plan is .Some(p) { p.to_u64() } else { 0 }
+        for i in 0..a.guide.plans.len() {
+            let name: view str = a.guide.plans[i].name
+            let wide = ui.pen.measure(name, app.ui.STRONG, 400.0).0 + 36.0
+            let at = row.cut_left(wide)
+            let _ = row.cut_left(8.0)
+            ui.button(at, name, .Plan(i.to_u8()), if now == i { app.ui.Style.Main } else { app.ui.Style.Quiet })
+        }
+        skip(mut area, 6.0)
+    }
+    if !s.progress.visited.is_empty() {
+        section(mut ui, mut area, "지나온 팩")
+        let row = area.cut_top(26.0)
+        for v in s.progress.visited {
+            let label = "${v.0}층 ${s.data().pack(v.1).name}"
+            let wide = ui.pen.measure(label, app.ui.TINY, 400.0).0 + 22.0
+            if row.w < wide { row = area.cut_top(26.0) }
+            let at = row.cut_left(wide)
+            let _ = ui.chip(at.x, at.y, label, app.ui.GREY)
+        }
+    }
+    gift_list(mut ui, a, mut area, "꼭 얻을 기프트", must)
+    gift_list(mut ui, a, mut area, "있으면 좋은 기프트", rest)
+    gift_list(mut ui, a, mut area, "공략 밖에서 얻은 것", others)
+    hint(mut ui, mut area)
+}
+
+priv fn gift_list(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect, label: str, list: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    if list.is_empty() { return }
+    section(mut ui, mut area, "$label  ${have(a.progress, list)}/${list.len()}")
+    app.panel.gift_grid(mut ui, a, mut area, list)
+}
+
+/// 설정 한 줄. 이름과 설명을 쓰고, 오른쪽에 단추를 놓을 자리를 돌려준다.
+priv fn setting(mut ui: app.ui.Ui, mut area: win.paint.Rect, name: str, text: str, w: f32) -> win.paint.Rect needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let r = card(mut ui, mut area, 62.0)
+    let right = r.cut_right(w)
+    let _ = r.cut_right(12.0)
+    ui.text(win.paint.Rect.new(r.x, r.y + 11.0, r.w, 20.0), name, app.ui.STRONG, app.ui.TEXT)
+    ui.text(win.paint.Rect.new(r.x, r.y + 31.0, r.w, 18.0), text, app.ui.SMALL, app.ui.DIM)
+    win.paint.Rect.new(right.x, r.y + 15.0, right.w, 32.0)
+}
+
+/// 켜고 끄는 설정 한 줄.
+priv fn on_off(mut ui: app.ui.Ui, mut area: win.paint.Rect, name: str, text: str, on: bool, act: app.ui.Act) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let r = setting(mut ui, mut area, name, text, 60.0)
+    ui.switch(win.paint.Rect.new(r.right() - 46.0, r.y + 3.0, 46.0, 26.0), on, act)
+}
+
+priv fn settings_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if s.status is .NoReader {
+        let text = "Windows 설정 → 시간 및 언어 → 언어 및 지역에서 한국어의 '기본 입력' 또는 'OCR' 설치 후 앱 재시작 필요."
+        let h = ui.pen.measure(text, app.ui.BODY, area.w - 32.0).1 + 28.0
+        let r = card(mut ui, mut area, h)
+        let inside = win.paint.Rect.new(r.x, r.y + 14.0, r.w, r.h)
+        ui.para(mut inside, text, app.ui.BODY, app.ui.YELLOW)
+    }
+    section(mut ui, mut area, "오버레이")
+    on_off(mut ui, mut area, "선택지 표시", "카드·테마팩·선택지에 등급과 이유 붙임", s.settings.marks, .ShowMarks)
+    on_off(mut ui, mut area, "안내 띠", "층과 다음 할 일 표시. 끌어서 이동 가능", s.settings.panel, .ShowPanel)
+    on_off(
+        mut ui,
+        mut area,
+        "스크린샷에 본 창 표시",
+        "켜면 유리 뒤 배경은 창을 옮길 때만 갱신됨",
+        s.settings.capture,
+        .ShowCapture,
+    )
+    if s.settings.moved.0 != 0.0 || s.settings.moved.1 != 0.0 {
+        let r = setting(mut ui, mut area, "안내 띠 자리", "옮긴 자리 저장됨", 100.0)
+        ui.button(r, "되돌리기", .ResetPlace, .Quiet)
+    }
+    let keys = setting(mut ui, mut area, "단축키", "게임 중 안내 띠 숨김/표시", 170.0)
+    if s.capturing {
+        ui.button(keys, "새 단축키 입력", .ChangeKey, .Main)
+    } else {
+        ui.button(keys, s.settings.hotkey.label(), .ChangeKey, .Quiet)
+    }
+
+    section(mut ui, mut area, "공략 데이터와 앱")
+    let data = setting(mut ui, mut area, "데이터 ${s.data().version}", s.news, 100.0)
+    ui.button(data, "다시 확인", .Update, .Quiet)
+    let version = "앱 버전 ${app.supply.VERSION}"
+    if s.new_version is .Some(v) {
+        let r = setting(mut ui, mut area, version, "새 버전 $v 나옴", 120.0)
+        ui.button(r, "받으러 가기", .OpenReleases, .Main)
+    } else {
+        let r = setting(mut ui, mut area, version, "설치 없이 실행 파일 하나로 동작함", 120.0)
+        ui.button(r, "다운로드", .OpenReleases, .Quiet)
+    }
+    let folder = setting(mut ui, mut area, "저장 폴더", "진행·설정·잘못 읽은 그림. 이 PC에만 저장함", 100.0)
+    ui.button(folder, "열기", .OpenFolder, .Quiet)
+    let stay = if s.settings.stay {
+        "창을 닫아도 오버레이 유지. 작업 표시줄 오른쪽 아이콘으로 다시 엶"
+    } else {
+        "끄면 창을 닫을 때 오버레이까지 같이 꺼짐"
+    }
+    on_off(mut ui, mut area, "창 닫아도 트레이에 유지", stay, s.settings.stay, .Stay)
+    let quit = setting(mut ui, mut area, "앱 끝내기", "본 창과 오버레이 모두 끔", 100.0)
+    ui.button(quit, "끝내기", .Quit, .Danger)
+
+    skip(mut area, 6.0)
+    let about = "팬이 만든 무료 앱. Project Moon과 관계없음. 게임 화면만 읽고 게임은 건드리지 않음. 코드는 MIT 라이선스. 게임 그림의 권리는 Project Moon, 기프트·테마팩 자료 출처는 나무위키(CC BY-NC-SA 2.0 KR)."
+    ui.para(mut area, about, app.ui.SMALL, app.ui.DIM)
+}

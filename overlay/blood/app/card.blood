@@ -1,0 +1,277 @@
+/// 마우스를 올린 기프트나 팩의 설명 카드. 본 창, 안내 띠, 공략 글이 같이 쓴다.
+namespace app.card
+
+priv const WIDTH: f32 = 372.0
+priv const PAD: f32 = 16.0
+priv const NAME: win.paint.Font = win.paint.Font { size: 16, weight: .Bold }
+priv const PROSE: win.paint.Color = win.paint.Color { rgb: 0xD3_DCE3, alpha: 1.0 }
+/// 이보다 많은 팩은 줄여서 적는다.
+priv const PACKS: u64 = 4
+/// 제목 옆 그림과 재료 그림의 크기.
+priv const FACE: f32 = 48.0
+priv const PART: f32 = 24.0
+
+/// 카드 안을 위에서 아래로 채운다. `show`가 거짓이면 높이만 잰다.
+priv struct Column {
+    left: win.paint.Rect
+    show: bool
+}
+
+/// 무엇을 설명하는 카드인지.
+@derive(Copy)
+priv enum Subject {
+    Gift(u16)
+    Pack(u16)
+}
+
+priv fn Column.gap(mut c: Column, h: f32) {
+    let _ = c.left.cut_top(h)
+}
+
+/// `x`만큼 들여 쓴 글.
+priv fn Column.prose(mut c: Column, mut ui: app.ui.Ui, x: f32, text: str, font: win.paint.Font, color: win.paint.Color) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let w = c.left.w - x
+    let h = ui.pen.measure(text, font, w).1
+    let line = c.left.cut_top(h)
+    if c.show {
+        ui.text(win.paint.Rect.new(line.x + x, line.y, w, h + 1.0), text, font, color)
+    }
+}
+
+/// 그림, 이름, 그 아래 알약들.
+priv fn Column.title(mut c: Column, mut ui: app.ui.Ui, icon: Option<u16>, name: str, chips: [(str, win.paint.Color)]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let x: f32 = if icon is .Some(_) { FACE + 12.0 } else { 0.0 }
+    let top = c.left.y
+    c.prose(mut ui, x, name, NAME, app.ui.TEXT)
+    c.gap(6.0)
+    let row = c.left.cut_top(20.0)
+    if c.show {
+        let at = row.x + x
+        for i in 0..chips.len() {
+            at += ui.chip(at, row.y, chips[i].0, chips[i].1) + 5.0
+        }
+        if icon is .Some(g) { ui.gift(win.paint.Rect.new(row.x, top, FACE, FACE), g, false) }
+    }
+    c.left.y = c.left.y.max(top + x.min(FACE))
+}
+
+/// 공략이 이것을 말하는 이유. 효과와 섞이지 않게 색 있는 판에 담는다.
+priv fn Column.reason(mut c: Column, mut ui: app.ui.Ui, text: str, color: win.paint.Color) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    c.gap(12.0)
+    let h = ui.pen.measure(text, app.ui.STRONG, c.left.w - 26.0).1 + 16.0
+    let r = c.left.cut_top(h)
+    if c.show {
+        ui.pen.fill(r, 9.0, .Flat(color.fade(0.12)))
+        ui.pen.fill(win.paint.Rect.new(r.x, r.y + 8.0, 3.0, h - 16.0), 1.5, .Flat(color))
+        ui.text(win.paint.Rect.new(r.x + 14.0, r.y + 8.0, r.w - 26.0, h - 15.0), text, app.ui.STRONG, app.ui.TEXT)
+    }
+}
+
+/// 한 문장에 한 줄.
+priv fn Column.effect(mut c: Column, mut ui: app.ui.Ui, text: str) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let parts = sentences(text)
+    let count = parts.len()
+    if count == 0 { return }
+    c.gap(12.0)
+    for i in 0..count {
+        if i > 0 { c.gap(6.0) }
+        if c.show && count > 1 {
+            let dot = win.paint.Rect.new(c.left.x + 3.0, c.left.y + 7.0, 4.0, 4.0)
+            ui.pen.fill(dot, 2.0, .Flat(app.ui.DIM.fade(0.8)))
+        }
+        c.prose(mut ui, if count > 1 { 15.0 } else { 0.0 }, parts[i], app.ui.BODY, PROSE)
+    }
+}
+
+/// 가는 줄과 작은 제목.
+priv fn Column.head(mut c: Column, mut ui: app.ui.Ui, label: str) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    c.gap(12.0)
+    let line = c.left.cut_top(1.0)
+    if c.show { ui.pen.fill(line, 0.0, .Flat(app.ui.WHITE.fade(0.10))) }
+    c.gap(9.0)
+    c.prose(mut ui, 0.0, label, app.ui.TINY, app.ui.DIM)
+    c.gap(5.0)
+}
+
+/// 그림과 이름이 짝지어 이어진다. 자리가 없으면 짝째로 다음 줄에 간다.
+priv fn Column.gifts(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, list: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let x: f32 = 0.0
+    let row = c.left.cut_top(PART)
+    for g in list {
+        let gift = data.gift(g)
+        let text = ui.pen.measure(gift.name, app.ui.SMALL, 400.0).0
+        let w = (PART + 6.0 + text).min(row.w)
+        if x > 0.0 && x + w > row.w {
+            c.gap(5.0)
+            row = c.left.cut_top(PART)
+            x = 0.0
+        }
+        if c.show {
+            let icon = win.paint.Rect.new(row.x + x, row.y, PART, PART)
+            ui.gift(icon, g, false)
+            let at = win.paint.Rect.new(icon.right() + 6.0, row.y, w - PART - 6.0, PART)
+            ui.text(at, gift.name, app.ui.SMALL, app.ui.TEXT)
+        }
+        x += w + 14.0
+    }
+}
+
+/// 문장마다 나눈다. 괄호 안에서는 안 나누고, 끝의 마침표는 뗀다.
+pub fn sentences(text: str) -> Vec<view str> {
+    let out: Vec<view str> = []
+    let start: u64 = 0
+    let depth: i32 = 0
+    let n = text.len()
+    // 가르는 글자가 모두 ASCII라 바이트로 보아도 글자 가운데를 자르지 않는다.
+    for at in 0..n {
+        let c: u8 = text.byte(at)
+        if c == '(' || c == '[' {
+            depth += 1
+        } else if c == ')' || c == ']' {
+            depth -= 1
+        } else if c == '.' && depth <= 0 && (at + 1 == n || text.byte(at + 1) == ' ') {
+            let whole: view str = text[start..at]
+            let part: view str = whole.trim_view()
+            if part.len() > 0 { out.push(part) }
+            start = at + 1
+        }
+    }
+    let whole: view str = text[start..n]
+    let part: view str = whole.trim_view()
+    if part.len() > 0 { out.push(part) }
+    out
+}
+
+priv fn grade(n: u8) -> str {
+    match n {
+        1 => "Ⅰ"
+        2 => "Ⅱ"
+        3 => "Ⅲ"
+        4 => "Ⅳ"
+        5 => "Ⅴ"
+        6 => "EX"
+        _ => ""
+    }
+}
+
+priv fn fill_gift(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, advisor: Option<view guide.advise.Advisor>, id: u16) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let gift = data.gift(id)
+    let advice: Option<guide.advise.Advice> = .None
+    let owned = false
+    if advisor is .Some(a) {
+        advice = a.worth(id)
+        owned = a.progress.owned.contains(id)
+    }
+    let chips: Vec<(str, win.paint.Color)> = []
+    let level = grade(gift.grade)
+    if level.len() > 0 { chips.push(("${level}등급", app.ui.YELLOW)) }
+    if gift.keyword.len() > 0 { chips.push((gift.keyword.clone(), app.ui.GREY)) }
+    let accent: win.paint.Color = app.ui.MINT
+    if advice is .Some(a) {
+        let label: str = "노릴 기프트"
+        accent = app.ui.TIER_B
+        if a.rank is .Avoid {
+            label = "피하기"
+            accent = app.ui.RED
+        } else if a.tier() is .S {
+            label = "필수"
+            accent = app.ui.TIER_S
+        } else if a.tier() is .A {
+            label = "합성 재료"
+            accent = app.ui.TIER_A
+        }
+        chips.push((label, accent))
+    }
+    if owned { chips.push(("얻음", app.ui.MINT)) }
+    c.title(mut ui, .Some(id), gift.name, chips)
+    // 공략에 이유가 없으면 효과가 대신 들어온다. 두 번 적지 않는다.
+    if advice is .Some(a) && a.why != gift.effect { c.reason(mut ui, a.why, accent) }
+    c.effect(mut ui, gift.effect)
+    if !gift.recipe.is_empty() {
+        c.head(mut ui, "합성 재료")
+        c.gifts(mut ui, data, gift.recipe)
+    }
+    if !gift.packs.is_empty() {
+        c.head(mut ui, "나오는 테마팩")
+        let count = gift.packs.len()
+        let text: str = ""
+        for i in 0..std.num.min(count, PACKS) {
+            if i > 0 { text.push(" · ") }
+            text.push(data.pack(gift.packs[i]).name)
+        }
+        if count > PACKS { text.push(" 외 ${count - PACKS}개") }
+        c.prose(mut ui, 0.0, text, app.ui.SMALL, app.ui.TEXT)
+    }
+}
+
+priv fn fill_pack(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, id: u16) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let pack = data.pack(id)
+    let floors: str = "익스트림 11~15층"
+    if !pack.floors.is_empty() {
+        floors = "하드 "
+        for i in 0..pack.floors.len() {
+            if i > 0 { floors.push("·") }
+            floors.push_u64(pack.floors[i].to_u64())
+        }
+        floors.push("층")
+    }
+    let chips: Vec<(str, win.paint.Color)> = [(floors, app.ui.MINT)]
+    c.title(mut ui, .None, pack.name, chips)
+    if !pack.gifts.is_empty() {
+        c.head(mut ui, "여기서만 나오는 기프트")
+        c.gifts(mut ui, data, pack.gifts)
+    }
+}
+
+/// `area` 위쪽부터 기프트 설명을 쓰고, 쓴 만큼 깎는다. 바탕은 부르는 쪽이 그린다.
+pub fn gift(mut ui: app.ui.Ui, advisor: guide.advise.Advisor, id: u16, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let c = Column { left: area, show: true }
+    fill_gift(mut c, mut ui, advisor.data, .Some(advisor), id)
+    let used = c.left.y - area.y
+    let _ = area.cut_top(used)
+}
+
+priv fn fill(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, advisor: Option<view guide.advise.Advisor>, what: Subject) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    match what {
+        .Gift(id) => fill_gift(mut c, mut ui, data, advisor, id)
+        .Pack(id) => fill_pack(mut c, mut ui, data, id)
+    }
+}
+
+/// `at` 가까이에 띄운다. `room`을 벗어나지 않고 `at`을 가리지 않는다.
+priv fn float(mut ui: app.ui.Ui, data: guide.data.Data, advisor: Option<view guide.advise.Advisor>, what: Subject, at: win.paint.Rect, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let w = (room.w - 16.0).min(WIDTH)
+    let measure = Column { left: win.paint.Rect.new(0.0, 0.0, w - 2.0 * PAD, 10_000.0), show: false }
+    fill(mut measure, mut ui, data, advisor, what)
+    let h = measure.left.y + 2.0 * PAD
+    let x = (at.x + at.w / 2.0 - w / 2.0).min(room.right() - w - 8.0).max(room.x + 8.0)
+    let above = at.y - 8.0 - h
+    let below = at.bottom() + 8.0
+    let y = if below + h <= room.bottom() - 8.0 {
+        below
+    } else if above >= room.y + 8.0 {
+        above
+    } else {
+        (room.bottom() - h - 8.0).max(room.y + 8.0)
+    }
+    let r = win.paint.Rect.new(x, y, w, h)
+    shade(mut ui, r, 8.0, 0.10)
+    shade(mut ui, r, 3.0, 0.18)
+    ui.pen.fill(r, 16.0, .Flat(win.paint.Color { rgb: 0x14_1C24, alpha: 0.985 }))
+    ui.rim(r, 16.0)
+    let c = Column { left: win.paint.Rect.new(x + PAD, y + PAD, w - 2.0 * PAD, h), show: true }
+    fill(mut c, mut ui, data, advisor, what)
+}
+
+/// 카드 밑의 그림자 한 겹.
+priv fn shade(mut ui: app.ui.Ui, r: win.paint.Rect, out: f32, by: f32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    ui.pen.fill(r.inset(- out).moved(0.0, 4.0), 16.0 + out, .Flat(win.paint.Color { rgb: 0, alpha: by }))
+}
+
+pub fn float_gift(mut ui: app.ui.Ui, data: guide.data.Data, a: Option<view guide.advise.Advisor>, id: u16, at: win.paint.Rect, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    float(mut ui, data, a, .Gift(id), at, room)
+}
+
+pub fn float_pack(mut ui: app.ui.Ui, data: guide.data.Data, id: u16, at: win.paint.Rect, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    float(mut ui, data, .None, .Pack(id), at, room)
+}

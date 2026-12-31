@@ -1,0 +1,84 @@
+namespace vision.screen
+
+test "a name written three times must agree" {
+    let names = guide.names.Index.new(["교본", "낙화", "오픈런"])
+    let cases: [(str, Option<u16>); 7] = [
+        ("교본 교본 교본", .Some(0)),
+        // 받침이 뭉개져도 다른 팩과 헷갈릴 이름은 아니다.
+        ("교보교보교보", .Some(0)),
+        ("오픈런오픈런오픈런", .Some(2)),
+        ("교본", .None),
+        ("교본 결혼 일최", .None),
+        ("", .None),
+        ("111", .None),
+    ]
+    for (text, want) in cases {
+        let id: Option<u16> = if agreed(text, names) is .Some(m) { .Some(m.id) } else { .None }
+        assert id == want
+    }
+}
+
+test "refreshes left survive common misreads" {
+    assert count_of("새로고침 4/5") == .Some((4, 5))
+    assert count_of("세로고참 9/5Jl") == .Some((4, 5))
+    assert count_of("O / 5") == .Some((0, 5))
+    assert count_of("새로고침 k/5").is_none()
+    assert count_of("3452 1150").is_none()
+}
+
+test "a cut title still gives its number" {
+    assert leading_floor(["6송", "6중", "", "6 용"]) == .Some(6)
+    assert leading_floor(["12송", "12용"]) == .Some(12)
+    assert leading_floor(["6송", "8송"]).is_none()
+    assert leading_floor(["6송", ""]).is_none()
+    assert leading_floor(["6", "99송", "송"]).is_none()
+}
+
+test "floor survives common misreads" {
+    assert floor_of("1증 테마팩 선택") == .Some(1)
+    assert floor_of("I2층 테마팩 선택") == .Some(12)
+    assert floor_of("층 탐사 중").is_none()
+    assert floor_of("99층").is_none()
+}
+
+/// 무엇을 보여 주든 적어 둔 줄을 준다.
+priv layer Told(move lines: Vec<vision.frame.Line>): Ocr {
+    fn read(_picture: vision.frame.Frame) -> Vec<vision.frame.Line> { lines.clone() }
+}
+
+priv fn line_at(text: str, y: f32) -> vision.frame.Line {
+    vision.frame.Line { text: text.clone(), x: 0.0, y, width: 10.0, height: 10.0 }
+}
+
+/// 20픽셀 칸 셋은 28, 76, 124에서 시작한다. 줄은 가운데가 놓인 칸의 글이 된다.
+test "lines on one sheet go back to their cells" {
+    let frame = vision.frame.Frame { width: 40, height: 20, pixels: Vec.filled(40 * 20 * 4, 90) }
+    let area = vision.frame.Area.new(0, 0, 40, 20)
+    let cell = Cell { area, zoom: 1.0, ink: .Plain }
+    let cells: [Cell; 3] = [cell, cell, cell]
+    let lines: Vec<vision.frame.Line> = [line_at("셋", 130.0), line_at("나", 36.0), line_at("가", 30.0)]
+    provide { Told(move lines) } {
+        let desk = empty_desk()
+        // 두 번째에는 버퍼를 다시 쓴다.
+        for _ in 0u64..2 {
+            let texts = read_sheet(frame, 1.0, mut desk, cells)
+            assert texts.len() == 3
+            assert texts[0] == "가 나" && texts[1] == "" && texts[2] == "셋"
+        }
+    }
+}
+
+test "a short word is written three times" {
+    let piece = vision.frame.Frame.empty()
+    wipe(mut piece, 40, 20)
+    for y in 5u64..15 {
+        for x in 10u64..30 { piece.pixels[(y * 40 + x) * 4 + 2] = 200 }
+    }
+    assert short_text(piece) == .Some((10, 5, 20, 10))
+    let out = vision.frame.Frame.empty()
+    assert thrice(piece, 20, mut out)
+    assert out.width == 68 && out.height == 14
+    // 한 줄짜리 획은 짧은 글이 아니다.
+    wipe(mut piece, 40, 20)
+    assert !thrice(piece, 20, mut out)
+}

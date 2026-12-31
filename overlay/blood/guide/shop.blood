@@ -1,0 +1,734 @@
+/// 상점에서 무엇을 살지, 아직 없는 4단계 기프트가 무엇인지, 스킬을 어떻게 바꿀지.
+///
+/// 이 층 테마팩에서만 나오는 기프트가 먼저다. 그것을 다 얻었거나 없는 층이면 덱 키워드 기프트를
+/// 모으고, 그중에서도 4단계의 재료를 앞에 둔다.
+namespace guide.shop
+
+/// 아직 없는 4단계 기프트 하나.
+@derive(Eq, Show)
+pub struct Goal {
+    pub gift: u16
+    pub name: str
+    /// 남은 재료나 얻는 길.
+    pub note: str
+    /// 재료와 가졌는지. 합성으로 만드는 재료는 그 재료로 풀어 놓는다. 비어 있으면 합성이 아니다.
+    pub parts: Vec<(u16, bool)>
+    /// 이 층의 테마팩에서만 나온다.
+    pub local: bool
+    /// 공략이 꼭 만들라고 한 것.
+    pub must: bool
+}
+
+pub fn Goal.have(g: Goal) -> u64 {
+    let count: u64 = 0
+    for p in g.parts {
+        if p.1 { count += 1 }
+    }
+    count
+}
+
+/// 재료가 다 모였다.
+pub fn Goal.ready(g: Goal) -> bool {
+    !g.parts.is_empty() && g.have() == g.parts.len()
+}
+
+/// 이 기프트가 아직 없는 재료로 들어가는지.
+pub fn Goal.lacks(g: Goal, id: u16) -> bool {
+    for p in g.parts {
+        if p.0 == id && !p.1 { return true }
+    }
+    false
+}
+
+/// 합성창에 보여 줄 조합법 하나.
+@derive(Eq, Show)
+pub struct Recipe {
+    /// 만들어지는 것.
+    pub gift: u16
+    /// 게임에서 넣는 재료 그대로와, 지금 쓸 수 있는지.
+    pub parts: Vec<(u16, bool)>
+    /// 이것이 중간 재료면 무엇의 재료인지.
+    pub whole: Option<u16>
+    /// 지금 있는 테마팩에서만 나오는 것이 들어간다.
+    pub local: bool
+    /// 지금 합성할 수 있으면 할 차례. 1부터.
+    pub number: Option<u64>
+    /// 없는 재료를 얻는 길.
+    pub how: str
+}
+
+pub fn Recipe.missing(r: Recipe) -> u64 {
+    let count: u64 = 0
+    for p in r.parts {
+        if !p.1 { count += 1 }
+    }
+    count
+}
+
+pub fn Recipe.ready(r: Recipe) -> bool {
+    r.missing() == 0
+}
+
+/// 상점을 그 키워드로 새로고침할 까닭.
+@derive(Eq, Show, Default)
+pub struct Reroll {
+    pub keyword: str
+    /// 이 층 테마팩에서만 나오는데 아직 없는 것.
+    pub local: Vec<u16>
+    /// 이 키워드 재료가 모자라 못 만든 4단계.
+    pub fuse: Vec<u16>
+    /// 그 모자란 재료.
+    pub parts: Vec<u16>
+    /// 합성 없이 바로 살 수 있는, 없는 4단계.
+    pub whole: Vec<u16>
+    /// 그 밖에 살 것.
+    pub rest: Vec<u16>
+}
+
+/// 새로고침해서 찾을 기프트. 급한 까닭 하나만 본다.
+pub fn Reroll.seek(r: Reroll) -> [u16] {
+    if !r.local.is_empty() { return r.local.view_of() }
+    if !r.parts.is_empty() { return r.parts.view_of() }
+    if !r.whole.is_empty() { return r.whole.view_of() }
+    r.rest.view_of()
+}
+
+/// 스킬 교체 하나. 번호는 1~3.
+@derive(Copy, Eq, Show)
+pub struct Swap {
+    pub from: u8
+    pub to: u8
+}
+
+/// 교체 화면에 놓이는 차례. 값도 이 차례로 비싸다.
+pub const SWAPS: [Swap; 3] = [
+    Swap { from: 1, to: 2 },
+    Swap { from: 2, to: 3 },
+    Swap { from: 1, to: 3 },
+]
+
+pub fn Swap.after(s: Swap, now: [u8; 3]) -> [u8; 3] {
+    let out: [u8; 3] = [now[0], now[1], now[2]]
+    out[(s.from - 1).to_u64()] -= 1
+    out[(s.to - 1).to_u64()] += 1
+    out
+}
+
+/// `a - b`. 모자라면 0.
+priv fn over(a: u8, b: u8) -> u8 {
+    if a > b { a - b } else { 0 }
+}
+
+priv fn least(a: u8, b: u8) -> u8 {
+    if a < b { a } else { b }
+}
+
+/// `now`에서 `goal`까지 가는 데 쓸 교체 횟수. `SWAPS` 차례다.
+pub fn swaps(now: [u8; 3], goal: [u8; 3]) -> [u8; 3] {
+    let to_two = least(over(now[0], goal[0]), over(goal[1], now[1]))
+    let far = least(over(now[0], goal[0]) - to_two, over(goal[2], now[2]))
+    let near = least(over(now[1], goal[1]), over(goal[2], now[2]) - far)
+    [to_two, near, far]
+}
+
+// `Advisor`의 메서드는 그 타입이 있는 이름공간에 둔다.
+namespace guide.advise
+
+/// 조합법 하나와 공략이 꼭 만들라고 한 것인지.
+priv struct Step {
+    pub recipe: guide.shop.Recipe
+    pub must: bool
+}
+
+/// 이 층에 들어가는 것을 못 봤을 때, 기프트로 알아낸 팩. 한 팩에서만 나오는 기프트 중 가장 나중에
+/// 얻은 것을 본다. 그 팩에서 먹을 것을 다 먹었어도 아직 거기 있는 것이다.
+pub fn Advisor.traced(a: Advisor) -> Option<u16> {
+    let found: Option<u16> = .None
+    for g in a.progress.owned {
+        let gift = a.data.gift(g)
+        // 뒤의 것이 앞의 것을 덮는다.
+        if gift.packs.len() == 1 && !has_id(a.observed(), g) { found = .Some(gift.packs[0]) }
+    }
+    let .Some(last) = found else { return .None }
+    let floor = a.progress.floor
+    if a.progress.has_visited(last) || !a.data.pack(last).comes(floor) { return .None }
+    // 바로 앞 층도 어디였는지 모르면 거기서 얻은 것일 수 있다. 먹을 것이 안 남은 팩이면 그렇게 본다.
+    if floor > 1 {
+        let blank = true
+        for v in a.progress.visited {
+            if v.0 == floor - 1 { blank = false }
+        }
+        if blank && a.data.pack(last).comes(floor - 1) {
+            for i in 0..a.guide.stops.len() {
+                if a.guide.stops[i].pack is .Some(p) {
+                    if p == last && a.is_done(a.guide.stops[i]) { return .None }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// 지금 있는 테마팩. 들어가는 것을 못 봤으면 얻은 기프트로 알아내고, 그것도 없으면 이 층에 꼭 가야 할 팩이 하나뿐일 때 거기로 갔다고 본다.
+/// 고르는 화면에 그 팩이 없었으면 다른 데로 간 것이라 모른다고 한다.
+pub fn Advisor.here(a: Advisor) -> Option<u16> {
+    let floor = a.progress.floor
+    let entered: Option<u16> = .None
+    for v in a.progress.visited {
+        if v.0 == floor { entered = .Some(v.1) }
+    }
+    if entered.is_some() { return entered }
+    let traced = a.traced()
+    if traced.is_some() { return traced }
+    let .Some(q) = a.quarry(floor) else { return .None }
+    if q.packs.len() != 1 { return .None }
+    let only = q.packs[0]
+    if !a.progress.offered.is_empty() && !a.progress.offered.contains(only) { return .None }
+    .Some(only)
+}
+
+/// 지금 있는 테마팩에서 나오는 것인지.
+priv fn from_here(a: Advisor, here: Option<u16>, id: u16) -> bool {
+    if here is .Some(p) { a.data.gift(id).packs.contains(p) } else { false }
+}
+
+pub fn Advisor.has(a: Advisor, id: u16) -> bool {
+    a.progress.owned.contains(id)
+}
+
+/// 4단계를 전부 합성하는 덱인지. 사용자가 바꿨으면 그쪽을 따른다.
+pub fn Advisor.fuses_all(a: Advisor) -> bool {
+    a.progress.fuse_all ?? a.guide.fuse_all
+}
+
+/// 이 층에서 얻을 길이 있는지.
+priv fn obtainable(a: Advisor, id: u16, depth: u8) -> bool {
+    let g = a.data.gift(id)
+    if !g.recipe.is_empty() {
+        if depth >= 5 { return false }
+        for r in g.recipe {
+            if !a.has(r) && !obtainable(a, r, depth + 1) { return false }
+        }
+        return true
+    }
+    if g.packs.is_empty() { return g.sold && (!g.extreme || a.progress.floor > 10) }
+    from_here(a, a.here(), id)
+}
+
+/// 재료를 끝까지 푼다.
+priv fn unfold(a: Advisor, id: u16, depth: u8, mut out: Vec<(u16, bool)>) {
+    for r in a.data.gift(id).recipe {
+        let have = a.has(r)
+        if !have && depth < 5 && !a.data.gift(r).recipe.is_empty() {
+            unfold(a, r, depth + 1, mut out)
+        } else {
+            out.push((r, have))
+        }
+    }
+}
+
+/// 이미 만든 것의 재료로 쓰였다.
+pub fn Advisor.spent(a: Advisor, id: u16) -> bool {
+    for g in a.progress.owned {
+        if a.data.gift(g).recipe.contains(id) { return a.part_of(id).is_none() }
+    }
+    false
+}
+
+/// 공략이 만들지 말라고 한 것.
+priv fn is_banned(a: Advisor, id: u16) -> bool {
+    for i in 0..a.guide.avoid_gifts.len() {
+        if a.guide.avoid_gifts[i].0 == id { return true }
+    }
+    for i in 0..a.guide.avoid_crafts.len() {
+        if a.guide.avoid_crafts[i].to == id && a.planned(a.guide.avoid_crafts[i].plan) { return true }
+    }
+    false
+}
+
+/// 합성하는 것 먼저. 그 안에서는 재료가 모인 것, 이 층에서만 되는 것, 공략 필수 차례.
+priv fn goal_order(x: guide.shop.Goal, y: guide.shop.Goal) -> Ordering {
+    std.Ord.cmp(x.parts.is_empty(), y.parts.is_empty())
+        .then(std.Ord.cmp(x.have() == 0, y.have() == 0))
+        .then(std.Ord.cmp(!x.local, !y.local))
+        .then(std.Ord.cmp(!x.must, !y.must))
+        .then(std.Ord.cmp(x.parts.len() - x.have(), y.parts.len() - y.have()))
+        .then(std.Ord.cmp(x.gift, y.gift))
+}
+
+/// 아직 없는 4단계 중 이 층에서 노릴 수 있는 것. 다른 층에서만 나오는 것은 뺀다.
+pub fn Advisor.goals(a: Advisor) -> Vec<guide.shop.Goal> {
+    // 공략이 만들라는 것에 들어갈 재료는 다른 데 쓰지 않는다.
+    let taken: Vec<(u16, bool)> = []
+    for i in 0..a.guide.crafts.len() {
+        if !a.planned(a.guide.crafts[i].plan) || a.has(a.guide.crafts[i].to) { continue }
+        unfold(a, a.guide.crafts[i].to, 0, mut taken)
+    }
+    let goals: Vec<guide.shop.Goal> = []
+    for at in 0..a.data.gifts.len() {
+        let id = at.to_u16()
+        let g = a.data.gift(id)
+        if g.grade != 4 || a.has(id) { continue }
+        let listed = false
+        let must = false
+        for i in 0..a.guide.crafts.len() {
+            if a.guide.crafts[i].to == id && a.planned(a.guide.crafts[i].plan) {
+                listed = true
+                must = a.guide.crafts[i].must
+                break
+            }
+        }
+        let wanted = want_at(a, id)
+        if wanted is .Some(i) {
+            if a.guide.wants[i].must { must = true }
+        }
+        let fused = !g.recipe.is_empty()
+        let whole_deck = if fused { a.fuses_all() } else { a.guide.buy_all }
+        let fits = listed || wanted.is_some() || (whole_deck && a.guide.keywords.contains(g.keyword))
+        if !fits || is_banned(a, id) { continue }
+        if !obtainable(a, id, 0) || a.spent(id) { continue }
+        let parts: Vec<(u16, bool)> = []
+        unfold(a, id, 0, mut parts)
+        if !listed && shares(parts, taken) { continue }
+        let local = !fused && !g.packs.is_empty()
+        let left: Vec<str> = []
+        for p in parts {
+            if p.1 { continue }
+            if !a.data.gift(p.0).packs.is_empty() { local = true }
+            left.push(a.data.gift(p.0).name.clone())
+        }
+        let here = if local { ". 이 층 한정" } else { "" }
+        let note = if !fused {
+            "${g.keyword}${here}"
+        } else if left.is_empty() {
+            "${g.keyword}. 지금 합성 가능"
+        } else {
+            let names = std.text.join(left, ", ")
+            "${g.keyword}. 남은 재료 ${names}${here}"
+        }
+        goals.push(guide.shop.Goal {
+            gift: id
+            name: g.name.clone()
+            note: note
+            parts: parts
+            local: local
+            must: must
+        })
+    }
+    goals.sort_by({ (x: guide.shop.Goal, y: guide.shop.Goal) -> Ordering => goal_order(x, y) })
+    goals
+}
+
+/// 같은 재료가 양쪽에 있는지.
+priv fn shares(parts: Vec<(u16, bool)>, taken: Vec<(u16, bool)>) -> bool {
+    for p in parts {
+        for t in taken {
+            if p.0 == t.0 { return true }
+        }
+    }
+    false
+}
+
+/// 상점에서 뽑을 것이 있는 지금 팩. 11층부터는 팩의 기프트를 클리어하면 주니 상점에서 안 찾는다.
+priv fn shop_pack(a: Advisor) -> Option<u16> {
+    if a.progress.floor > 10 { return .None }
+    a.here()
+}
+
+/// 이 층 테마팩에서만 나오는데 아직 못 얻은, 상점에서 살 수 있는 기프트.
+pub fn Advisor.local_left(a: Advisor) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let .Some(pack) = shop_pack(a) else { return out }
+    for at in 0..a.data.gifts.len() {
+        let id = at.to_u16()
+        let g = a.data.gift(id)
+        if !g.sold || !g.packs.contains(pack) { continue }
+        // 층을 깨면 받는다. 상점에서 찾을 까닭이 없다.
+        if a.progress.bonus.contains(id) { continue }
+        if is_pick(a.gift(id)) && !a.spent(id) { out.push(id) }
+    }
+    out
+}
+
+/// 지금 있는 테마팩에서만 나오는 노릴 기프트와 얻는 길. 상점에 안 나오는 것도 넣는다.
+pub fn Advisor.local_goals(a: Advisor) -> Vec<(u16, str)> {
+    let .Some(pack) = a.here() else { return [] }
+    let ids: Vec<u16> = []
+    for at in 0..a.data.gifts.len() {
+        let id = at.to_u16()
+        if a.data.gift(id).packs.contains(pack) && is_pick(a.gift(id)) && !a.spent(id) { ids.push(id) }
+    }
+    ids.sort_by({ (x: u16, y: u16) -> Ordering =>
+        std.Ord.cmp(a.is_must(y), a.is_must(x)).then(std.Ord.cmp(a.data.gift(y).grade, a.data.gift(x).grade))
+    })
+    let out: Vec<(u16, str)> = []
+    for id in ids { out.push((id, ways(a, id))) }
+    out
+}
+
+/// 지금 있는 층에서 그 기프트를 얻는 길.
+priv fn ways(a: Advisor, id: u16) -> str {
+    let g = a.data.gift(id)
+    if a.progress.floor > 10 && !g.packs.is_empty() {
+        return if g.sold { "클리어하면 받음. 상점에 뜨면 구매" } else { "클리어하면 받음" }
+    }
+    let out: Vec<str> = []
+    if a.progress.bonus.contains(id) { out.push("클리어 보너스로 나옴") }
+    if a.here() is .Some(pack) {
+        for i in 0..a.data.events.len() {
+            let e: view guide.data.Event = a.data.events[i]
+            if e.packs.contains(pack) && gives(e, id) { out.push("이벤트 ${e.name}") }
+        }
+    }
+    if g.sold {
+        if g.keyword == "범용" {
+            out.push("상점 일반 새로고침")
+        } else {
+            out.push("상점 ${g.keyword} 새로고침")
+        }
+    }
+    std.text.join(out, " · ")
+}
+
+/// 이 이벤트에서 그 기프트를 받을 수 있는지.
+priv fn gives(e: guide.data.Event, id: u16) -> bool {
+    for i in 0..e.choices.len() {
+        if e.choices[i].gifts.contains(id) { return true }
+    }
+    false
+}
+
+/// 이 팩을 꼭 가야 하는 까닭이 되는 기프트. 공략이 따로 필수라고 적은 것.
+pub fn Advisor.is_key(a: Advisor, id: u16) -> bool {
+    for i in 0..a.guide.wants.len() {
+        if a.guide.wants[i].must && a.guide.wants[i].gift == id { return true }
+    }
+    false
+}
+
+/// 필수 기프트. 공략이 층마다 갈 팩에서 먹으라고 한 것은 전부 들어간다.
+/// 팩을 안 정한 칸과 대신 갈 팩은 골라 먹는 것이라 뺀다.
+pub fn Advisor.is_must(a: Advisor, id: u16) -> bool {
+    if a.is_key(id) { return true }
+    for i in 0..a.guide.stops.len() {
+        if a.guide.stops[i].pack.is_none() || a.guide.stops[i].spare { continue }
+        if a.planned(a.guide.stops[i].plan) && a.guide.stops[i].gifts.contains(id) { return true }
+    }
+    false
+}
+
+/// 이 층 테마팩에서만 나오는 필수 기프트 중, 클리어 보너스에도 없어서 상점에서 뽑아야 하는 것.
+pub fn Advisor.must_draw(a: Advisor) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for id in a.local_left() {
+        if a.is_must(id) { out.push(id) }
+    }
+    out
+}
+
+/// 지금 상점을 새로고침하면 나올 수 있고 아직 없는 것인지.
+priv fn may_come(a: Advisor, here: Option<u16>, shelf: [u16], id: u16) -> bool {
+    let g = a.data.gift(id)
+    if !g.sold || a.has(id) || has_id(shelf, id) { return false }
+    if !g.packs.is_empty() && !from_here(a, here, id) { return false }
+    !g.extreme || a.progress.floor > 10
+}
+
+priv fn has_must(a: Advisor, ids: [u16]) -> bool {
+    for id in ids {
+        if a.is_must(id) { return true }
+    }
+    false
+}
+
+/// 나은 새로고침이 앞에 온다. `parts`만은 덜 남은 쪽이 먼저다.
+priv fn reroll_order(a: Advisor, x: guide.shop.Reroll, y: guide.shop.Reroll) -> Ordering {
+    std.Ord.cmp(has_must(a, y.local), has_must(a, x.local))
+        .then(std.Ord.cmp(y.local.len(), x.local.len()))
+        .then(std.Ord.cmp(y.fuse.len(), x.fuse.len()))
+        .then(std.Ord.cmp(x.parts.len(), y.parts.len()))
+        .then(std.Ord.cmp(y.whole.len(), x.whole.len()))
+        .then(std.Ord.cmp(y.rest.len(), x.rest.len()))
+}
+
+/// 어느 키워드로 새로고침할지. 나은 것부터. 이 층에서만 나오는 것이 남았으면 그것이 많은 키워드,
+/// 다 얻었으면 못 만든 4단계가 많은 키워드다. `shelf`는 지금 진열돼 있어 새로고침할 까닭이 안 되는 것.
+pub fn Advisor.rerolls(a: Advisor, shelf: [u16]) -> Vec<guide.shop.Reroll> {
+    let here = shop_pack(a)
+    let goals = a.goals()
+    let out: Vec<guide.shop.Reroll> = []
+    for at in 0..a.data.gifts.len() {
+        let id = at.to_u16()
+        if !may_come(a, here, shelf, id) { continue }
+        let g = a.data.gift(id)
+        let part = false
+        let wanted = false
+        for i in 0..goals.len() {
+            if goals[i].lacks(id) { part = true }
+            if goals[i].gift == id { wanted = true }
+        }
+        if !part && !wanted {
+            if !is_pick(a.gift(id)) || a.spent(id) { continue }
+        }
+        let slot = out.len()
+        for i in 0..out.len() {
+            if out[i].keyword == g.keyword {
+                slot = i
+                break
+            }
+        }
+        if slot == out.len() {
+            out.push(guide.shop.Reroll {
+                keyword: g.keyword.clone()
+                local: []
+                fuse: []
+                parts: []
+                whole: []
+                rest: []
+            })
+        }
+        if !g.packs.is_empty() {
+            out[slot].local.push(id)
+        } else if part {
+            out[slot].parts.push(id)
+        } else if g.grade == 4 {
+            out[slot].whole.push(id)
+        } else {
+            out[slot].rest.push(id)
+        }
+    }
+    for i in 0..out.len() {
+        let fuse: Vec<u16> = []
+        for k in 0..goals.len() {
+            for p in out[i].parts {
+                if goals[k].lacks(p) {
+                    fuse.push(goals[k].gift)
+                    break
+                }
+            }
+        }
+        out[i].fuse = fuse
+    }
+    out.sort_by({ (x: guide.shop.Reroll, y: guide.shop.Reroll) -> Ordering => reroll_order(a, x, y) })
+    out
+}
+
+/// 진열된 기프트마다의 의견. 살 만한 것은 전부 말한다.
+pub fn Advisor.shop(a: Advisor, ids: [u16]) -> Vec<Option<Advice>> {
+    let goals = a.goals()
+    let wait = !a.local_left().is_empty()
+    let out: Vec<Option<Advice>> = []
+    for id in ids { out.push(shop_one(a, goals, wait, id)) }
+    out
+}
+
+/// 이 층 한정이 남았으면 나중에 살 것으로 낮춘다.
+priv fn in_turn(wait: bool, score: i32, move gifts: Vec<u16>, why: str) -> Option<Advice> {
+    if wait {
+        return .Some(Advice { rank: Rank.Extra, score: score, gifts: gifts, why: "나중. ${why}" })
+    }
+    .Some(Advice { rank: Rank.Pick, score: score, gifts: gifts, why: why.clone() })
+}
+
+priv fn shop_one(a: Advisor, goals: Vec<guide.shop.Goal>, wait: bool, id: u16) -> Option<Advice> {
+    let base = a.gift(id)
+    if a.has(id) || is_avoid(base) { return base }
+    let g = a.data.gift(id)
+    let grade: i32 = g.grade.to_i32()
+    for i in 0..goals.len() {
+        if !goals[i].lacks(id) { continue }
+        let made = goals[i].gift
+        let have = goals[i].have()
+        let why = "${a.data.gift(made).name} 재료 ${have}/${goals[i].parts.len()}"
+        let score: i32 = PART_GOAL + have.to_i32() * 10 + grade
+        if base is .Some(b) {
+            // 공략이 따로 적은 까닭이 있으면 같이 적는다.
+            if b.gifts.is_empty() {
+                let most: i32 = if b.score > score { b.score } else { score }
+                return .Some(Advice { rank: b.rank, score: most, gifts: [made], why: "${why}. ${b.why}" })
+            }
+            if b.gifts.contains(made) {
+                return .Some(Advice { rank: b.rank, score: b.score, gifts: b.gifts.clone(), why: why })
+            }
+            return .Some(b.clone())
+        }
+        return in_turn(wait, score, [made], why)
+    }
+    if base.is_some() { return base }
+    if !a.guide.buy_all || !a.guide.keywords.contains(g.keyword) || a.spent(id) { return .None }
+    if g.grade >= 4 { return in_turn(wait, KEY_GOAL, [], "없는 ${g.keyword} 4단계") }
+    in_turn(wait, KEY + grade, [], "${g.keyword} 키워드")
+}
+
+/// 공략의 목표에는 없지만 팔면 안 되는 것.
+pub fn Advisor.treasure(a: Advisor, id: u16) -> Option<Advice> {
+    let g = a.data.gift(id)
+    if g.grade == 4 && a.guide.keywords.contains(g.keyword) {
+        return pick(KEY_GOAL, "${g.keyword} 4단계")
+    }
+    let goals = a.goals()
+    for i in 0..goals.len() {
+        for p in goals[i].parts {
+            if p.0 == id { return pick(PART_GOAL, "${a.data.gift(goals[i].gift).name} 재료") }
+        }
+    }
+    .None
+}
+
+/// 재료가 다 모여 지금 합성할 수 있는 것. 중간 재료도 들어간다.
+pub fn Advisor.ready(a: Advisor) -> Vec<u16> {
+    let all_recipes = a.recipes()
+    let out: Vec<u16> = []
+    for i in 0..all_recipes.len() {
+        if all_recipes[i].ready() { out.push(all_recipes[i].gift) }
+    }
+    out
+}
+
+priv fn step_order(x: Step, y: Step) -> Ordering {
+    std.Ord.cmp(!x.recipe.local, !y.recipe.local)
+        .then(std.Ord.cmp(x.recipe.missing(), y.recipe.missing()))
+        .then(std.Ord.cmp(!x.must, !y.must))
+}
+
+/// 합성창에 보여 줄 조합법. 이 층 한정이 먼저고, 그 안에서는 지금 되는 것, 모자란 것이 적은 것 차례다.
+pub fn Advisor.recipes(a: Advisor) -> Vec<guide.shop.Recipe> {
+    let here = a.here()
+    let targets: Vec<(u16, bool)> = []
+    for x in a.craftable() {
+        let to = a.guide.crafts[x.0].to
+        if !x.1.is_empty() && !obtainable(a, to, 0) { continue }
+        add_target(mut targets, to, a.guide.crafts[x.0].must)
+    }
+    let goals = a.goals()
+    for i in 0..goals.len() {
+        if !goals[i].parts.is_empty() { add_target(mut targets, goals[i].gift, goals[i].must) }
+    }
+    let out: Vec<Step> = []
+    for t in targets {
+        let local = if here is .Some(p) { belongs(a, t.0, p, 0) } else { false }
+        add_steps(a, t.0, .None, local, t.1, 0, mut out)
+    }
+    out.sort_by({ (x: Step, y: Step) -> Ordering => step_order(x, y) })
+
+    // 하나뿐인 재료는 먼저 만들 것이 가져간다. (재료, 몇 번에 썼는지)
+    let used: Vec<(u16, u64)> = []
+    let number: u64 = 0
+    for i in 0..out.len() {
+        for k in 0..out[i].recipe.parts.len() {
+            let part = out[i].recipe.parts[k].0
+            if !out[i].recipe.parts[k].1 { continue }
+            let by: u64 = 0
+            for u in used {
+                if u.0 == part {
+                    by = u.1
+                    break
+                }
+            }
+            if by == 0 { continue }
+            out[i].recipe.parts[k].1 = false
+            out[i].recipe.how = "${a.data.gift(part).name}: ${by}번에 사용"
+        }
+        if out[i].recipe.ready() {
+            number += 1
+            out[i].recipe.number = .Some(number)
+            for p in out[i].recipe.parts { used.push((p.0, number)) }
+        }
+    }
+    out.sort_by({ (x: Step, y: Step) -> Ordering => step_order(x, y) })
+    let recipes: Vec<guide.shop.Recipe> = []
+    for s in move out { recipes.push(move s.recipe) }
+    recipes
+}
+
+priv fn add_target(mut targets: Vec<(u16, bool)>, to: u16, must: bool) {
+    for i in 0..targets.len() {
+        if targets[i].0 == to { return }
+    }
+    targets.push((to, must))
+}
+
+/// `pack`에서만 나오는 것이거나, 그런 재료로 만든다.
+priv fn belongs(a: Advisor, id: u16, pack: u16, depth: u8) -> bool {
+    let g = a.data.gift(id)
+    if g.packs.contains(pack) { return true }
+    if depth >= 5 { return false }
+    for r in g.recipe {
+        if belongs(a, r, pack, depth + 1) { return true }
+    }
+    false
+}
+
+/// `to`를 만드는 조합법. 없는 재료도 합성해야 하면 그것부터.
+priv fn add_steps(
+    a: Advisor,
+    to: u16,
+    whole: Option<u16>,
+    local: bool,
+    must: bool,
+    depth: u8,
+    mut out: Vec<Step>,
+) {
+    let parts: Vec<(u16, bool)> = []
+    let found: Vec<str> = []
+    for part in a.data.gift(to).recipe {
+        let have = a.has(part)
+        parts.push((part, have))
+        if have { continue }
+        let made = !a.data.gift(part).recipe.is_empty()
+        let way = ""
+        if made && depth < 5 {
+            add_steps(a, part, .Some(to), local, must, depth + 1, mut out)
+            way = "${a.data.gift(part).name} 먼저 합성"
+        } else {
+            way = ways(a, part)
+        }
+        if !way.is_empty() && !found.contains(way) { found.push(move way) }
+    }
+    for i in 0..out.len() {
+        if out[i].recipe.gift == to { return }
+    }
+    out.push(Step {
+        recipe: guide.shop.Recipe {
+            gift: to
+            parts: parts
+            whole: whole
+            local: local
+            number: .None
+            how: std.text.join(found, " / ")
+        }
+        must: must
+    })
+}
+
+/// 만들면 안 되는데 재료가 다 있거나 하나만 모자란 것.
+pub fn Advisor.banned(a: Advisor) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for i in 0..a.guide.avoid_crafts.len() {
+        let to = a.guide.avoid_crafts[i].to
+        let g = a.data.gift(to)
+        let have: u64 = 0
+        for r in g.recipe {
+            if a.has(r) { have += 1 }
+        }
+        if a.plan_ok(a.guide.avoid_crafts[i].plan) && !g.recipe.is_empty() && have + 1 >= g.recipe.len() {
+            out.push(to)
+        }
+    }
+    out
+}
+
+/// 수감자의 목표 스킬 구성. 공략에 없는 인격이면 `None`.
+pub fn Advisor.skill_goal(a: Advisor, sinner: u8) -> Option<[u8; 3]> {
+    for i in 0..a.guide.members.len() {
+        let who = a.guide.members[i].identity
+        if a.data.identities[who.to_u64()].sinner != sinner { continue }
+        for seen in a.progress.lineup {
+            if a.data.identities[seen.to_u64()].sinner != sinner { continue }
+            if seen != who { return .None }
+            break
+        }
+        return a.guide.members[i].goal()
+    }
+    .None
+}

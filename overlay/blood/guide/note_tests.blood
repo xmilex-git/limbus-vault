@@ -1,0 +1,108 @@
+namespace guide.note
+
+priv fn words(text: str) -> Piece {
+    Piece.Words(Words { text: text.clone(), bold: false, code: false, struck: false, link: .None })
+}
+
+priv fn bold(text: str) -> Piece {
+    Piece.Words(Words { text: text.clone(), bold: true, code: false, struck: false, link: .None })
+}
+
+test "a guide note becomes blocks" {
+    let note = Note.parse(
+        "---\n덱: 가\n---\n\n# 제목\n\n> [!WARNING]\n> **미확인**\n>\n> - 하나\n> - 둘\n\n![공략표](../_첨부/공략/가%20-%2015층%201.png)\n\n---\n",
+    )
+    let want: Vec<Block> = [
+        Block.Heading(1, [words("제목")]),
+        Block.Quote(Tone.Warning, [
+            Block.Text([bold("미확인")]),
+            Block.List(.None, [[Block.Text([words("하나")])], [Block.Text([words("둘")])]]),
+        ]),
+        Block.Picture("공략/가 - 15층 1.png"),
+        Block.Rule,
+    ]
+    assert note.blocks == want
+}
+
+test "table cells keep icons and links" {
+    let note = Note.parse(
+        "| 완성 | 재료 |\n| --- | --- |\n| ![32](../_첨부/기프트/굴레.webp) [굴레](../에고기프트/굴레.md) Ⅳ | <https://a.b/c> |\n",
+    )
+    assert note.blocks.len() == 1
+    let .Table(rows) = note.blocks[0] else { fail std.NotFound {} }
+    assert rows.len() == 2
+    assert rows[1][0][0] == Piece.Icon { name: "기프트/굴레.webp", size: 32 }
+    let links: Vec<Link> = [Link.Note("에고기프트", "굴레"), Link.Web("https://a.b/c")]
+    assert note.links == links
+    let pictures = note.pictures()
+    assert pictures.len() == 1 && pictures[0] == "기프트/굴레.webp"
+}
+
+test "a short row is filled and a long one is cut" {
+    let note = Note.parse("| 가 | 나 |\n| --- | --- |\n| 하나 |\n| 1 | 2 | 3 |\n")
+    let want: Vec<Block> = [Block.Table([
+        [[words("가")], [words("나")]],
+        [[words("하나")], []],
+        [[words("1")], [words("2")]],
+    ])]
+    assert note.blocks == want
+}
+
+test "names with percent signs are decoded" {
+    assert file("../_첨부/기프트/회중시계：%20타입%20E.webp") == "기프트/회중시계： 타입 E.webp"
+    assert file("a/100%.webp") == "a/100%.webp"
+    assert file("굴레.md") == "굴레.md"
+    assert link_to("../테마팩/2호선.md#표") == Link.Note("테마팩", "2호선")
+    assert link_to("굴레.md") == Link.Note("", "굴레")
+}
+
+test "a range of floors is not struck out" {
+    let plain = Note.parse("4~10층과 5~10층, ~~6~7층~~ `1~2~3`\n")
+    let want: Vec<Block> = [Block.Text([
+        words("4~10층과 5~10층, "),
+        Piece.Words(Words { text: "6~7층", bold: false, code: false, struck: true, link: .None }),
+        words(" "),
+        Piece.Words(Words { text: "1~2~3", bold: false, code: true, struck: false, link: .None }),
+    ])]
+    assert plain.blocks == want
+}
+
+test "lists nest and keep their first number" {
+    let note = Note.parse("3. 가\n   - 나\n4. 다\n")
+    let want: Vec<Block> = [Block.List(.Some(3), [
+        [Block.Text([words("가")]), Block.List(.None, [[Block.Text([words("나")])]])],
+        [Block.Text([words("다")])],
+    ])]
+    assert note.blocks == want
+}
+
+test "a bare address stays text and a double wide colon is narrowed" {
+    let note = Note.parse("https://a.b/c 가：：나\n둘째 줄\n")
+    let want: Vec<Block> = [Block.Text([words("https://a.b/c 가::나 둘째 줄")])]
+    assert note.blocks == want && note.links.is_empty()
+}
+
+test "a line across is not a front matter" {
+    assert front_end("---\n\n본문\n---\n") == 0
+    assert front_end("본문\n") == 0
+    assert front_end("---\n덱: 가\n") == 0
+    let text = "---\n덱: 가\n---\n본문"
+    assert text[front_end(text)..] == "본문"
+}
+
+/// 저장소의 공략 노트. 시험은 `overlay/blood`에서 돈다.
+test "every guide note reads as a titled note with tables" {
+    provide { std.sys.SystemFs } {
+        let folder = "../../림버스/공략"
+        let seen: u64 = 0
+        for f in std.sys.Fs.list(folder)? {
+            if !f.name.ends_with(".md") { continue }
+            seen += 1
+            let note = Note.parse(std.sys.Fs.read_text(std.path.join(folder, f.name))?)
+            assert note.blocks[0] is .Heading(1, _)
+            assert note.blocks[1] is .Quote(.Note, _)
+            assert !note.links.is_empty() && !note.pictures().is_empty()
+        }
+        assert seen > 0
+    }
+}

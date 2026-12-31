@@ -1,0 +1,31 @@
+namespace vision.frame
+
+/// 점마다 값이 다른 그림.
+priv fn speckled(width: u32, height: u32) -> Frame {
+    let pixels: Vec<u8> = []
+    for i in 0u64..width.to_u64() * height.to_u64() * 4 { pixels.push((i * 37 % 251).to_u8()) }
+    Frame { width: width, height: height, pixels: move pixels }
+}
+
+test "a plain crop is the same as keeping the inside" {
+    let area = Area.new(3, 2, 70, 5)
+    let kept = speckled(80, 9)
+    let cut = kept.crop(area, 1.0)
+    kept.keep(area)
+    assert cut.width == 70 && cut.height == 5
+    assert std.bytes.eq(cut.pixels, kept.pixels)
+}
+
+test "a reused buffer gives the same picture as a new one" {
+    let frame = speckled(200, 40)
+    let out = frame.crop(Area.new(0, 0, 200, 40), 1.5)
+    for scale in [0.5f32, 1.3, 1.0, 0.7] {
+        let area = Area.new(-5, 4, 190, 60)
+        Frame.crop_into(frame, area, scale, mut out)
+        let fresh = frame.crop(area, scale)
+        assert out.width == fresh.width && out.height == fresh.height
+        assert std.bytes.eq(out.pixels, fresh.pixels)
+    }
+    Frame.crop_into(frame, Area.new(300, 0, 10, 10), 1.0, mut out)
+    assert out.width == 0 && out.pixels.len() == 0
+}

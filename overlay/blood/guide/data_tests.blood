@@ -1,0 +1,30 @@
+namespace guide.data
+
+test "the first line tells the versions" {
+    let .Some(h) = header("geodeon\t4\tc4b55ffa\tb15acede\tc30fa88b\r\nG\t가") else { fail std.NotFound {} }
+    assert h.format == 4 && h.version == "c4b55ffa" && h.icons == "b15acede" && h.notes == "c30fa88b"
+    for bad in ["", "geodeon", "geodeon\t4\ta\tb", "other\t4\ta\tb\tc", "geodeon\t넷\ta\tb\tc"] {
+        assert header(bad).is_none()
+    }
+}
+
+test "the hash is fnv-1a" {
+    let none: Vec<u8> = []
+    assert hash(none) == 0x811c_9dc5
+    assert hash(b"a") == 0xe40c_292c
+}
+
+test "a skill goal always adds up to six" {
+    let member = Member { identity: 0, skill: "1-0 - 5", bench: false, core: false }
+    assert member.goal() == .Some([1, 0, 5])
+    for bad in ["1-0-4", "1-5", "1-0-5-0", "", "하나-0-5"] {
+        assert Member { identity: 0, skill: bad.clone(), bench: false, core: false }.goal().is_none()
+    }
+}
+
+test "a check is shown with its sins" {
+    let check = Check { sins: [Sin.Sloth, Sin.Gluttony], need: 12, other: 24, bonus: [] }
+    assert "$check" == "나태·탐식 12"
+    assert Sin.from_name("질투") == .Some(Sin.Envy)
+    assert Sin.from_name("없음").is_none()
+}

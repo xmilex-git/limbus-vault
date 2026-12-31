@@ -1,0 +1,456 @@
+/// 선택지를 골라도 괜찮은지: 내 편성으로 판정을 이길 확률과, 고르면 잃는 것.
+///
+/// 고른 인격이 스킬 하나의 코인을 던져 「기본 위력 + 앞면 수 × 코인 위력」이 목표치 이상이면 이긴다.
+/// 스킬은 게임이 정한다: 목표치에 닿을 수 있는 것 중 확률이 가장 높은 것, 없으면 최대 위력이 가장
+/// 높은 것. 인격 보정은 스킬을 정한 다음에 더한다. 앞면은 50% + 정신력만큼 나온다.
+namespace guide.odds
+
+/// 정신력을 모를 때 보는 가장 낮은 값과 가장 높은 값.
+priv const SANITY_LOW: i8 = 0
+priv const SANITY_HIGH: i8 = 45
+
+priv const SINS: [guide.data.Sin; 7] = [
+    guide.data.Sin.Wrath,
+    guide.data.Sin.Lust,
+    guide.data.Sin.Sloth,
+    guide.data.Sin.Gluttony,
+    guide.data.Sin.Gloom,
+    guide.data.Sin.Pride,
+    guide.data.Sin.Envy,
+]
+
+/// 지금 데리고 있는 인격들.
+@derive(Eq, Show, Default)
+pub struct Team {
+    /// (인격, 화면에서 읽은 정신력)
+    pub members: Vec<(u16, Option<i8>)>
+}
+
+/// 판정에 내보낼 인격과 이길 확률(%). 정신력을 모르면 `low`와 `high`가 다르다.
+@derive(Copy, Eq)
+pub struct Odds {
+    pub who: u16
+    pub low: u8
+    pub high: u8
+}
+
+pub fn Odds.middle(o: Odds) -> i32 {
+    (o.low.to_i32() + o.high.to_i32()) / 2
+}
+
+/// `88%`나 `50~95%`
+impl std.Show for Odds {
+    fn show(o: Self, mut s: str) {
+        s.push_u64(o.low.to_u64())
+        if o.low != o.high {
+            s.push("~")
+            s.push_u64(o.high.to_u64())
+        }
+        s.push("%")
+    }
+}
+
+/// 고르면 잃는 것의 크기.
+@derive(Copy, Eq, Ord, Show)
+pub enum Harm {
+    None
+    /// 코스트를 잃거나 다음 전투가 조금 불리하다.
+    Small
+    Fight
+    Hurt
+    Death
+}
+
+/// 골라도 안전한지. 뒤로 갈수록 나쁘다.
+@derive(Copy, Eq, Ord, Show)
+pub enum Safety {
+    /// 손해 볼 일이 없다.
+    Safe
+    /// 거의 이긴다.
+    Likely
+    Fight
+    /// 질 수도 있고, 지면 손해다.
+    Care
+    /// 이겨도 손해가 있다.
+    Loss
+    /// 지면 인격이 죽거나, 이길 가망이 낮다.
+    Danger
+}
+
+pub fn Safety.name(s: Safety) -> str {
+    match s {
+        Safety.Safe => "안전",
+        Safety.Likely => "거의 안전",
+        Safety.Fight => "전투",
+        Safety.Care => "주의",
+        Safety.Loss => "손해 있음",
+        Safety.Danger => "위험",
+    }
+}
+
+/// 선택지 하나를 고르면 벌어지는 일.
+@derive(Eq, Show)
+pub struct Case {
+    pub win: str
+    /// 판정이 있을 때만.
+    pub lose: Option<str>
+    pub odds: Option<Odds>
+    pub safety: Safety
+}
+
+/// 적을 말이 없으면 채운다.
+priv fn filled(move short: str, more: bool) -> str {
+    if !short.is_empty() { return short }
+    if more { "다음 선택지로 이어짐" } else { "결과 모름" }
+}
+
+priv fn risk_of(hurt: Harm, low: u8, high: u8) -> Safety {
+    if hurt == Harm.None || low == 100 { return Safety.Safe }
+    if hurt == Harm.Death && low < 95 { return Safety.Danger }
+    if hurt == Harm.Hurt && high < 40 { return Safety.Danger }
+    if hurt == Harm.Fight && high < 40 { return Safety.Fight }
+    if low >= 85 { return Safety.Likely }
+    Safety.Care
+}
+
+pub fn Case.read(data: guide.data.Data, team: Team, choice: guide.data.Choice) -> Case {
+    let (win, hurt) = outcome(data, team, choice.result)
+    let safety = match hurt {
+        Harm.None => Safety.Safe,
+        Harm.Fight => Safety.Fight,
+        Harm.Small | Harm.Hurt => Safety.Loss,
+        Harm.Death => Safety.Danger,
+    }
+    if choice.check is .Some(check) {
+        let (lose, pain) = outcome(data, team, choice.fail)
+        let odds = best(data, team, check)
+        let low: u8 = 0
+        let high: u8 = 100
+        if odds is .Some(o) {
+            low = o.low
+            high = o.high
+        }
+        let risk = risk_of(pain, low, high)
+        if risk > safety { safety = risk }
+        return Case {
+            win: filled(move win, choice.more)
+            lose: .Some(filled(move lose, choice.more))
+            odds: odds
+            safety: safety
+        }
+    }
+    Case { win: filled(move win, choice.more), lose: .None, odds: .None, safety: safety }
+}
+
+priv fn percent(x: f32) -> u8 {
+    (x * 100.0).round().to_u8()
+}
+
+/// 판정을 가장 잘 이기는 인격.
+pub fn best(data: guide.data.Data, team: Team, check: guide.data.Check) -> Option<Odds> {
+    let found: Option<Odds> = .None
+    let top: (u16, u8) = (0, 0)
+    for m in team.members {
+        let from: i8 = m.1 ?? SANITY_LOW
+        let to: i8 = m.1 ?? SANITY_HIGH
+        let one = percent(chance(data, m.0, check, from))
+        let two = percent(chance(data, m.0, check, to))
+        let low = if one < two { one } else { two }
+        let high = if one < two { two } else { one }
+        let key: (u16, u8) = (low.to_u16() + high.to_u16(), low)
+        // 같으면 편성에서 앞선 인격.
+        if found.is_none() || std.Ord.cmp(key, top) is .Greater {
+            found = .Some(Odds { who: m.0, low: low, high: high })
+            top = key
+        }
+    }
+    found
+}
+
+/// 인격 하나가 이길 확률. 동기화를 모르므로 3동기화와 4동기화 중 낮은 쪽을 본다.
+pub fn chance(data: guide.data.Data, who: u16, check: guide.data.Check, sanity: i8) -> f32 {
+    let bonus: i32 = 0
+    for b in check.bonus {
+        if b.0 == who {
+            bonus = b.1.to_i32()
+            break
+        }
+    }
+    let raw: f32 = 0.5 + sanity.to_f32() / 100.0
+    let heads = raw.clamp(0.05, 0.95)
+    let four = chance_at(data.identities[who.to_u64()], check, 0, bonus, heads)
+    let three = chance_at(data.identities[who.to_u64()], check, 1, bonus, heads)
+    if three < four { three } else { four }
+}
+
+/// 한 동기화에서 이길 확률. 같은 스킬이면 뒤의 것이다.
+priv fn chance_at(who: guide.data.Identity, check: guide.data.Check, uptie: u64, bonus: i32, heads: f32) -> f32 {
+    let some = false
+    let top: f32 = 0.0
+    let top_most: i32 = 0
+    let result: f32 = 0.0
+    for i in 0..who.skills.len() {
+        let c: guide.data.Coins = who.skills[i].coins[uptie]
+        let need: i32 = if check.sins.contains(who.skills[i].sin) { check.need.to_i32() } else { check.other.to_i32() }
+        let odds = at_least(c, need, heads)
+        let high = most(c)
+        if !some || odds > top || (odds == top && high >= top_most) {
+            some = true
+            top = odds
+            top_most = high
+            result = at_least(c, need - bonus, heads)
+        }
+    }
+    result
+}
+
+/// 낼 수 있는 가장 높은 값.
+pub fn most(c: guide.data.Coins) -> i32 {
+    let all_heads: i32 = c.coin.to_i32() * c.count.to_i32()
+    c.base.to_i32() + (if all_heads > 0 { all_heads } else { 0 })
+}
+
+/// 코인을 다 던져 `need` 이상이 나올 확률.
+priv fn at_least(c: guide.data.Coins, need: i32, heads: f32) -> f32 {
+    let n: u64 = c.count.to_u64()
+    let chances: f32 = 1.0
+    let sum: f32 = 0.0
+    for k in 0..=n {
+        if c.base.to_i32() + k.to_i32() * c.coin.to_i32() >= need {
+            sum += chances * power(heads, k) * power(1.0 - heads, n - k)
+        }
+        chances = chances * (n - k).to_f32() / (k + 1).to_f32()
+    }
+    if sum < 1.0 { sum } else { 1.0 }
+}
+
+/// Rust의 `powi`와 같은 차례로 곱한다. 끝자리까지 같아야 반올림이 같다.
+priv fn power(base: f32, by: u64) -> f32 {
+    let x: f32 = base
+    let left: u64 = by
+    let out: f32 = 1.0
+    while left > 0 {
+        if left % 2 == 1 { out = out * x }
+        left = left / 2
+        x = x * x
+    }
+    out
+}
+
+/// `나태·탐식 12`
+priv fn check_text(check: guide.data.Check) -> str {
+    let out = ""
+    for i in 0..check.sins.len() {
+        if i > 0 { out.push("·") }
+        out.push(check.sins[i].name())
+    }
+    out.push(" ${check.need}")
+    out
+}
+
+/// 띠와 패널에 적을 판정 한 줄. 판정이 없으면 `None`.
+pub fn line(data: guide.data.Data, team: Team, choice: guide.data.Choice, told: Case) -> Option<str> {
+    if choice.check is .Some(check) { return .Some(check_line(data, team, check, told)) }
+    .None
+}
+
+priv fn check_line(data: guide.data.Data, team: Team, check: guide.data.Check, told: Case) -> str {
+    let out = "판정 ${check_text(check)}"
+    let certain = false
+    if told.odds is .Some(o) {
+        certain = o.low == 100
+        if o.high == 0 {
+            out.push(" · 이길 인격 없음")
+        } else {
+            out.push(" · ${data.identities[o.who.to_u64()].name()} ${o}")
+        }
+    } else if team.members.is_empty() {
+        out.push(" · 편성 모름")
+    }
+    if told.lose is .Some(lose) {
+        if !certain {
+            if lose == told.win { out.push(" · 져도 같음") } else { out.push(" · 지면 ${lose}") }
+        }
+    }
+    out
+}
+
+/// 결과 글대로 되면 내 편성이 잃는 것.
+pub fn harm(data: guide.data.Data, team: Team, text: str) -> Harm {
+    outcome(data, team, text).1
+}
+
+/// 앞의 효과가 같은 사람에게 걸리면 군더더기인 말을 뗀다.
+/// 「전원 체력 +20%, 전원 정신력 +10」의 둘째 「전원」이 그렇다.
+priv fn without_repeat(before: str, move line: str, who: str) -> str {
+    if !before.starts_with(who) || before.ends_with("사망") || !line.starts_with(who) { return line }
+    let rest = line[who.len()..].clone()
+    if rest == "사망" { return line }
+    rest
+}
+
+/// 결과 글을 짧게 줄이고, 내 편성이 잃는 것을 본다.
+priv fn outcome(data: guide.data.Data, team: Team, text: str) -> (str, Harm) {
+    let short: Vec<str> = []
+    let worst = Harm.None
+    let fight = false
+    for part in text.split(" / ") {
+        if part.is_empty() { continue }
+        if part.ends_with("전투 발생") {
+            fight = true
+            if Harm.Fight > worst { worst = Harm.Fight }
+            continue
+        }
+        let (line, hurt) = effect(part)
+        if lacking(data, team, part) is .Some(count) {
+            if count == 0 {
+                hurt = Harm.None
+                line.push("(해당 없음)")
+            } else {
+                line.push("(${count}명)")
+            }
+        }
+        if hurt > worst { worst = hurt }
+        if short.len() > 0 {
+            line = without_repeat(short[short.len() - 1], move line, "전원 ")
+            line = without_repeat(short[short.len() - 1], move line, "고른 인격 ")
+        }
+        short.push(move line)
+    }
+    let joined = std.text.join(short, ", ")
+    if fight {
+        joined = if joined.is_empty() { "전투" } else { "전투 이기면 ${joined}" }
+    }
+    (joined, worst)
+}
+
+/// 「○○ 속성 죄를 보유하지 않은」 것에 걸리는 편성 인원. 그런 말이 없거나 편성을 모르면 `None`.
+priv fn lacking(data: guide.data.Data, team: Team, part: str) -> Option<u64> {
+    let mark = "보유하지 않은"
+    let .Some(at) = (try part.rfind(mark)).ok() else { return .None }
+    let before: view str = part[0..at]
+    let after: view str = part[at + mark.len()..]
+    if team.members.is_empty() || !after.contains("피해") { return .None }
+    let count: u64 = 0
+    for m in team.members {
+        for i in 0..SINS.len() {
+            if before.contains(SINS[i].name()) && !has_sin(data.identities[m.0.to_u64()], SINS[i]) {
+                count += 1
+                break
+            }
+        }
+    }
+    .Some(count)
+}
+
+priv fn has_sin(who: guide.data.Identity, sin: guide.data.Sin) -> bool {
+    for i in 0..who.skills.len() {
+        if who.skills[i].sin == sin { return true }
+    }
+    false
+}
+
+/// 긴 말과 줄인 말. 앞의 것부터 차례로 바꾼다.
+priv const SHORTER: [(str, str); 16] = [
+    (" 속성 죄를 보유하지 않은,", "·"),
+    (" 속성 죄를 보유하지 않은 모든 아군", " 없는 인격"),
+    (" 속성 죄를 보유하지 않은", " 없는"),
+    (" 속성 공격 스킬을 보유하지 않은 모든 아군", " 스킬 없는 인격"),
+    (" 속성 공격 스킬을 보유하지 않은", " 스킬 없는"),
+    (" 속성 죄를 보유한 모든 아군", " 있는 인격"),
+    (" 속성 죄를 보유한", " 있는"),
+    ("선택한 인격", "고른 인격"),
+    ("선택한 아군", "고른 인격"),
+    ("선택한 수감자", "고른 인격"),
+    ("모든 아군", "전원"),
+    ("편성한 모든 인격", "전원"),
+    ("이전 효과들의 영향을 받지 않은 아군", "나머지"),
+    ("최대 체력의 ", ""),
+    ("체력, 정신력", "체력·정신력"),
+    ("· ", "·"),
+]
+
+/// 효과 하나를 줄인 글과 손해.
+priv fn effect(part: str) -> (str, Harm) {
+    if part.starts_with("아무 일도") { return ("아무 일 없음", Harm.None) }
+    let text = part.strip_prefix("전투 승리 시, ") ?? part.clone()
+    if text.starts_with("기프트 ") {
+        let gift = text.strip_prefix("기프트 ") ?? ""
+        return (gained(gift), Harm.None)
+    }
+    if !text.contains("만큼") {
+        let got = gained(text)
+        if got != text { return (got, Harm.None) }
+    }
+    if text.starts_with("코스트 ") {
+        let cost = text.strip_prefix("코스트 ") ?? ""
+        if cost.ends_with(" 획득") {
+            let n = cost.strip_suffix(" 획득") ?? ""
+            return ("코스트 +${n}", Harm.None)
+        }
+        if cost.ends_with(" 소멸") {
+            let n = cost.strip_suffix(" 소멸") ?? ""
+            return ("코스트 -${n}", Harm.Small)
+        }
+        return (text, Harm.None)
+    }
+    for i in 0..SHORTER.len() { text = text.replace(SHORTER[i].0, SHORTER[i].1) }
+    let hurt = Harm.None
+    if text.contains("100%만큼 체력 피해") {
+        text = text.replace("100%만큼 체력 피해", "사망")
+        hurt = Harm.Death
+    } else if text.contains("피해") {
+        hurt = Harm.Hurt
+    } else if text.contains(" -") || text.contains("잃음") {
+        hurt = Harm.Small
+    }
+    (signed(text), hurt)
+}
+
+/// `옭아맨 타래 획득` → `옭아맨 타래`, `포장용 끈 획득[50%]` → `포장용 끈(50%)`
+priv fn gained(text: str) -> str {
+    let mark = " 획득"
+    let .Some(at) = (try text.find(mark)).ok() else { return text.clone() }
+    let what: view str = text[0..at]
+    let odds: str = text[at + mark.len()..].clone()
+    if odds.is_empty() && !what.contains("코스트") { return what.to_owned() }
+    if odds.starts_with("[") {
+        let bare: str = odds.trim_matches("[]")
+        return "${what}(${bare})"
+    }
+    text.clone()
+}
+
+/// `10만큼 정신력 피해` → `정신력 -10`, `회복`은 `+`.
+priv fn signed(text: str) -> str {
+    let out: Vec<str> = []
+    for p in text.split(", ") { out.push(signed_one(p)) }
+    std.text.join(out, ", ")
+}
+
+priv fn signed_one(p: str) -> str {
+    let mark = "만큼 "
+    let .Some(cut) = (try p.find(mark)).ok() else { return p.clone() }
+    let before: view str = p[0..cut]
+    let after: view str = p[cut + mark.len()..]
+    let at: u64 = 0
+    if (try before.rfind(" ")).ok() is .Some(space) { at = space + 1 }
+    let head: view str = before[0..at]
+    let number: view str = before[at..]
+    // 숫자 뒤에는 `%`만 올 수 있다.
+    let digits: u64 = 0
+    while digits < number.len() && std.text.is_ascii_digit(number.byte(digits)) { digits += 1 }
+    if digits == 0 { return p.clone() }
+    for i in digits..number.len() {
+        if number.byte(i) != '%' { return p.clone() }
+    }
+    if after.ends_with(" 피해") {
+        let stat = after.strip_suffix(" 피해") ?? ""
+        return "${head}${stat} -${number}"
+    }
+    if after.ends_with(" 회복") {
+        let stat = after.strip_suffix(" 회복") ?? ""
+        return "${head}${stat} +${number}"
+    }
+    p.clone()
+}

@@ -1,0 +1,214 @@
+/// 테마팩을 카드 그림으로 알아본다. 이름 글씨는 팩마다 색도 장식도 달라 글자 읽기(OCR)가 자주
+/// 놓치지만, 그림은 팩마다 다르다. 그림이 거의 같은 팩(4호선 두 구간 등)은 후보만 좁혀 준다.
+///
+/// 무늬(`data/cards.bin`)는 `limbus-guide` 스킬의 `scripts/pack_cards.py`가 만든다.
+namespace vision.card
+
+priv const WIDE: u64 = 16
+priv const TALL: u64 = 28
+/// 파일에 든 카드 그림 하나의 크기.
+priv const SIZE: u64 = WIDE * TALL * 3
+/// 비교하는 값의 수: 가리지 않은 269칸의 세 색. 아래 배열 길이 `807`과 같다.
+priv const VALUES: u64 = 269 * 3
+
+/// 카드 자리의 (너비, 높이, 매달린 데서 가운데까지). 고르는 화면의 기준 픽셀.
+priv const PLAIN: (f32, f32, f32) = (363.0, 671.0, 339.0)
+/// 익스트림 팩의 빨간 틀.
+priv const FRAMED: (f32, f32, f32) = (379.0, 707.0, 337.0)
+
+/// 카드가 매달려 흔들리는 각도 0, ±0.03, ±0.06, ±0.09, ±0.12 라디안의 (sin, cos).
+/// 수학 라이브러리마다 끝자리가 다를 수 있어 f32로 반올림한 값을 적어 둔다.
+priv const TILTS: [(f32, f32); 9] = [
+    (0.0, 1.0),
+    (-0.0299955, 0.99955004),
+    (0.0299955, 0.99955004),
+    (-0.059964005, 0.99820054),
+    (0.059964005, 0.99820054),
+    (-0.08987855, 0.9959527),
+    (0.08987855, 0.9959527),
+    (-0.119712204, 0.99280864),
+    (0.119712204, 0.99280864),
+]
+
+/// 비교하는 칸들. 돋보기 단추와 이름, 비닐의 위아래 끝은 뺐다.
+priv const SEEN: [u64; 269] = seen_cells()
+
+priv fn seen_cells() -> [u64; 269] {
+    let cells: [u64; 269] = [0u64; 269]
+    let n: u64 = 0
+    for i in 0u64..448 {
+        let u: f32 = (i % WIDE).to_f32() / 16.0
+        let v: f32 = (i / WIDE).to_f32() / 28.0
+        let covered: bool = (u > 0.55 && v < 0.22) || (v >= 0.74 && v < 0.93) || v < 0.05 || v >= 0.95
+        if !covered {
+            cells[n] = i
+            n += 1
+        }
+    }
+    cells
+}
+
+/// 아는 카드들. 같은 번째끼리 한 카드이고, 무늬는 카드마다 `VALUES`개씩 이어 붙였다.
+pub struct Cards {
+    pub ids: Vec<u16>,
+    pub extremes: Vec<bool>,
+    pub patterns: Vec<f32>,
+}
+
+/// 닮은 카드. 가장 닮은 것부터.
+pub struct Alike {
+    pub ranked: Vec<(f32, u16)>,
+    /// 익스트림 팩의 빨간 틀을 두른 카드인지. 이름이 더 아래에 있다.
+    pub extreme: bool,
+}
+
+/// 그림만으로 어느 팩인지 확실한지. 다른 카드와 잘못 맞은 것은 0.76까지 나왔다.
+pub fn Alike.sure(a: Alike) -> Option<u16> {
+    if a.ranked.len() == 0 { return .None }
+    let (score, id) = a.ranked[0]
+    let next: f32 = if a.ranked.len() > 1 { a.ranked[1].0 } else { 0.0 }
+    if score >= 0.8 && score - next >= 0.08 { .Some(id) } else { .None }
+}
+
+/// 그림이 거의 같은 팩들. 이름은 이 중에서만 찾는다.
+pub fn Alike.family(a: Alike) -> Option<Vec<u16>> {
+    if a.ranked.len() == 0 { return .None }
+    let best: f32 = a.ranked[0].0
+    if !(best >= 0.88) { return .None }
+    let ids: Vec<u16> = []
+    for (score, id) in a.ranked {
+        if !(best - score < 0.08) { break }
+        ids.push(id)
+    }
+    .Some(ids)
+}
+
+/// 평균을 0, 크기를 1로 맞춘다. 곱해서 더하면 얼마나 닮았는지가 된다.
+pub fn level(mut values: [f32]) {
+    let sum: f32 = 0.0
+    for v in values { sum += v }
+    let mean: f32 = sum / values.len().to_f32()
+    let square: f32 = 0.0
+    for i in 0..values.len() {
+        let v: f32 = values[i] - mean
+        values[i] = v
+        square += v * v
+    }
+    let size: f32 = std.f32.max(square.sqrt(), 0.001)
+    for i in 0..values.len() { values[i] = values[i] / size }
+}
+
+/// 차례대로 곱해서 더한다. 더하는 차례가 바뀌면 점수가 달라지므로 묶어서 셈하지 않는다.
+pub fn product(a: [f32], b: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..std.num.min<u64>(a.len(), b.len()) { sum += a[i] * b[i] }
+    sum
+}
+
+/// `data/cards.bin`의 내용을 받는다. `id`는 팩 이름을 번호로 바꾼다. 모르는 이름의 카드는 버린다.
+/// 파일이 깨졌으면 `None`.
+pub fn Cards.parse(bytes: [u8], id: str -> Option<u16>) -> Option<Cards> {
+    let ids: Vec<u16> = []
+    let extremes: Vec<bool> = []
+    let patterns: Vec<f32> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let name_end: u64 = at + 1 + bytes[at].to_u64()
+        let start: u64 = name_end + 1
+        if start + SIZE > bytes.len() { return .None }
+        let .Some(name) = (try std.text.from_utf8_slice(bytes[at + 1..name_end])).ok() else { return .None }
+        at = start + SIZE
+        let .Some(found) = id(name) else { continue }
+        ids.push(found)
+        extremes.push(bytes[name_end] == 1)
+        let from: u64 = patterns.len()
+        for cell in SEEN {
+            for c in 0u64..3 { patterns.push(bytes[start + cell * 3 + c].to_f32()) }
+        }
+        let pattern: [f32] = patterns.slice_mut(from, from + VALUES)
+        level(mut pattern)
+    }
+    .Some(Cards { ids: move ids, extremes: move extremes, patterns: move patterns })
+}
+
+/// `hook`(창 픽셀)에 매달린 카드가 어느 팩인지 본다. `scale`은 고르는 화면의 기준 크기에
+/// 곱할 배율.
+pub fn Cards.find(cards: Cards, frame: vision.frame.Frame, hook: (f32, f32), scale: f32) -> Alike {
+    let count: u64 = cards.ids.len()
+    let ranked: Vec<(f32, u16)> = Vec.with_capacity<(f32, u16)>(count)
+    for i in 0..count { ranked.push((-1.0, cards.ids[i])) }
+    let known: [f32] = cards.patterns
+    let seen: [f32; 807] = [0.0f32; 807]
+    for extreme in [false, true] {
+        let shape: (f32, f32, f32) = if extreme { FRAMED } else { PLAIN }
+        for tilt in TILTS {
+            for lift in [-6.0f32, 0.0, 6.0] {
+                sample(frame, hook, scale, shape, tilt, lift, mut seen)
+                for i in 0..count {
+                    if cards.extremes[i] != extreme { continue }
+                    let score: f32 = product(seen, known[i * VALUES..(i + 1) * VALUES])
+                    if score > ranked[i].0 { ranked[i] = (score, cards.ids[i]) }
+                }
+            }
+        }
+    }
+    let lead: u64 = 0
+    for i in 0..count {
+        if ranked[i].0 > ranked[lead].0 { lead = i }
+    }
+    let framed: bool = count > 0 && ranked[lead].0 > 0.5 && cards.extremes[lead]
+    ranked.sort_by { a, b => std.Ord.cmp(b.0, a.0) }
+    Alike { ranked: move ranked, extreme: framed }
+}
+
+/// 매달린 카드에서 칸마다 가로세로 세 점씩 더한 색을 `values`에 담고 고르게 맞춘다.
+priv fn sample(
+    frame: vision.frame.Frame,
+    hook: (f32, f32),
+    scale: f32,
+    shape: (f32, f32, f32),
+    tilt: (f32, f32),
+    lift: f32,
+    mut values: [f32],
+) {
+    let (hx, hy) = hook
+    let (wide, tall, drop) = shape
+    let (sin, cos) = tilt
+    let last_x: f32 = frame.width.to_f32() - 1.0
+    let last_y: f32 = frame.height.to_f32() - 1.0
+    let width: u64 = frame.width.to_u64()
+    let px: [u8] = frame.pixels
+    let xs: [f32; 48] = [0.0f32; 48]
+    for i in 0u64..48 {
+        let part: f32 = ((i / 3).to_f32() + ((i % 3).to_f32() + 0.5) / 3.0) / 16.0 - 0.5
+        xs[i] = part * wide * scale
+    }
+    let ys: [f32; 84] = [0.0f32; 84]
+    for i in 0u64..84 {
+        let part: f32 = ((i / 3).to_f32() + ((i % 3).to_f32() + 0.5) / 3.0) / 28.0 - 0.5
+        ys[i] = (part * tall + drop + lift) * scale
+    }
+    for k in 0u64..269 {
+        let column: u64 = SEEN[k] % WIDE * 3
+        let row: u64 = SEEN[k] / WIDE * 3
+        let r: f32 = 0.0
+        let g: f32 = 0.0
+        let b: f32 = 0.0
+        for dy in 0u64..3 {
+            let y: f32 = ys[row + dy]
+            for dx in 0u64..3 {
+                let x: f32 = xs[column + dx]
+                let sx: u64 = std.f32.clamp(hx + x * cos - y * sin, 0.0, last_x).to_u64()
+                let sy: u64 = std.f32.clamp(hy + x * sin + y * cos, 0.0, last_y).to_u64()
+                let at: u64 = (sy * width + sx) * 4
+                r += px[at + 2].to_f32()
+                g += px[at + 1].to_f32()
+                b += px[at].to_f32()
+            }
+        }
+        values[k * 3] = r
+        values[k * 3 + 1] = g
+        values[k * 3 + 2] = b
+    }
+    level(mut values)
+}

@@ -1,0 +1,82 @@
+namespace vision.digits
+
+/// 게임 화면에서 옮긴 32.
+priv const THIRTY_TWO: str = """
+    ..#########......#########..
+    ..##########.....##########.
+    .###########....###########.
+    .###########....###########.
+    .####....###....####....###.
+    .####....###....####....###.
+    .##......###....###.....###.
+    .........###....#.......###.
+    ........####............###.
+    .....#######............###.
+    .....#######..........#####.
+    .....######.........#######.
+    .....#######......########..
+    .........###.....#######....
+    .........###.....#####......
+    .........###....#####.......
+    .........###....####........
+    .........###....####........
+    .........###....####........
+    ...##....###....####........
+    .####....###....####........
+    .####....###....####........
+    .###########....###########.
+    .###########....###########.
+    ..##########....###########.
+    ...#######.......##########.
+    """
+
+/// `ink`는 획의 빨간빛이고, `green`이면 초록빛도 같게 한다.
+priv fn picture(rows: Vec<str>, ink: u8, green: bool) -> vision.frame.Frame {
+    let pixels: Vec<u8> = []
+    for row in rows {
+        for i in 0..row.len() {
+            let red: u8 = if row.byte(i) == '#' { ink } else { 30 }
+            pixels.push(160)
+            pixels.push(if green { red } else { 90 })
+            pixels.push(red)
+            pixels.push(255)
+        }
+    }
+    vision.frame.Frame { width: rows[0].len().to_u32(), height: rows.len().to_u32(), pixels: move pixels }
+}
+
+test "numbers are read by shape" {
+    let big = picture(THIRTY_TWO.lines(), 200, false)
+    assert (read(big) ?? 0) == 32
+    // 창이 반으로 작아도 읽는다.
+    let whole = vision.frame.Area.new(0, 0, big.width.to_i32(), big.height.to_i32())
+    assert (read(big.crop(whole, 0.6)) ?? 0) == 32
+}
+
+/// `(x0, x1, y0, y1)` 네모들을 칠한 70×62 그림.
+priv fn blocks(marks: [(u64, u64, u64, u64)]) -> Vec<str> {
+    let rows: Vec<str> = []
+    for y in 0u64..62 {
+        let row: str = ""
+        for x in 0u64..70 {
+            let ink: bool = false
+            for (x0, x1, y0, y1) in marks {
+                if x >= x0 && x < x1 && y >= y0 && y < y1 { ink = true }
+            }
+            row.push(if ink { "#" } else { "." })
+        }
+        rows.push(move row)
+    }
+    rows
+}
+
+// 3440×1440에서 가로획이 칸 높이의 12분의 1도 안 되는 "+1".
+test "a thin plus is not a one" {
+    let rows = blocks([(12, 18, 21, 49), (2, 28, 33, 38), (36, 42, 12, 52), (31, 36, 13, 20)])
+    assert (plus(picture(rows, 200, true)) ?? 0) == 1
+}
+
+test "shapeless blots are not numbers" {
+    assert read(picture(["####", "####", "####"], 200, false)).is_none()
+    assert read(picture(THIRTY_TWO.replace(".", "#").lines(), 200, false)).is_none()
+}

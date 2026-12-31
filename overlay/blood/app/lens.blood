@@ -1,0 +1,308 @@
+/// 본 창의 유리. 뒤 화면을 고르게 흐리고, 가장자리만 얕게 휘게 하고, 위쪽에서 빛을 받는다.
+///
+/// 뒤 화면은 처음부터 4분의 1 크기로 받는다. 많이 흐리므로 그 크기면 넉넉하고, 메모리와 계산이
+/// 16분의 1이다. 휘는 정도는 가장자리 점만 적어 둔다. 안쪽은 어디나 같아서 적을 것이 없다.
+/// 창이나 Windows를 모르므로 어디서든 시험할 수 있다.
+namespace app.lens
+
+/// 뒤 화면을 이만큼 줄여서 받는다.
+pub const SHRINK: i32 = 4
+
+/// 유리판 하나 (픽셀).
+@derive(Copy)
+pub struct Pane {
+    pub area: win.paint.Rect
+    pub radius: f32
+}
+
+/// 가장자리의 점 하나. 옮김은 8분의 1픽셀 단위다.
+@derive(Copy)
+struct Edge {
+    dx: i16
+    dy: i16
+    /// 덜 흐린 그림을 섞는 정도.
+    clear: u8
+    light: u8
+    cover: u8
+}
+
+/// 한 줄에서 이어지는 점들. `edge`가 `INSIDE`면 판 안쪽이고, 아니면 `edges`의 시작 자리다.
+@derive(Copy)
+struct Run {
+    from: u32
+    to: u32
+    edge: u32
+}
+
+const INSIDE: u32 = 0xFFFF_FFFF
+
+pub struct Lens {
+    width: u64
+    height: u64
+    /// 줄인 크기.
+    small_w: u64
+    small_h: u64
+    blur: u64
+    /// 줄마다 `runs`의 어디부터인지. 마지막 칸은 끝이다.
+    rows: Vec<u32>
+    runs: Vec<Run>
+    edges: Vec<Edge>
+    clear: Vec<u32>
+    soft: Vec<u32>
+    spare: Vec<u32>
+    print: u64
+}
+
+/// 뒤 화면을 받을 그림판의 크기.
+pub fn small(size: (i32, i32)) -> (i32, i32) {
+    ((size.0 + SHRINK - 1) / SHRINK, (size.1 + SHRINK - 1) / SHRINK)
+}
+
+/// 둥근 네모의 가장자리에서 얼마나 안쪽인지와, 바깥을 가리키는 방향. 바깥이면 음수다.
+pub fn depth(area: win.paint.Rect, radius: f32, x: f32, y: f32) -> (f32, f32, f32) {
+    let hw = area.w / 2.0
+    let hh = area.h / 2.0
+    let px = x - area.x - hw
+    let py = y - area.y - hh
+    let r = radius.min(hw).min(hh)
+    let qx = px.abs() - (hw - r)
+    let qy = py.abs() - (hh - r)
+    let sx: f32 = if px < 0.0 { -1.0 } else { 1.0 }
+    let sy: f32 = if py < 0.0 { -1.0 } else { 1.0 }
+    if qx > 0.0 && qy > 0.0 {
+        let far = (qx * qx + qy * qy).sqrt().max(0.001)
+        (r - far, sx * qx / far, sy * qy / far)
+    } else if qx > qy {
+        (r - qx, sx, 0.0)
+    } else {
+        (r - qy, 0.0, sy)
+    }
+}
+
+/// 왼쪽 위에서 오는 빛을 얼마나 마주 보는지. 맞은편은 옅게 되비친다.
+pub fn facing(nx: f32, ny: f32) -> f32 {
+    let toward = nx * -0.5 + ny * -0.866
+    if toward > 0.0 { toward * toward } else { toward * toward * 0.35 }
+}
+
+fn bend(p: Pane, x: f32, y: f32, scale: f32) -> Option<Edge> {
+    let (d, nx, ny) = depth(p.area, p.radius, x, y)
+    if d <= -0.5 { return .None }
+    let band: f32 = 14.0 * scale
+    let t = std.f32.clamp(1.0 - d / band, 0.0, 1.0)
+    let cover = (std.f32.clamp(d + 0.5, 0.0, 1.0) * 255.0).to_u8()
+    // 원호 단면. 안쪽에서는 거의 안 휘고 끝에서만 휜다.
+    let push = (1.0 - (1.0 - t * t).max(0.0).sqrt()) * band * 0.55
+    let line = std.f32.clamp(1.0 - d / (1.25 * scale), 0.0, 1.0)
+    let key = facing(nx, ny)
+    let light = line * (16.0 + 92.0 * key) + t * t * t * 12.0 * key
+    .Some(Edge {
+        dx: (-nx * push * 8.0).round().to_i16(),
+        dy: (-ny * push * 8.0).round().to_i16(),
+        clear: (t * t * 150.0).to_u8(),
+        light: light.min(255.0).to_u8(),
+        cover,
+    })
+}
+
+/// `panes` 밖은 뚫려 있다. `scale`은 글자 배율이다.
+pub fn Lens.new(size: (i32, i32), scale: f32, panes: [Pane]) -> Lens {
+    let width = std.num.max(size.0, 1).to_u64()
+    let height = std.num.max(size.1, 1).to_u64()
+    let (sw, sh) = small((width.to_i32(), height.to_i32()))
+    let small_w = sw.to_u64()
+    let small_h = sh.to_u64()
+    let rows: Vec<u32> = Vec.with_capacity(height + 1)
+    let runs: Vec<Run> = []
+    let edges: Vec<Edge> = []
+    let band: f32 = 14.0 * scale
+    for y in 0..height {
+        rows.push(runs.len().to_u32())
+        let fy = y.to_f32() + 0.5
+        for p in panes {
+            if fy < p.area.y - 0.5 || fy > p.area.y + p.area.h + 0.5 { continue }
+            let first = (p.area.x - 1.0).max(0.0).to_u64()
+            let last = std.num.min((p.area.x + p.area.w + 1.0).max(0.0).to_u64(), width)
+            let x = first
+            while x < last {
+                let fx = x.to_f32() + 0.5
+                let (d, _, _) = depth(p.area, p.radius, fx, fy)
+                if d >= band {
+                    // 이 줄의 안쪽은 좌우가 같다. 오른쪽 끝까지 한 번에 건너뛴다.
+                    let mirrored = 2.0 * p.area.x + p.area.w - fx
+                    let to = std.num.min(std.num.max((mirrored + 0.5).to_u64(), x + 1), last)
+                    runs.push(Run { from: x.to_u32(), to: to.to_u32(), edge: INSIDE })
+                    x = to
+                    continue
+                }
+                let start = x
+                let at = edges.len().to_u32()
+                while x < last {
+                    let gx = x.to_f32() + 0.5
+                    let (deep, _, _) = depth(p.area, p.radius, gx, fy)
+                    if deep >= band { break }
+                    if bend(p, gx, fy, scale) is .Some(e) {
+                        edges.push(e)
+                    } else {
+                        edges.push(Edge { dx: 0, dy: 0, clear: 0, light: 0, cover: 0 })
+                    }
+                    x += 1
+                }
+                runs.push(Run { from: start.to_u32(), to: x.to_u32(), edge: at })
+            }
+        }
+    }
+    rows.push(runs.len().to_u32())
+    let count = small_w * small_h
+    Lens {
+        width, height, small_w, small_h,
+        blur: (3.0 * scale).round().max(1.0).to_u64(),
+        rows, runs, edges,
+        clear: Vec.filled(count, 0),
+        soft: Vec.filled(count, 0),
+        spare: Vec.filled(count, 0),
+        print: 0,
+    }
+}
+
+pub fn Lens.fits(l: Lens, size: (i32, i32)) -> bool {
+    l.width == size.0.to_u64() && l.height == size.1.to_u64()
+}
+
+/// 흰 글씨가 읽히게 어둡게 누른다. 색은 조금 남긴다.
+fn tone(v: i32) -> u32 {
+    (12 + v * 87 / 256).to_u32()
+}
+
+/// 4분의 1로 줄인 뒤 화면(BGRA)을 받는다. 지난번과 같으면 거짓.
+@overflow(wrap)
+pub fn Lens.look(mut l: Lens, screen: [u32]) -> bool {
+    let count = l.clear.len()
+    if screen.len() != count { return false }
+    let print: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..count {
+        let p = screen[i]
+        let b = (p & 255).to_i32()
+        let g = (p >> 8 & 255).to_i32()
+        let r = (p >> 16 & 255).to_i32()
+        // 흐리면 색이 죽는다. 미리 조금 진하게 한다.
+        let grey = (b + 6 * g + 3 * r) / 10
+        let vb = std.num.clamp(grey + (b - grey) * 5 / 4, 0, 255)
+        let vg = std.num.clamp(grey + (g - grey) * 5 / 4, 0, 255)
+        let vr = std.num.clamp(grey + (r - grey) * 5 / 4, 0, 255)
+        let c = tone(vb) | tone(vg) << 8 | tone(vr) << 16
+        l.clear[i] = c
+        print = (print ^ c.to_u64()) * 0x0100_0000_01b3
+    }
+    if print == l.print { return false }
+    l.print = print
+    for i in 0..count { l.soft[i] = l.clear[i] }
+    for _ in 0..3u64 {
+        blur_and_turn(l.soft, mut l.spare, l.small_w, l.small_h, l.blur)
+        blur_and_turn(l.spare, mut l.soft, l.small_h, l.small_w, l.blur)
+    }
+    true
+}
+
+/// 가로로 `r`칸씩 평균 내고, 가로세로를 바꿔 `to`에 쓴다.
+@overflow(wrap)
+pub fn blur_and_turn(from: [u32], mut to: [u32], w: u64, h: u64, r: u64) {
+    let count = (2 * r + 1).to_u32()
+    let half = count / 2
+    for y in 0..h {
+        let row = y * w
+        let first = from[row]
+        let b: u32 = (first & 255) * r.to_u32()
+        let g: u32 = (first >> 8 & 255) * r.to_u32()
+        let d: u32 = (first >> 16 & 255) * r.to_u32()
+        for x in 0..(r + 1) {
+            let c = from[row + std.num.min(x, w - 1)]
+            b += c & 255
+            g += c >> 8 & 255
+            d += c >> 16 & 255
+        }
+        for x in 0..w {
+            to[x * h + y] = (b + half) / count | (g + half) / count << 8 | (d + half) / count << 16
+            let new = from[row + std.num.min(x + r + 1, w - 1)]
+            let old = from[row + (if x > r { x - r } else { 0 })]
+            b = b + (new & 255) - (old & 255)
+            g = g + (new >> 8 & 255) - (old >> 8 & 255)
+            d = d + (new >> 16 & 255) - (old >> 16 & 255)
+        }
+    }
+}
+
+/// 네 값을 한꺼번에 `by`/256배 한다.
+@inline
+@overflow(wrap)
+fn scaled(c: u32, by: u32) -> u32 {
+    ((c & 0x00FF_00FF) * by >> 8 & 0x00FF_00FF) | ((c >> 8 & 0x00FF_00FF) * by & 0xFF00_FF00)
+}
+
+/// 두 색을 섞는다. `grain`(0~255)은 내림할 때 버리는 몫이라, 점마다 다르게 주면 넓은 면에
+/// 띠가 안 보인다.
+@inline
+@overflow(wrap)
+fn mix(a: u32, b: u32, by: u32, grain: u32) -> u32 {
+    let g = grain * 0x0001_0001
+    let low = (a & 0x00FF_00FF) * (256 - by) + (b & 0x00FF_00FF) * by + g
+    let high = (a >> 8 & 0x00FF_00FF) * (256 - by) + (b >> 8 & 0x00FF_00FF) * by + g
+    (low >> 8 & 0x00FF_00FF) | (high & 0xFF00_FF00)
+}
+
+/// 줄인 그림에서 두 줄 사이의 값. `x`, `y`는 256분의 1칸 단위다.
+@inline
+@overflow(wrap)
+fn sample(from: [u32], w: u64, h: u64, x: i32, y: i32, grain: u32) -> u32 {
+    let cx = std.num.clamp(x, 0, (w.to_i32() - 1) * 256).to_u32()
+    let cy = std.num.clamp(y, 0, (h.to_i32() - 1) * 256).to_u32()
+    let x0 = (cx >> 8).to_u64()
+    let y0 = (cy >> 8).to_u64()
+    let x1 = std.num.min(x0 + 1, w - 1)
+    let y1 = std.num.min(y0 + 1, h - 1)
+    let top = mix(from[y0 * w + x0], from[y0 * w + x1], cx & 255, 128)
+    let bottom = mix(from[y1 * w + x0], from[y1 * w + x1], cx & 255, 128)
+    mix(top, bottom, cy & 255, grain)
+}
+
+const GRAIN: [u32; 16] = [8, 136, 40, 168, 200, 72, 232, 104, 56, 184, 24, 152, 248, 120, 216, 88]
+
+/// `y`번째 줄에서 유리 위에 `over`(곱해 둔 BGRA)를 얹어 `out`에 쓴다. 판 밖은 비운다.
+@overflow(wrap)
+pub fn Lens.row(l: Lens, y: u64, over: [u32], mut out: [u32]) {
+    for x in 0..l.width { out[x] = 0 }
+    let sy = y.to_i32() * 64 - 96
+    let grain_row = (y & 3) * 4
+    for i in l.rows[y].to_u64()..l.rows[y + 1].to_u64() {
+        let run = l.runs[i]
+        let from = run.from.to_u64()
+        let to = run.to.to_u64()
+        for x in from..to {
+            let top = over[x]
+            let see = 255 - (top >> 24)
+            let grain = GRAIN[grain_row + (x & 3)]
+            let sx = x.to_i32() * 64 - 96
+            if run.edge == INSIDE {
+                if see == 0 {
+                    out[x] = top
+                } else {
+                    let c = sample(l.soft, l.small_w, l.small_h, sx, sy, grain)
+                    out[x] = (top + scaled(c, see + (see >> 7))) | 0xFF00_0000
+                }
+                continue
+            }
+            let e = l.edges[run.edge.to_u64() + x - from]
+            if e.cover == 0 { continue }
+            let ex = sx + e.dx.to_i32() * 8
+            let ey = sy + e.dy.to_i32() * 8
+            let c = sample(l.soft, l.small_w, l.small_h, ex, ey, grain)
+            if e.clear > 0 {
+                c = mix(c, sample(l.clear, l.small_w, l.small_h, ex, ey, 128), e.clear.to_u32(), grain)
+            }
+            if e.light > 0 { c = mix(c, 0x00FF_FFFF, e.light.to_u32(), 128) }
+            let done = (top + scaled(c, see + (see >> 7))) | 0xFF00_0000
+            let cover = e.cover.to_u32()
+            out[x] = scaled(done, cover + (cover >> 7))
+        }
+    }
+}

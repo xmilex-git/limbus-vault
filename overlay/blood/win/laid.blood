@@ -1,0 +1,252 @@
+/// 꾸밈이 섞인 글. 한 번 놓아 두고 여러 번 그린다. 글 사이에 그림 자리를 비워 둘 수 있다.
+///
+/// 색은 그 `Painter`에 매여 있어서, 다른 `Painter`로는 그릴 수 없다. 그리기는 `Painter.laid`.
+namespace win.laid
+
+pub enum Run {
+    Text { text: str, weight: win.paint.Weight, color: win.paint.Color, under: bool, struck: bool }
+    /// 한 변이 이만큼인 빈자리.
+    Gap(f32)
+}
+
+/// `DWRITE_LINE_SPACING`.
+@derive(Copy)
+@repr(C)
+pub struct LineSpacing {
+    pub method: u32
+    pub height: f32
+    pub baseline: f32
+    pub before: f32
+    pub gap: u32
+}
+
+pub struct Laid {
+    /// IDWriteTextLayout
+    pub layout: u64
+    /// 조각마다 글자 위치 (시작, 길이).
+    ranges: Vec<(u32, u32)>
+    /// 다 쓴 너비와 높이.
+    pub size: (f32, f32)
+}
+
+/// 크기 `size`인 글을 너비 `width`에 놓는다. 줄 사이는 보통보다 조금 넓다.
+pub fn Laid.new(mut p: win.paint.Painter, runs: [Run], size: u16, width: f32) -> Laid needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let units: Vec<u16> = []
+    let ranges: Vec<(u32, u32)> = []
+    for i in 0..runs.len() {
+        let start = units.len()
+        match runs[i] {
+            .Text { text, .. } => {
+                let part = std.utf16.utf8_to_utf16(text)
+                for k in 0..part.len() { units.push(part[k]) }
+            }
+            .Gap(_) => units.push(0xFFFC)
+        }
+        ranges.push((start.to_u32(), (units.len() - start).to_u32()))
+    }
+    let len = units.len()
+    units.push(0)
+    let layout = p.new_layout(units, len, win.paint.Font.of(size, .Regular), width.max(1.0), 100_000.0)?
+    errdefer win.com.release(layout)
+    space_out(layout)?
+    for i in 0..runs.len() {
+        let range = win.com.pair(ranges[i].0, ranges[i].1)
+        match runs[i] {
+            .Gap(side) => put_gap(layout, side, range)?
+            .Text { weight, color, under, struck, .. } => dress(p, layout, range, weight, color, under, struck)?
+        }
+    }
+    Laid { layout, ranges, size: win.paint.size_of_layout(layout)? }
+}
+
+priv fn space_out(layout: u64) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let how = LineSpacing {
+        method: win.sys.DWRITE_LINE_SPACING_METHOD_PROPORTIONAL, height: 1.2, baseline: 1.1, before: 0.0, gap: 0,
+    }
+    let newer = win.com.query(layout, win.com.IID_IDWRITE_TEXT_LAYOUT3)?
+    // IDWriteTextLayout3.SetLineSpacing [81]
+    let code = win.com.Com.spacing(win.com.slot(newer, 81), newer, how)
+    win.com.release(newer)
+    win.com.check(code)?
+}
+
+priv fn put_gap(layout: u64, side: f32, range: u64) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let gap = new_gap(side)?
+    // IDWriteTextLayout.SetInlineObject [39]. 놓은 글이 따로 붙잡으므로 우리 것은 바로 놓는다.
+    let code = win.com.Com.h2(win.com.slot(layout, 39), layout, gap, range)
+    win.com.release(gap)
+    win.com.check(code)?
+}
+
+priv fn dress(
+    p: win.paint.Painter, layout: u64, range: u64, weight: win.paint.Weight, color: win.paint.Color, under: bool, struck: bool,
+) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let on: u64 = if under { 1 } else { 0 }
+    let through: u64 = if struck { 1 } else { 0 }
+    // IDWriteTextLayout.SetFontWeight [32], SetUnderline [36], SetStrikethrough [37], SetDrawingEffect [38]
+    win.com.check(win.com.Com.h2(win.com.slot(layout, 32), layout, weight.raw().to_u64(), range))?
+    win.com.check(win.com.Com.h2(win.com.slot(layout, 36), layout, on, range))?
+    win.com.check(win.com.Com.h2(win.com.slot(layout, 37), layout, through, range))?
+    let brush = p.own_brush(color)?
+    let code = win.com.Com.h2(win.com.slot(layout, 38), layout, brush, range)
+    win.com.release(brush)
+    win.com.check(code)?
+}
+
+/// 너비를 바꿔 다시 놓는다.
+pub fn Laid.fit(mut l: Laid, width: f32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    // IDWriteTextLayout.SetMaxWidth [28]
+    let _ = win.com.Com.width(win.com.slot(l.layout, 28), l.layout, width.max(1.0))
+    l.size = win.paint.size_of_layout(l.layout) catch { win.com.Failed { .. } => return }
+}
+
+/// `DWRITE_HIT_TEST_METRICS`는 4바이트짜리 아홉 칸이다. left, top, width, height가 2번부터 온다.
+priv const HIT: u64 = 9
+
+/// `run`번째 조각이 차지한 자리들. 줄이 바뀌면 여럿이다. 왼쪽 위가 (0, 0)이다.
+pub fn Laid.areas(l: Laid, run: u64) -> Vec<win.paint.Rect> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let areas: Vec<win.paint.Rect> = []
+    if run >= l.ranges.len() { return areas }
+    let (start, len) = l.ranges[run]
+    let room: u64 = 8
+    let found: Vec<u32> = Vec.filled<u32>(room * HIT, 0)
+    let count: u32 = 0
+    for _ in 0..2 {
+        // IDWriteTextLayout.HitTestTextRange [66]
+        let code = win.com.Com.hits(
+            win.com.slot(l.layout, 66), l.layout, start.to_u64(), len.to_u64(), 0.0, 0.0,
+            mut found.view_of_mut(), room, mut count,
+        )
+        if code >= 0 { break }
+        // 자리가 모자랐다. 필요한 만큼 늘려 다시 한다.
+        room = count.to_u64()
+        if room == 0 { return areas }
+        found = Vec.filled<u32>(room * HIT, 0)
+    }
+    for i in 0..std.num.min<u64>(count.to_u64(), room) {
+        let at = i * HIT + 2
+        areas.push(win.paint.Rect.new(
+            std.f32.from_bits(found[at]),
+            std.f32.from_bits(found[at + 1]),
+            std.f32.from_bits(found[at + 2]),
+            std.f32.from_bits(found[at + 3]),
+        ))
+    }
+    areas
+}
+
+pub fn Laid.close(move l: Laid) needs { std.Unsafe, win.sys.Win, win.com.Com } { win.com.release(l.layout) }
+
+// 빈자리. DirectWrite가 부르는 IDWriteInlineObject를 직접 만든다.
+//
+// 72바이트 한 덩어리다: 함수 표 주소(8), 붙잡은 수 u32, 한 변 f32, 그 뒤에 함수 표 일곱 칸.
+// 표를 덩어리 안에 두면 따로 살려 둘 전역 메모리가 없다.
+
+priv const GAP_BYTES: u64 = 72
+priv const GAP_COUNT: u64 = 8
+priv const GAP_SIDE: u64 = 12
+priv const GAP_TABLE: u64 = 16
+
+priv fn new_gap(side: f32) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let gap = win.sys.Win.co_task_mem_alloc(GAP_BYTES)
+    if gap == 0 { fail win.com.failed(win.sys.E_FAIL) }
+    std.ffi.MutPtr.from_raw<u64>(gap).write(gap + GAP_TABLE)
+    std.ffi.MutPtr.from_raw<u32>(gap + GAP_COUNT).write(1)
+    std.ffi.MutPtr.from_raw<f32>(gap + GAP_SIDE).write(side)
+    let table = std.ffi.MutPtr.from_raw<u64>(gap + GAP_TABLE)
+    // IUnknown 0~2, IDWriteInlineObject 3~6
+    table.write_at(0, win.sys.Win.gap_query().raw())
+    table.write_at(1, win.sys.Win.gap_add().raw())
+    table.write_at(2, win.sys.Win.gap_release().raw())
+    table.write_at(3, win.sys.Win.gap_draw().raw())
+    table.write_at(4, win.sys.Win.gap_metrics().raw())
+    table.write_at(5, win.sys.Win.gap_overhang().raw())
+    table.write_at(6, win.sys.Win.gap_breaks().raw())
+    gap
+}
+
+priv fn gap_is(iid: u64, wanted: win.com.Guid) -> bool needs { std.Unsafe } {
+    // 부른 쪽의 GUID는 4바이트 경계에만 맞아 있을 수 있다.
+    let words = std.ffi.Ptr.from_raw<u32>(iid)
+    words.read_at(0) == wanted.a
+        && words.read_at(1) == (wanted.b.to_u32() | (wanted.c.to_u32() << 16))
+        && win.com.pair(words.read_at(2), words.read_at(3)) == wanted.d
+}
+
+@c_fn("mephistopheles_gap_query")
+pub fn gap_query(gap: u64, iid: u64, made: u64) -> i32 {
+    provide { std.Unsafe } {
+        if made == 0 || iid == 0 { return win.sys.E_POINTER }
+        let target = std.ffi.MutPtr.from_raw<u64>(made)
+        if !gap_is(iid, win.com.IID_IUNKNOWN) && !gap_is(iid, win.com.IID_IDWRITE_INLINE_OBJECT) {
+            target.write(0)
+            return win.sys.E_NOINTERFACE
+        }
+        let count = std.ffi.MutPtr.from_raw<u32>(gap + GAP_COUNT)
+        count.write(count.read() + 1)
+        target.write(gap)
+        win.sys.S_OK
+    }
+}
+
+@c_fn("mephistopheles_gap_add")
+pub fn gap_add(gap: u64) -> u32 {
+    provide { std.Unsafe } {
+        let count = std.ffi.MutPtr.from_raw<u32>(gap + GAP_COUNT)
+        let now = count.read() + 1
+        count.write(now)
+        now
+    }
+}
+
+@c_fn("mephistopheles_gap_release")
+pub fn gap_release(gap: u64) -> u32 {
+    provide { std.Unsafe, win.sys.Win } {
+        let count = std.ffi.MutPtr.from_raw<u32>(gap + GAP_COUNT)
+        let now = count.read() - 1
+        count.write(now)
+        if now == 0 { win.sys.Win.co_task_mem_free(gap) }
+        now
+    }
+}
+
+/// 자리만 비우고 아무것도 안 그린다.
+@c_fn("mephistopheles_gap_draw")
+pub fn gap_draw(_gap: u64, _context: u64, _renderer: u64, _x: f32, _y: f32, _sideways: i32, _reversed: i32, _effect: u64) -> i32 {
+    win.sys.S_OK
+}
+
+/// `DWRITE_INLINE_OBJECT_METRICS`: 너비, 높이, 기준선, 세로쓰기를 받는지.
+@c_fn("mephistopheles_gap_metrics")
+pub fn gap_metrics(gap: u64, out: u64) -> i32 {
+    provide { std.Unsafe } {
+        let side = std.ffi.Ptr.from_raw<f32>(gap + GAP_SIDE).read()
+        let m = std.ffi.MutPtr.from_raw<f32>(out)
+        m.write_at(0, side)
+        m.write_at(1, side)
+        // 글자의 가운데와 그림의 가운데가 맞는다.
+        m.write_at(2, side / 2.0 + 5.0)
+        // 비트가 모두 0이라 `FALSE`와 같다.
+        m.write_at(3, 0.0)
+        win.sys.S_OK
+    }
+}
+
+@c_fn("mephistopheles_gap_overhang")
+pub fn gap_overhang(_gap: u64, out: u64) -> i32 {
+    provide { std.Unsafe } {
+        let m = std.ffi.MutPtr.from_raw<f32>(out)
+        for i in 0u64..4 { m.write_at(i, 0.0) }
+        win.sys.S_OK
+    }
+}
+
+@c_fn("mephistopheles_gap_breaks")
+pub fn gap_breaks(_gap: u64, before: u64, after: u64) -> i32 {
+    provide { std.Unsafe } {
+        std.ffi.MutPtr.from_raw<i32>(before).write(win.sys.DWRITE_BREAK_CONDITION_NEUTRAL)
+        // 바로 뒤 글과 한 줄에 있어야 한다.
+        std.ffi.MutPtr.from_raw<i32>(after).write(win.sys.DWRITE_BREAK_CONDITION_MAY_NOT_BREAK)
+        win.sys.S_OK
+    }
+}

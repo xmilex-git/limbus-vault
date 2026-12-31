@@ -1,0 +1,366 @@
+/// 화면 종류를 글자를 읽지 않고 가린다.
+///
+/// 제목은 화면마다 늘 같은 자리에 같은 모양으로 나온다. 그 자리를 작은 흑백 무늬로 줄여
+/// 미리 만들어 둔 무늬와 비교하면 OCR보다 훨씬 싸다. 애매할 때만 OCR로 넘긴다.
+/// 무늬(`data/titles.bin`)는 Rust의 `replay <폴더> --learn`이 모은 화면에서 만든다.
+namespace vision.title
+
+priv const W: u64 = 64
+priv const H: u64 = 12
+/// 무늬 하나의 점 수. 배열 길이에는 숫자만 쓸 수 있어 `768`로 적는다.
+pub const SIZE: u64 = W * H
+
+@derive(Copy, Eq)
+pub struct Spot {
+    pub kind: vision.screen.Kind,
+    pub area: vision.frame.Area,
+    /// 창 맨 위에 붙는 자리인지. 아니면 가운데에 붙는다.
+    pub pinned: bool,
+}
+
+priv fn spot(kind: vision.screen.Kind, x: i32, y: i32, width: i32, height: i32) -> Spot {
+    Spot {
+        kind: kind,
+        area: vision.frame.Area { x: x, y: y, width: width, height: height },
+        pinned: kind is .Map,
+    }
+}
+
+pub const SPOTS: [Spot; 21] = [
+    spot(vision.screen.Kind.Formation, 2140, 206, 150, 52),
+    spot(vision.screen.Kind.StartKeyword, 1560, 245, 440, 84),
+    spot(vision.screen.Kind.Observe, 280, 40, 440, 100),
+    spot(vision.screen.Kind.Packs, 1010, 145, 540, 105),
+    spot(vision.screen.Kind.PackObserve, 640, 185, 380, 72),
+    // 카드가 홀수 장일 때와 짝수 장일 때 글씨 자리가 다르고, 고른 카드는 조금 커지면서 떠오른다.
+    spot(vision.screen.Kind.Cards, 1290, 264, 224, 48),
+    spot(vision.screen.Kind.Cards, 1025, 264, 224, 48),
+    spot(vision.screen.Kind.Cards, 1290, 251, 233, 50),
+    spot(vision.screen.Kind.Cards, 1025, 251, 233, 50),
+    spot(vision.screen.Kind.Acquired, 440, 285, 700, 90),
+    spot(vision.screen.Kind.Map, 70, 160, 340, 90),
+    spot(vision.screen.Kind.GiftList, 1010, 145, 540, 105),
+    spot(vision.screen.Kind.Event, 1390, 172, 260, 100),
+    spot(vision.screen.Kind.Shop, 1310, 246, 350, 44),
+    spot(vision.screen.Kind.Buy, 860, 266, 480, 70),
+    spot(vision.screen.Kind.Fuse, 1010, 145, 540, 105),
+    spot(vision.screen.Kind.Upgrade, 1010, 145, 540, 105),
+    spot(vision.screen.Kind.Sell, 1010, 145, 540, 105),
+    spot(vision.screen.Kind.Keyword, 740, 150, 680, 104),
+    // 제목에는 수감자 이름이 들어 있어 매번 다르다. 첫 카드의 "적당한 비용을 치룬다."는 늘 같다.
+    spot(vision.screen.Kind.SkillSwap, 372, 342, 404, 54),
+    spot(vision.screen.Kind.BattleReward, 960, 150, 640, 104),
+]
+
+/// 와이드 화면에서 제목 윗부분이 잘려도 이만큼까지는 남은 줄로 알아본다.
+priv const CUT: u64 = H * 5 / 12
+
+/// 가운데 맞춘 제목은 층 숫자의 너비에 따라 좌우로 밀린다. 잘린 제목은 이만큼씩 옮겨 가며 본다.
+priv const SWAY: [i32; 6] = [-8, -4, 0, 4, 8, 12]
+
+/// 지도 제목 「1층 탐사 중」은 왼쪽 맞춤이라, 숫자가 넓거나 두 자리면 뒤의 글자가 네 칸씩 이만큼까지
+/// 오른쪽으로 밀린다. 무늬는 1층에서 뽑았다.
+priv const PUSHED: u64 = 15
+
+/// 그 자리에서 `by`(기준 좌표의 오른쪽, 아래)만큼 옮긴 곳의 픽셀 자리.
+priv fn place(layout: vision.layout.Layout, spot: Spot, by: (i32, i32)) -> vision.frame.Area {
+    let a = spot.area
+    let moved = layout.area(vision.frame.Area.new(a.x + by.0, a.y + by.1, a.width, a.height))
+    if spot.pinned { moved.y -= layout.top.round().to_i32() }
+    moved
+}
+
+/// 그 자리의 무늬. 밋밋한 자리면 `None`.
+pub fn look(
+    frame: vision.frame.Frame,
+    layout: vision.layout.Layout,
+    spot: Spot,
+    by: (i32, i32),
+) -> Option<[f32; 768]> {
+    let p: [f32; 768] = [0.0f32; 768]
+    if look_into(frame, place(layout, spot, by), mut p) { .Some(p) } else { .None }
+}
+
+/// `look`과 같지만 이미 구한 자리를 보고 `p`에 담는다. 거짓이면 `p`는 쓸모없다.
+priv fn look_into(frame: vision.frame.Frame, area: vision.frame.Area, mut p: [f32]) -> bool {
+    // 가로로 긴 창에서는 제목 칸의 빈 가장자리가 조금 잘린다. 그만큼은 가장자리 색으로 채운다.
+    let spare: i32 = area.height / 7
+    if area.x < 0 || area.x + area.width > frame.width.to_i32() { return false }
+    if area.y + spare < 0 || area.y + area.height > frame.height.to_i32() + spare { return false }
+    sample(frame, area, mut p)
+}
+
+/// 아는 무늬와 얼마나 닮았는지. `p`는 돌려 쓰는 버퍼다.
+priv fn alike(
+    frame: vision.frame.Frame,
+    layout: vision.layout.Layout,
+    spot: Spot,
+    by: (i32, i32),
+    known: [f32],
+    mut p: [f32],
+) -> Option<f32> {
+    let area = place(layout, spot, by)
+    if spot.kind is .Observe && by.1 != 0 {
+        let clear: u64 = above_tabs(spot, by)
+        if clear < H / 2 || clear >= H || !look_into(frame, area, mut p) { return .None }
+        return .Some(compare_rows(known, p, 0, clear))
+    }
+    let best: Option<f32> = .None
+    if look_into(frame, area, mut p) { best = .Some(compare(known, p)) }
+    // 16:9보다 납작한 화면만 위가 잘린다.
+    let cut: u64 = if layout.top < 0.0 { cut_of(frame, area) } else { 0 }
+    if cut == 0 || cut > CUT { return best }
+    for right in SWAY {
+        if sample(frame, place(layout, spot, (by.0 + right, by.1)), mut p) {
+            best = .Some(better(best, compare_rows(known, p, cut, H)))
+        }
+    }
+    best
+}
+
+priv fn better(best: Option<f32>, score: f32) -> f32 {
+    if best is .Some(b) { std.f32.max(b, score) } else { score }
+}
+
+/// 화면 밖이거나 까만 띠에 들어간 무늬 줄 수.
+priv fn cut_of(frame: vision.frame.Frame, area: vision.frame.Area) -> u64 {
+    let gone: u64 = std.num.max<i32>(dark_above(frame, area) - area.y, 0).to_u64()
+    let height: u64 = area.height.to_u64()
+    (gone * H + height - 1) / height
+}
+
+/// `area`의 너비에서 화면 위쪽 끝부터 이어진 까만 줄이 끝나는 높이. 띠가 없으면 0이다.
+pub fn dark_above(frame: vision.frame.Frame, area: vision.frame.Area) -> i32 {
+    let wide: i32 = frame.width.to_i32()
+    if area.x < 0 || area.x + area.width > wide || area.y + area.height > frame.height.to_i32() { return 0 }
+    let px: [u8] = frame.pixels
+    let row: u64 = area.width.to_u64()
+    for y in 0i32..area.y + area.height {
+        let at: u64 = (y * wide + area.x).to_u64() * 4
+        for _ in 0..row {
+            if (px[at] | px[at + 1] | px[at + 2]) != 0 { return y }
+            at += 4
+        }
+    }
+    0
+}
+
+/// 와이드 관측 화면에서는 키워드 칸이 제목 바로 아래까지 올라온다. 거기 안 닿는 무늬 줄 수.
+priv fn above_tabs(spot: Spot, by: (i32, i32)) -> u64 {
+    let room: i32 = vision.layout.observe_tab(0).y - (spot.area.y + by.1)
+    std.num.min<u64>(std.num.max<i32>(room, 0).to_u64() * H / spot.area.height.to_u64(), H)
+}
+
+/// `from`부터 `to` 앞까지의 줄만 줄마다 따로 비교한다. 하드 층은 화면 가장자리로 갈수록 제목이 어두워지고
+/// 그 정도가 층마다 달라서, 줄끼리의 밝기 차이는 보지 않는다. 아는 무늬에 글씨가 많은 줄일수록 크게 친다.
+priv fn compare_rows(known: [f32], seen: [f32], from: u64, to: u64) -> f32 {
+    let sum: f32 = 0.0
+    let total: f32 = 0.0
+    for row in from..to {
+        let start: u64 = row * W
+        let km: f32 = 0.0
+        let sm: f32 = 0.0
+        for i in start..start + W {
+            km += known[i]
+            sm += seen[i]
+        }
+        km = km / 64.0
+        sm = sm / 64.0
+        let both: f32 = 0.0
+        let kk: f32 = 0.0
+        let ss: f32 = 0.0
+        for i in start..start + W {
+            let k: f32 = known[i] - km
+            let s: f32 = seen[i] - sm
+            both += k * s
+            kk += k * k
+            ss += s * s
+        }
+        let weight: f32 = kk.sqrt()
+        sum += weight * both / std.f32.max((kk * ss).sqrt(), 0.000000001)
+        total += weight
+    }
+    sum / std.f32.max(total, 0.000000001)
+}
+
+/// 칸마다 가로세로 네 점의 밝기를 평균해 `p`에 담는다. 밋밋하거나 옆으로 나간 자리면 거짓이다.
+priv fn sample(frame: vision.frame.Frame, area: vision.frame.Area, mut p: [f32]) -> bool {
+    if area.x < 0 || area.x + area.width > frame.width.to_i32() { return false }
+    let px: [u8] = frame.pixels
+    let last: f32 = frame.height.to_f32() - 1.0
+    let stride: u64 = frame.width.to_u64() * 4
+    let sx: f32 = area.width.to_f32() / 64.0
+    let sy: f32 = area.height.to_f32() / 12.0
+    let columns: [u64; 256] = [0u64; 256]
+    for i in 0u64..256 {
+        let left: f32 = area.x.to_f32() + (i / 4).to_f32() * sx
+        columns[i] = (left + ((i % 4).to_f32() + 0.5) / 4.0 * sx).to_u64() * 4
+    }
+    let rows: [u64; 48] = [0u64; 48]
+    for i in 0u64..48 {
+        let top: f32 = area.y.to_f32() + (i / 4).to_f32() * sy
+        let y: f32 = top + ((i % 4).to_f32() + 0.5) / 4.0 * sy
+        rows[i] = std.f32.clamp(y, 0.0, last).to_u64() * stride
+    }
+    for i in 0..SIZE {
+        let column: u64 = i % W * 4
+        let row: u64 = i / W * 4
+        let v: f32 = 0.0
+        for y in 0u64..4 {
+            for x in 0u64..4 {
+                let at: u64 = rows[row + y] + columns[column + x]
+                v += (px[at + 2].to_f32() + px[at + 1].to_f32() + px[at].to_f32()) / 48.0
+            }
+        }
+        p[i] = v
+    }
+    normalise(mut p) > 8.0
+}
+
+/// 평균 0, 크기 1로 맞추고, 점 하나의 평균적인 밝기 차이를 돌려준다. `p`는 `SIZE`칸이다.
+pub fn normalise(mut p: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..SIZE { sum += p[i] }
+    let mean: f32 = sum / 768.0
+    let square: f32 = 0.0
+    for i in 0..SIZE {
+        let v: f32 = p[i] - mean
+        square += v * v
+    }
+    let size: f32 = square.sqrt()
+    let least: f32 = std.f32.max(size, 0.000001)
+    for i in 0..SIZE { p[i] = (p[i] - mean) / least }
+    let points: f32 = 768.0
+    size / points.sqrt()
+}
+
+pub fn compare(a: [f32], b: [f32]) -> f32 {
+    vision.card.product(a, b)
+}
+
+/// 미리 만들어 둔 무늬들. `SPOTS` 차례대로 `SIZE`칸씩 이어 붙였다.
+pub struct Titles {
+    pub patterns: Vec<f32>,
+    /// 그 자리의 무늬가 있는지.
+    pub known: [bool; 21],
+}
+
+/// `data/titles.bin`의 내용을 받는다. `SPOTS` 차례대로 점마다 1바이트다.
+pub fn Titles.parse(bytes: [u8]) -> Titles {
+    let patterns: Vec<f32> = Vec.filled<f32>(SPOTS.len() * SIZE, 0.0)
+    let known: [bool; 21] = [false; 21]
+    for i in 0..SPOTS.len() {
+        let start: u64 = i * SIZE
+        if start + SIZE > bytes.len() { break }
+        let pattern: [f32] = patterns.slice_mut(start, start + SIZE)
+        for k in 0..SIZE { pattern[k] = bytes[start + k].to_f32() }
+        known[i] = normalise(mut pattern) > 1.0
+    }
+    Titles { patterns: move patterns, known: known }
+}
+
+/// 그 화면 제목을 찾아볼 자리들을 `moves`에 담고 개수를 돌려준다.
+priv fn moves_of(kind: vision.screen.Kind, to_top: i32, mut moves: [(i32, i32); 15]) -> u64 {
+    moves[0] = (0, 0)
+    if kind is .Cards {
+        // 마우스를 올린 카드는 그 사이 어디쯤에 있다.
+        moves[1] = (0, 4)
+        moves[2] = (0, -4)
+        moves[3] = (0, -8)
+        4
+    } else if kind is .Observe {
+        // 와이드 화면에서는 제목만 창 맨 위에 붙는다.
+        moves[1] = (0, to_top)
+        2
+    } else if kind is .Map {
+        for i in 1..PUSHED { moves[i] = (i.to_i32() * 4, 0) }
+        PUSHED
+    } else {
+        1
+    }
+}
+
+pub fn Titles.find(titles: Titles, frame: vision.frame.Frame, layout: vision.layout.Layout) -> Guess {
+    let to_top: i32 = (-layout.top / layout.scale).round().to_i32()
+    let patterns: [f32] = titles.patterns
+    let p: [f32; 768] = [0.0f32; 768]
+    let moves: [(i32, i32); 15] = [(0i32, 0i32); 15]
+    let scores: [(f32, vision.screen.Kind); 21] = [(0.0f32, vision.screen.Kind.Other); 21]
+    let count: u64 = 0
+    for i in 0..SPOTS.len() {
+        if !titles.known[i] { continue }
+        let s: Spot = SPOTS[i]
+        let known: [f32] = patterns[i * SIZE..(i + 1) * SIZE]
+        let best: Option<f32> = .None
+        let tries: u64 = moves_of(s.kind, to_top, mut moves)
+        for m in 0..tries {
+            if alike(frame, layout, s, moves[m], known, mut p) is .Some(score) {
+                best = .Some(better(best, score))
+            }
+        }
+        if best is .Some(score) {
+            scores[count] = (score, s.kind)
+            count += 1
+        }
+    }
+    let guess = decide(scores[0..count])
+    if guess is .Unclear && layout.top < 0.0 { stands_out(scores[0..count]) } else { guess }
+}
+
+@derive(Copy, Eq)
+pub enum Guess {
+    Sure(vision.screen.Kind),
+    /// 아는 제목이 하나도 없다. 전투나 로딩 화면이다.
+    Nothing,
+    /// 닮긴 했는데 확실하지 않다. OCR로 확인해야 한다.
+    Unclear,
+}
+
+/// 가장 높은 점수의 번째. 같으면 뒤의 것이다. `scores`는 비어 있지 않아야 한다.
+priv fn highest(scores: [(f32, vision.screen.Kind)]) -> u64 {
+    let lead: u64 = 0
+    for i in 1..scores.len() {
+        if scores[i].0 >= scores[lead].0 { lead = i }
+    }
+    lead
+}
+
+/// 제목이 잘린 납작한 화면. 점수는 낮아도 하나만 닮았으면 그 화면이다.
+priv const LIKELY: f32 = 0.76
+priv const APART: f32 = 0.2
+
+priv fn stands_out(scores: [(f32, vision.screen.Kind)]) -> Guess {
+    if scores.len() == 0 { return .Unclear }
+    let (best, kind) = scores[highest(scores)]
+    if best < LIKELY { return .Unclear }
+    for (s, k) in scores {
+        if k != kind && best - s < APART { return .Unclear }
+    }
+    .Sure(kind)
+}
+
+/// 실제 화면에서 맞는 제목은 0.87 이상, 엉뚱한 제목은 (끝 글자만 다른 것을 빼면) 0.72 이하였다.
+priv const SURE: f32 = 0.85
+priv const NOTHING: f32 = 0.6
+
+priv fn decide(scores: [(f32, vision.screen.Kind)]) -> Guess {
+    // 이 창들은 다른 화면 위에 뜨고, 아래 화면 제목이 그대로 비친다.
+    for popup in [vision.screen.Kind.Acquired, vision.screen.Kind.Buy] {
+        for (s, k) in scores {
+            if k == popup && s >= SURE { return .Sure(popup) }
+        }
+    }
+    if scores.len() == 0 { return .Nothing }
+    let (best, kind) = scores[highest(scores)]
+    let second: f32 = 0.0
+    for (s, k) in scores {
+        if k != kind { second = std.f32.max(second, s) }
+    }
+    if best < NOTHING {
+        .Nothing
+    } else if best >= SURE && best - second >= 0.02 {
+        .Sure(kind)
+    } else {
+        .Unclear
+    }
+}

@@ -1,0 +1,34 @@
+namespace win.com
+
+test "a pair keeps both halves" {
+    let v = pair(7, 0xFFFF_FFFE)
+    assert low(v) == 7
+    assert high(v).to_i32() == -2
+}
+
+test "a spot packs x first" {
+    let v = spot(1.0, -2.0)
+    assert low(v) == 0x3F80_0000
+    assert high(v) == 0xC000_0000
+}
+
+test "structs handed to Windows have the sizes it expects" {
+    assert std.mem.size_of<Guid>() == 16
+    assert std.mem.size_of<win.sys.BitmapInfo>() == 44
+    assert std.mem.size_of<win.sys.WndClass>() == 72
+    assert std.mem.size_of<win.sys.Msg>() == 48
+    assert std.mem.size_of<win.sys.TrackMouse>() == 24
+    assert std.mem.size_of<win.sys.NotifyIconData>() == 976
+    assert std.mem.size_of<win.paint.TargetHow>() == 28
+    assert std.mem.size_of<win.paint.StrokeHow>() == 28
+    assert std.mem.size_of<win.paint.TextMetrics>() == 36
+    assert std.mem.size_of<win.laid.LineSpacing>() == 20
+    assert std.mem.size_of<win.live.TextureDesc>() == 44
+    assert std.mem.size_of<win.live.Part>() == 24
+    assert std.mem.size_of<win.live.Mapped>() == 16
+}
+
+test "an unexplained failure shows its number" {
+    assert Failed.text(Failed { code: -2147467259, what: "" }) == "0x80004005"
+    assert Failed.text(Failed { code: -1, what: "까닭" }) == "까닭"
+}

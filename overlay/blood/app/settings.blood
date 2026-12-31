@@ -1,0 +1,136 @@
+/// 사용자가 바꾸는 설정. `이름<탭>값` 한 줄씩 글로 저장한다.
+namespace app.settings
+
+pub const MOD_ALT: u32 = 1
+pub const MOD_CONTROL: u32 = 2
+pub const MOD_SHIFT: u32 = 4
+
+@derive(Copy, Eq)
+pub struct Hotkey {
+    pub mods: u32
+    pub key: u32
+}
+
+/// 글자·숫자·F키에 Ctrl이나 Alt가 붙은 것만. 게임 조작과 겹치지 않게 한다.
+pub fn Hotkey.usable(h: Hotkey) -> bool {
+    let function = h.key >= 0x70 && h.key <= 0x87
+    let letter = h.key >= 0x30 && h.key <= 0x39 || h.key >= 0x41 && h.key <= 0x5A
+    function || letter && (h.mods & (MOD_CONTROL | MOD_ALT)) != 0
+}
+
+pub fn Hotkey.label(h: Hotkey) -> str {
+    let out: str = ""
+    if (h.mods & MOD_CONTROL) != 0 { out.push("Ctrl+") }
+    if (h.mods & MOD_ALT) != 0 { out.push("Alt+") }
+    if (h.mods & MOD_SHIFT) != 0 { out.push("Shift+") }
+    if h.key >= 0x70 && h.key <= 0x87 {
+        out.push("F${h.key - 0x6F}")
+    } else if h.key >= 0x11_0000 || h.key >= 0xD800 && h.key <= 0xDFFF {
+        out.push("?")
+    } else {
+        out.push_scalar(h.key)
+    }
+    out
+}
+
+@derive(Eq)
+pub struct Settings {
+    pub hotkey: Hotkey
+    pub marks: bool
+    pub panel: bool
+    /// 스크린샷에 본 창이 나오게 한다. 그러면 유리 뒤를 계속 볼 수 없다.
+    pub capture: bool
+    /// 본 창을 닫아도 알림 영역에 남아 오버레이를 계속 띄운다.
+    pub stay: bool
+    /// 본 창을 다른 창보다 항상 위에 둔다.
+    pub pinned: bool
+    /// 사용자가 끌어서 옮긴 만큼 (게임 너비를 1로 본 비율).
+    pub moved: (f32, f32)
+    /// 본 창이 마지막에 있던 자리와 크기 (화면 픽셀). 다음에 그대로 띄운다.
+    pub window: Option<vision.frame.Area>
+}
+
+/// 처음 켰을 때의 설정.
+pub fn Settings.empty() -> Settings {
+    Settings {
+        hotkey: Hotkey { mods: MOD_CONTROL | MOD_SHIFT, key: 'G' },
+        marks: true,
+        panel: true,
+        capture: false,
+        stay: false,
+        pinned: true,
+        moved: (0.0, 0.0),
+        window: .None,
+    }
+}
+
+priv fn on_off(b: bool) -> str { if b { "켬" } else { "끔" } }
+
+/// 다시 읽으면 같은 수가 되는 가장 짧은 글. 정수면 소수점을 안 붙인다.
+priv fn number(x: f32) -> str {
+    let out: str = ""
+    out.push_f32_shortest(x)
+    if out.ends_with(".0") { out[0..out.len() - 2].clone() } else { out }
+}
+
+pub fn Settings.to_text(s: Settings) -> str {
+    let out: str = "단축키\t${s.hotkey.mods}\t${s.hotkey.key}\n"
+    out.push("표시\t${on_off(s.marks)}\n")
+    out.push("패널\t${on_off(s.panel)}\n")
+    out.push("캡처\t${on_off(s.capture)}\n")
+    out.push("트레이\t${on_off(s.stay)}\n")
+    out.push("항상 위\t${on_off(s.pinned)}\n")
+    out.push("옮김\t${number(s.moved.0)}\t${number(s.moved.1)}\n")
+    if s.window is .Some(a) {
+        out.push("창\t${a.x}\t${a.y}\t${a.width}\t${a.height}\n")
+    }
+    out
+}
+
+priv fn whole(text: str) -> Option<u32> {
+    try { .Some(std.num.parse_u32(text)?) } catch { _ => .None }
+}
+
+priv fn signed(text: str) -> Option<i32> {
+    try { .Some(std.num.parse_i32(text)?) } catch { _ => .None }
+}
+
+/// 게임 너비를 넘게 옮긴 것과 NaN은 말이 안 된다.
+priv fn share(text: str) -> Option<f32> {
+    let x: f32 = std.num.parse_f32(text) ?? 2.0
+    if x.abs() <= 1.0 { .Some(x) } else { .None }
+}
+
+/// 모르는 줄과 말이 안 되는 값은 기본값으로 둔다.
+pub fn Settings.from_text(text: str) -> Settings {
+    let s = Settings.empty()
+    for line in text.lines() {
+        let cells: Vec<str> = line.split("\t")
+        let n = cells.len()
+        if n == 2 {
+            let off = cells[1] == "끔"
+            let on = cells[1] == "켬"
+            match cells[0] {
+                "표시" => s.marks = !off
+                "패널" => s.panel = !off
+                "캡처" => s.capture = on
+                "트레이" => s.stay = on
+                "항상 위" => s.pinned = !off
+                _ => {}
+            }
+        } else if n == 3 && cells[0] == "단축키" {
+            if whole(cells[1]) is .Some(mods) && whole(cells[2]) is .Some(key) {
+                let hotkey = Hotkey { mods, key }
+                if hotkey.usable() { s.hotkey = hotkey }
+            }
+        } else if n == 3 && cells[0] == "옮김" {
+            if share(cells[1]) is .Some(x) && share(cells[2]) is .Some(y) { s.moved = (x, y) }
+        } else if n == 5 && cells[0] == "창" {
+            if signed(cells[1]) is .Some(x) && signed(cells[2]) is .Some(y)
+                && signed(cells[3]) is .Some(w) && signed(cells[4]) is .Some(h) && w >= 1 && h >= 1 {
+                s.window = .Some(vision.frame.Area.new(x, y, w, h))
+            }
+        }
+    }
+    s
+}

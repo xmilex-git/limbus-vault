@@ -1,0 +1,696 @@
+/// 그리기. Direct2D를 그래픽 장치 없이(소프트웨어로) 돌려서 메모리를 적게 쓴다.
+///
+/// 좌표는 배율 100% 기준의 점이고, `Painter.begin`에 준 배율만큼 커져서 그려진다.
+namespace win.paint
+
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+pub fn Rect.new(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
+pub fn Rect.right(r: Rect) -> f32 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f32 { r.y + r.h }
+
+pub fn Rect.contains(r: Rect, at: (f32, f32)) -> bool {
+    at.0 >= r.x && at.1 >= r.y && at.0 < r.right() && at.1 < r.bottom()
+}
+
+/// 사방으로 `by`만큼 줄인다. 음수면 키운다.
+pub fn Rect.inset(r: Rect, by: f32) -> Rect { Rect.new(r.x + by, r.y + by, r.w - 2.0 * by, r.h - 2.0 * by) }
+pub fn Rect.moved(r: Rect, x: f32, y: f32) -> Rect { Rect.new(r.x + x, r.y + y, r.w, r.h) }
+
+/// 위에서 `h`만큼 떼어 낸다.
+pub fn Rect.cut_top(mut r: Rect, h: f32) -> Rect {
+    let top = Rect.new(r.x, r.y, r.w, h)
+    r.y += h
+    r.h -= h
+    top
+}
+
+pub fn Rect.cut_left(mut r: Rect, w: f32) -> Rect {
+    let left = Rect.new(r.x, r.y, w, r.h)
+    r.x += w
+    r.w -= w
+    left
+}
+
+pub fn Rect.cut_right(mut r: Rect, w: f32) -> Rect {
+    r.w -= w
+    Rect.new(r.x + r.w, r.y, w, r.h)
+}
+
+priv fn edges(r: Rect) -> Edges { Edges { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h } }
+
+priv fn rounded(r: Rect, radius: f32) -> Rounded {
+    let by = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0)
+    Rounded { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h, radius_x: by, radius_y: by }
+}
+
+/// `0xRRGGBB`와 불투명도.
+@derive(Copy, Eq, Show)
+pub struct Color {
+    pub rgb: u32
+    pub alpha: f32
+}
+
+pub fn Color.of(rgb: u32, alpha: f32) -> Color { Color { rgb, alpha } }
+pub fn Color.fade(c: Color, by: f32) -> Color { Color { rgb: c.rgb, alpha: c.alpha * by } }
+
+priv fn rgba(c: Color) -> Rgba {
+    Rgba {
+        r: (c.rgb >> 16 & 255).to_f32() / 255.0,
+        g: (c.rgb >> 8 & 255).to_f32() / 255.0,
+        b: (c.rgb & 255).to_f32() / 255.0,
+        a: c.alpha,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Fill {
+    Flat(Color)
+    /// 위에서 아래로.
+    Down(Color, Color)
+    /// 왼쪽 위에서 오른쪽 아래로, 가운데 색까지.
+    Slant(Color, Color, Color)
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Weight {
+    Regular
+    Medium
+    Bold
+    /// 단추에 쓰는 그림 글자.
+    Symbol
+}
+
+/// DirectWrite의 굵기.
+pub fn Weight.raw(w: Weight) -> u32 {
+    match w {
+        .Regular | .Symbol => win.sys.DWRITE_FONT_WEIGHT_NORMAL,
+        .Medium => win.sys.DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        .Bold => win.sys.DWRITE_FONT_WEIGHT_BOLD,
+    }
+}
+
+/// 글자 크기(점)와 굵기.
+@derive(Copy, Eq, Hash, Show)
+pub struct Font {
+    pub size: u16
+    pub weight: Weight
+}
+
+pub fn Font.of(size: u16, weight: Weight) -> Font { Font { size, weight } }
+
+@derive(Copy, Eq, Show)
+pub enum Align {
+    Left
+    Centre
+    Right
+}
+
+// Windows에 넘기는 모양
+
+/// `D2D1_COLOR_F`.
+@derive(Copy)
+@repr(C)
+pub struct Rgba {
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+}
+
+/// `D2D_RECT_F`. `D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES`(시작 점, 끝 점)와도 모양이 같다.
+@derive(Copy)
+@repr(C)
+pub struct Edges {
+    pub left: f32
+    pub top: f32
+    pub right: f32
+    pub bottom: f32
+}
+
+/// `D2D1_ROUNDED_RECT`.
+@derive(Copy)
+@repr(C)
+pub struct Rounded {
+    pub left: f32
+    pub top: f32
+    pub right: f32
+    pub bottom: f32
+    pub radius_x: f32
+    pub radius_y: f32
+}
+
+/// `D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES`.
+@derive(Copy)
+@repr(C)
+pub struct Ball {
+    pub x: f32
+    pub y: f32
+    pub offset_x: f32
+    pub offset_y: f32
+    pub radius_x: f32
+    pub radius_y: f32
+}
+
+/// `D2D1_MATRIX_3X2_F`.
+@derive(Copy)
+@repr(C)
+pub struct Matrix {
+    pub m11: f32
+    pub m12: f32
+    pub m21: f32
+    pub m22: f32
+    pub m31: f32
+    pub m32: f32
+}
+
+/// `D2D1_RENDER_TARGET_PROPERTIES`.
+@derive(Copy)
+@repr(C)
+pub struct TargetHow {
+    pub kind: u32
+    pub format: u32
+    pub alpha: u32
+    pub dpi_x: f32
+    pub dpi_y: f32
+    pub usage: u32
+    pub level: u32
+}
+
+/// `D2D1_STROKE_STYLE_PROPERTIES`.
+@derive(Copy)
+@repr(C)
+pub struct StrokeHow {
+    pub start: u32
+    pub end: u32
+    pub dash: u32
+    pub join: u32
+    pub miter: f32
+    pub style: u32
+    pub offset: f32
+}
+
+/// `D2D1_BITMAP_PROPERTIES`.
+@derive(Copy)
+@repr(C)
+pub struct BitmapHow {
+    pub format: u32
+    pub alpha: u32
+    pub dpi_x: f32
+    pub dpi_y: f32
+}
+
+/// `DWRITE_TRIMMING`.
+@derive(Copy)
+@repr(C)
+pub struct Trimming {
+    pub granularity: u32
+    pub delimiter: u32
+    pub count: u32
+}
+
+/// `DWRITE_TEXT_METRICS`.
+@derive(Copy)
+@repr(C)
+pub struct TextMetrics {
+    pub left: f32
+    pub top: f32
+    pub width: f32
+    /// 줄 끝 빈칸까지 넣은 너비.
+    pub whole_width: f32
+    pub height: f32
+    pub layout_width: f32
+    pub layout_height: f32
+    pub depth: u32
+    pub lines: u32
+}
+
+/// 놓은 글이 차지한 (너비, 높이).
+pub fn size_of_layout(layout: u64) -> (f32, f32) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let m = TextMetrics {
+        left: 0.0, top: 0.0, width: 0.0, whole_width: 0.0, height: 0.0,
+        layout_width: 0.0, layout_height: 0.0, depth: 0, lines: 0,
+    }
+    // IDWriteTextLayout.GetMetrics [60]
+    win.com.check(win.com.Com.metrics(win.com.slot(layout, 60), layout, mut m))?
+    // 딱 맞추면 다시 그릴 때 줄이 바뀔 수 있어 조금 올린다.
+    (m.whole_width.ceil() + 1.0, m.height)
+}
+
+// 그리는 이
+
+/// 놓아 둔 글을 이만큼 기억한다. 차면 모두 버린다.
+priv const KEPT: u64 = 256
+
+@derive(Copy, Eq)
+enum Use {
+    Measured
+    Drawn(Align)
+}
+
+/// 한 번 재거나 놓은 글. 크기는 비트로 비교한다.
+struct Kept {
+    text: str
+    font: Font
+    width: u32
+    height: u32
+    how: Use
+    /// `Drawn`일 때만 있다.
+    layout: u64
+    /// `Measured`일 때만 뜻이 있다.
+    size: (f32, f32)
+}
+
+pub struct Painter {
+    /// 한 점이 몇 픽셀인지.
+    pub scale: f32
+    /// IDWriteFactory
+    pub write: u64
+    /// ID2D1DCRenderTarget
+    target: u64
+    /// ID2D1StrokeStyle
+    dashes: u64
+    /// 색만 바꿔 가며 쓰는 ID2D1SolidColorBrush
+    solid: u64
+    formats: Map<Font, u64>
+    pictures: Map<u32, u64>
+    kept: Map<u64, Kept>
+}
+
+pub fn Painter.new() -> Painter needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let factory: u64 = 0
+    win.com.check(win.sys.Win.d2d1_create_factory(
+        win.sys.D2D1_FACTORY_TYPE_SINGLE_THREADED, win.com.IID_ID2D1_FACTORY, 0, mut factory,
+    ))?
+    defer win.com.release(factory)
+    let how = TargetHow {
+        kind: win.sys.D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        format: win.sys.DXGI_FORMAT_B8G8R8A8_UNORM,
+        alpha: win.sys.D2D1_ALPHA_MODE_PREMULTIPLIED,
+        dpi_x: 96.0,
+        dpi_y: 96.0,
+        usage: 0,
+        level: 0,
+    }
+    // ID2D1Factory.CreateDCRenderTarget [16]
+    let target: u64 = 0
+    win.com.check(win.com.Com.target(win.com.slot(factory, 16), factory, how, mut target))?
+    errdefer win.com.release(target)
+    // 배경이 비치는 곳에서는 색이 번지는 글자 다듬기를 쓸 수 없다.
+    // ID2D1RenderTarget.SetTextAntialiasMode [34]
+    win.com.Com.v1(win.com.slot(target, 34), target, win.sys.D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE.to_u64())
+    let stroke = StrokeHow {
+        start: 0, end: 0, dash: 0, join: 0, miter: 0.0, style: win.sys.D2D1_DASH_STYLE_CUSTOM, offset: 0.0,
+    }
+    let list: [f32; 2] = [4.0, 3.0]
+    // ID2D1Factory.CreateStrokeStyle [11]
+    let dashes: u64 = 0
+    win.com.check(win.com.Com.dashes(win.com.slot(factory, 11), factory, stroke, list, 2, mut dashes))?
+    errdefer win.com.release(dashes)
+    let solid = new_brush(target, Color.of(0xFF_FFFF, 1.0))?
+    errdefer win.com.release(solid)
+    let write: u64 = 0
+    win.com.check(win.sys.Win.dwrite_create_factory(
+        win.sys.DWRITE_FACTORY_TYPE_SHARED, win.com.IID_IDWRITE_FACTORY, mut write,
+    ))?
+    Painter {
+        scale: 1.0,
+        write, target, dashes, solid,
+        formats: Map.new(),
+        pictures: Map.new(),
+        kept: Map.new(),
+    }
+}
+
+pub fn Painter.close(move p: Painter) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    p.drop_kept()
+    for f in p.formats.values_view() { win.com.release(f) }
+    for b in p.pictures.values_view() { win.com.release(b) }
+    win.com.release(p.solid)
+    win.com.release(p.dashes)
+    win.com.release(p.target)
+    win.com.release(p.write)
+}
+
+/// `canvas`를 비우고 그릴 준비를 한다. 다 그리면 `end`를 부른다.
+pub fn Painter.begin(mut p: Painter, canvas: win.gdi.Canvas, scale: f32) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let t = p.target
+    let whole = win.sys.Rect { left: 0, top: 0, right: canvas.width, bottom: canvas.height }
+    // ID2D1DCRenderTarget.BindDC [57]
+    win.com.check(win.com.Com.bind(win.com.slot(t, 57), t, canvas.dc, whole))?
+    // ID2D1RenderTarget.BeginDraw [48]
+    win.com.Com.v0(win.com.slot(t, 48), t)
+    // Clear [47]. 색이 없으면 투명하게 비운다.
+    win.com.Com.v1(win.com.slot(t, 47), t, 0)
+    // SetTransform [30]
+    let matrix = Matrix { m11: scale, m12: 0.0, m21: 0.0, m22: scale, m31: 0.0, m32: 0.0 }
+    win.com.Com.transform(win.com.slot(t, 30), t, matrix)
+    p.scale = scale
+}
+
+pub fn Painter.end(mut p: Painter) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    // ID2D1RenderTarget.EndDraw [49]
+    win.com.check(win.com.Com.h2(win.com.slot(p.target, 49), p.target, 0, 0))?
+}
+
+// 글
+
+/// IDWriteTextFormat. `Painter`가 갖고 있으므로 놓지 않는다.
+pub fn Painter.format(mut p: Painter, font: Font) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    if p.formats.get_cloned(font) is .Some(f) { return f }
+    // 한글은 Windows가 알아서 맑은 고딕으로 이어 그린다.
+    let family = win.sys.wide(if font.weight is .Symbol { "Segoe MDL2 Assets" } else { "Segoe UI" })
+    let locale = win.sys.wide("ko-kr")
+    let made: u64 = 0
+    // IDWriteFactory.CreateTextFormat [15]
+    win.com.check(win.com.Com.format(
+        win.com.slot(p.write, 15), p.write, family, 0,
+        font.weight.raw().to_u64(),
+        win.sys.DWRITE_FONT_STYLE_NORMAL.to_u64(),
+        win.sys.DWRITE_FONT_STRETCH_NORMAL.to_u64(),
+        font.size.to_f32(), locale, mut made,
+    ))?
+    p.formats.insert(font, made)
+    made
+}
+
+/// 글을 놓은 IDWriteTextLayout. 받은 쪽이 놓아 준다.
+pub fn Painter.new_layout(mut p: Painter, units: [u16], len: u64, font: Font, width: f32, height: f32) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let format = p.format(font)?
+    let made: u64 = 0
+    // IDWriteFactory.CreateTextLayout [18]
+    win.com.check(win.com.Com.layout(
+        win.com.slot(p.write, 18), p.write, units, len, format, width, height, mut made,
+    ))?
+    made
+}
+
+/// 너비 `width`, 높이 `height` 안에 놓은 글. 넘치면 끝을 …로 줄인다.
+fn Painter.lay(mut p: Painter, text: str, font: Font, width: f32, height: f32) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let units = win.sys.wide(keep_words(text))
+    let layout = p.new_layout(units, units.len() - 1, font, width.max(1.0), height.max(1.0))?
+    errdefer win.com.release(layout)
+    let format = p.format(font)?
+    // IDWriteFactory.CreateEllipsisTrimmingSign [20]
+    let sign: u64 = 0
+    win.com.check(win.com.Com.out1(win.com.slot(p.write, 20), p.write, format, mut sign))?
+    let how = Trimming { granularity: win.sys.DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, count: 0 }
+    // IDWriteTextFormat.SetTrimming [9]
+    let code = win.com.Com.trim(win.com.slot(layout, 9), layout, how, sign)
+    win.com.release(sign)
+    win.com.check(code)?
+    layout
+}
+
+priv fn key_of(text: str, font: Font, width: u32, height: u32, how: Use) -> u64 {
+    let use_tag: u64 = match how {
+        .Measured => 0,
+        .Drawn(.Left) => 1,
+        .Drawn(.Centre) => 2,
+        .Drawn(.Right) => 3,
+    }
+    let look = font.size.to_u64() << 16 | font.weight.raw().to_u64() << 4 | use_tag
+    std.hash.mix64(std.hash.mix64(std.hash.fnv1a(text) ^ win.com.pair(width, height)) ^ look)
+}
+
+priv fn same(k: Kept, text: str, font: Font, width: u32, height: u32, how: Use) -> bool {
+    k.width == width && k.height == height && k.font == font && k.how == how && k.text == text
+}
+
+fn Painter.remember(mut p: Painter, key: u64, move entry: Kept) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if p.kept.len() >= KEPT { p.drop_kept() }
+    if p.kept.remove(key) is .Some(old) { win.com.release(old.layout) }
+    p.kept.insert(key, move entry)
+}
+
+fn Painter.drop_kept(mut p: Painter) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    for k in p.kept.values_view() { win.com.release(k.layout) }
+    p.kept.clear()
+}
+
+fn Painter.size_of(mut p: Painter, text: str, font: Font, width: f32, height: f32) -> (f32, f32) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let layout = p.lay(text, font, width, height)?
+    defer win.com.release(layout)
+    size_of_layout(layout)?
+}
+
+/// 글이 차지할 (너비, 높이).
+pub fn Painter.measure(mut p: Painter, text: str, font: Font, width: f32) -> (f32, f32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let height: f32 = 10_000.0
+    let w = width.to_bits()
+    let h = height.to_bits()
+    let key = key_of(text, font, w, h, .Measured)
+    if p.kept.get_view(key) is .Some(k) {
+        if same(k, text, font, w, h, .Measured) { return k.size }
+    }
+    let size = p.size_of(text, font, width, height) catch { win.com.Failed { .. } => return (0.0, 0.0) }
+    p.remember(key, Kept { text: text.clone(), font, width: w, height: h, how: .Measured, layout: 0, size })
+    size
+}
+
+/// `area` 안에 글을 쓴다. 세로로는 가운데, 넘치면 줄을 바꾸고 그래도 넘치면 줄인다.
+pub fn Painter.text(mut p: Painter, area: Rect, text: str, font: Font, align: Align, color: Color) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let layout = p.placed(area, text, font, align) catch { win.com.Failed { .. } => return }
+    p.tint(color)
+    p.draw_layout(layout, (area.x, area.y), p.solid, win.sys.D2D1_DRAW_TEXT_OPTIONS_CLIP)
+}
+
+/// 쓸 수 있게 놓은 글. 기억해 둔 것이면 다시 놓지 않는다. `Painter`가 갖고 있으므로 놓지 않는다.
+fn Painter.placed(mut p: Painter, area: Rect, text: str, font: Font, align: Align) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let w = area.w.to_bits()
+    let h = area.h.to_bits()
+    let how = Use.Drawn(align)
+    let key = key_of(text, font, w, h, how)
+    if p.kept.get_view(key) is .Some(k) {
+        if same(k, text, font, w, h, how) { return k.layout }
+    }
+    let one_line = p.measure("가", font, 1000.0).1 * 1.9 > area.h
+    let layout = p.lay(text, font, area.w, area.h)?
+    errdefer win.com.release(layout)
+    let side = match align {
+        .Left => win.sys.DWRITE_TEXT_ALIGNMENT_LEADING,
+        .Centre => win.sys.DWRITE_TEXT_ALIGNMENT_CENTER,
+        .Right => win.sys.DWRITE_TEXT_ALIGNMENT_TRAILING,
+    }
+    // IDWriteTextFormat.SetTextAlignment [3], SetParagraphAlignment [4], SetWordWrapping [5]
+    win.com.check(win.com.Com.h1(win.com.slot(layout, 3), layout, side.to_u64()))?
+    win.com.check(win.com.Com.h1(win.com.slot(layout, 4), layout, win.sys.DWRITE_PARAGRAPH_ALIGNMENT_CENTER.to_u64()))?
+    if one_line {
+        win.com.check(win.com.Com.h1(win.com.slot(layout, 5), layout, win.sys.DWRITE_WORD_WRAPPING_NO_WRAP.to_u64()))?
+    }
+    p.remember(key, Kept { text: text.clone(), font, width: w, height: h, how, layout, size: (0.0, 0.0) })
+    layout
+}
+
+fn Painter.draw_layout(mut p: Painter, layout: u64, at: (f32, f32), brush: u64, how: u32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    // ID2D1RenderTarget.DrawTextLayout [28]
+    win.com.Com.v4(win.com.slot(p.target, 28), p.target, win.com.spot(at.0, at.1), layout, brush, how.to_u64())
+}
+
+/// 꾸밈이 섞인 글을 그린다. 따로 색이 없는 곳은 흰색이다.
+pub fn Painter.laid(mut p: Painter, l: win.laid.Laid, at: (f32, f32)) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    p.tint(Color.of(0xFF_FFFF, 1.0))
+    p.draw_layout(l.layout, at, p.solid, win.sys.D2D1_DRAW_TEXT_OPTIONS_NONE)
+}
+
+priv fn hangul(c: u32) -> bool { c >= 0xAC00 && c <= 0xD7A3 }
+
+/// 한글은 글자마다 줄이 바뀔 수 있어 "3 / 회"처럼 끊긴다. 낱말 안에 "여기서 끊지 말 것"
+/// 표시(U+2060)를 넣어 빈칸에서만 바뀌게 한다.
+priv fn keep_words(text: str) -> str {
+    let out = ""
+    let last: u32 = ' '
+    let last_word = false
+    for ch in text.chars() {
+        let c: u32 = ch
+        let word = std.text.is_alphanumeric(ch)
+        let joined = hangul(c) && (last_word || last == '(')
+            || hangul(last) && (word || c == ')' || c == '(' || c == ',' || c == '.')
+        if joined { std.text.push_scalar(mut out, 0x2060) }
+        std.text.push_scalar(mut out, c)
+        last = c
+        last_word = word
+    }
+    out
+}
+
+// 붓
+
+/// 고른 붓. `own`이면 쓰고 나서 놓는다.
+@derive(Copy)
+struct Brush {
+    raw: u64
+    own: bool
+}
+
+priv fn new_brush(target: u64, color: Color) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let made: u64 = 0
+    // ID2D1RenderTarget.CreateSolidColorBrush [8]
+    win.com.check(win.com.Com.solid(win.com.slot(target, 8), target, rgba(color), 0, mut made))?
+    made
+}
+
+/// 이 색만 칠하는 붓. 글 조각이 오래 들고 있을 때 쓴다. 받은 쪽이 놓아 준다.
+pub fn Painter.own_brush(p: Painter, color: Color) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } { new_brush(p.target, color)? }
+
+fn Painter.tint(mut p: Painter, color: Color) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    // ID2D1SolidColorBrush.SetColor [8]
+    win.com.Com.tint(win.com.slot(p.solid, 8), p.solid, rgba(color))
+}
+
+fn Painter.pick(mut p: Painter, fill: Fill, area: Rect) -> Brush needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    match fill {
+        .Flat(c) => {
+            p.tint(c)
+            Brush { raw: p.solid, own: false }
+        }
+        .Down(a, b) => {
+            let x = rgba(a)
+            let y = rgba(b)
+            let list: [f32; 10] = [0.0, x.r, x.g, x.b, x.a, 1.0, y.r, y.g, y.b, y.a]
+            p.linear(Edges { left: area.x, top: area.y, right: area.x, bottom: area.bottom() }, list, 2)?
+        }
+        .Slant(a, b, c) => {
+            let x = rgba(a)
+            let y = rgba(b)
+            let z = rgba(c)
+            let list: [f32; 15] = [0.0, x.r, x.g, x.b, x.a, 0.5, y.r, y.g, y.b, y.a, 1.0, z.r, z.g, z.b, z.a]
+            p.linear(edges(area), list, 3)?
+        }
+    }
+}
+
+/// `way`의 왼쪽 위에서 오른쪽 아래로 가는 붓.
+fn Painter.linear(p: Painter, way: Edges, list: [f32], count: u64) -> Brush needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let stops = p.stops(list, count)?
+    let made: u64 = 0
+    // ID2D1RenderTarget.CreateLinearGradientBrush [10]
+    let code = win.com.Com.linear(win.com.slot(p.target, 10), p.target, way, 0, stops, mut made)
+    win.com.release(stops)
+    win.com.check(code)?
+    Brush { raw: made, own: true }
+}
+
+/// `list`는 `D2D1_GRADIENT_STOP`(자리, r, g, b, a)을 이어 놓은 것이다.
+fn Painter.stops(p: Painter, list: [f32], count: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let made: u64 = 0
+    // ID2D1RenderTarget.CreateGradientStopCollection [9]
+    win.com.check(win.com.Com.stops(
+        win.com.slot(p.target, 9), p.target, list, count,
+        win.sys.D2D1_GAMMA_2_2.to_u64(), win.sys.D2D1_EXTEND_MODE_CLAMP.to_u64(), mut made,
+    ))?
+    made
+}
+
+priv fn put_back(b: Brush) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if b.own { win.com.release(b.raw) }
+}
+
+// 모양. 하나쯤 못 그려도 나머지는 그린다.
+
+pub fn Painter.fill(mut p: Painter, area: Rect, radius: f32, fill: Fill) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let brush = p.pick(fill, area) catch { win.com.Failed { .. } => return }
+    // ID2D1RenderTarget.FillRoundedRectangle [19]
+    win.com.Com.fill_round(win.com.slot(p.target, 19), p.target, rounded(area, radius), brush.raw)
+    put_back(brush)
+}
+
+/// 테두리. 선의 가운데가 `area`의 가장자리에 놓인다.
+pub fn Painter.stroke(mut p: Painter, area: Rect, radius: f32, width: f32, fill: Fill) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    p.outline(area, radius, width, fill, 0)
+}
+
+pub fn Painter.dashed(mut p: Painter, area: Rect, radius: f32, width: f32, fill: Fill) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    p.outline(area, radius, width, fill, p.dashes)
+}
+
+fn Painter.outline(mut p: Painter, area: Rect, radius: f32, width: f32, fill: Fill, style: u64) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let brush = p.pick(fill, area) catch { win.com.Failed { .. } => return }
+    // ID2D1RenderTarget.DrawRoundedRectangle [18]
+    win.com.Com.draw_round(win.com.slot(p.target, 18), p.target, rounded(area, radius), brush.raw, width, style)
+    put_back(brush)
+}
+
+pub fn Painter.line(mut p: Painter, from: (f32, f32), to: (f32, f32), width: f32, color: Color) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    p.tint(color)
+    // ID2D1RenderTarget.DrawLine [15]
+    win.com.Com.draw_line(
+        win.com.slot(p.target, 15), p.target, win.com.spot(from.0, from.1), win.com.spot(to.0, to.1), p.solid, width, 0,
+    )
+}
+
+/// 가운데에서 바깥으로 옅어지는 빛.
+pub fn Painter.glow(mut p: Painter, centre: (f32, f32), radius: f32, color: Color) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let x = rgba(color)
+    let y = rgba(color.fade(0.35))
+    let z = rgba(color.fade(0.0))
+    let list: [f32; 15] = [0.0, x.r, x.g, x.b, x.a, 0.5, y.r, y.g, y.b, y.a, 1.0, z.r, z.g, z.b, z.a]
+    let stops = p.stops(list, 3) catch { win.com.Failed { .. } => return }
+    let ball = Ball { x: centre.0, y: centre.1, offset_x: 0.0, offset_y: 0.0, radius_x: radius, radius_y: radius }
+    let brush: u64 = 0
+    // ID2D1RenderTarget.CreateRadialGradientBrush [11]
+    let code = win.com.Com.radial(win.com.slot(p.target, 11), p.target, ball, 0, stops, mut brush)
+    win.com.release(stops)
+    if code < 0 { return }
+    let area = Rect.new(centre.0 - radius, centre.1 - radius, radius * 2.0, radius * 2.0)
+    // ID2D1RenderTarget.FillRectangle [17]
+    win.com.Com.fill(win.com.slot(p.target, 17), p.target, edges(area), brush)
+    win.com.release(brush)
+}
+
+// 그림
+
+pub fn Painter.has_picture(p: Painter, key: u32) -> bool { p.pictures.contains(key) }
+
+/// `key`로 기억해 둔다. 못 올리면 없는 것으로 남는다.
+pub fn Painter.keep_picture(mut p: Painter, key: u32, frame: vision.frame.Frame) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    // Windows는 이 크기만큼 읽는다.
+    assert frame.pixels.len() == frame.width.to_u64() * frame.height.to_u64() * 4
+    let how = BitmapHow {
+        format: win.sys.DXGI_FORMAT_B8G8R8A8_UNORM,
+        alpha: win.sys.D2D1_ALPHA_MODE_PREMULTIPLIED,
+        dpi_x: 96.0,
+        dpi_y: 96.0,
+    }
+    let made: u64 = 0
+    // ID2D1RenderTarget.CreateBitmap [4]
+    let code = win.com.Com.bitmap(
+        win.com.slot(p.target, 4), p.target, win.com.pair(frame.width, frame.height), frame.pixels,
+        frame.width.to_u64() * 4, how, mut made,
+    )
+    if code < 0 { return }
+    p.forget(key)
+    p.pictures.insert(key, made)
+}
+
+/// 모르는 `key`면 아무것도 안 그린다.
+pub fn Painter.picture(mut p: Painter, key: u32, area: Rect, opacity: f32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let .Some(bitmap) = p.pictures.get_cloned(key) else { return }
+    // ID2D1RenderTarget.DrawBitmap [26]
+    win.com.Com.draw_bitmap(
+        win.com.slot(p.target, 26), p.target, bitmap, edges(area), opacity,
+        win.sys.D2D1_BITMAP_INTERPOLATION_MODE_LINEAR.to_u64(), 0,
+    )
+}
+
+/// 기억해 둔 그림을 버린다. 큰 그림이 안 보이게 됐을 때 쓴다.
+pub fn Painter.forget(mut p: Painter, key: u32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if p.pictures.remove(key) is .Some(old) { win.com.release(old) }
+}
+
+/// `pop_clip`까지 그리는 것 중 `area` 밖은 버린다.
+pub fn Painter.push_clip(mut p: Painter, area: Rect) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    // ID2D1RenderTarget.PushAxisAlignedClip [45]
+    win.com.Com.clip(win.com.slot(p.target, 45), p.target, edges(area), win.sys.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE.to_u64())
+}
+
+pub fn Painter.pop_clip(mut p: Painter) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    // ID2D1RenderTarget.PopAxisAlignedClip [46]
+    win.com.Com.v0(win.com.slot(p.target, 46), p.target)
+}

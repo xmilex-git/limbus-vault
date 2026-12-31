@@ -1,0 +1,1111 @@
+/// 지금 보이는 선택지 중 무엇을 고르면 좋은지 정한다.
+///
+/// 순서는 피하기 > 필수 > 필수 합성 재료 > 합성 재료 > 노릴 기프트다. 공략에 있는 것이 하나도
+/// 안 보일 때만 키워드와 등급으로 공략 밖의 것을 권한다.
+///
+/// 상점 쪽 규칙(`Advisor.goals`, `Advisor.shop` 따위)은 `guide/shop.blood`에 있다.
+namespace guide.advise
+
+@derive(Copy, Eq, Show)
+pub enum Rank {
+    /// 고르면 손해다.
+    Avoid
+    /// 공략 추천.
+    Pick
+    /// 공략에는 없지만 이 중에서는 낫다.
+    Extra
+}
+
+@derive(Eq, Show)
+pub struct Advice {
+    pub rank: Rank
+    /// 클수록 먼저. 같은 화면 안에서만 비교한다.
+    pub score: i32
+    /// 이걸 고르면 얻는 (또는 만들 수 있는) 기프트.
+    pub gifts: Vec<u16>
+    pub why: str
+}
+
+/// 추천의 무게. 필수 S, 합성 재료나 가야 할 팩 A, 있으면 좋은 것 B.
+@derive(Copy, Eq, Show)
+pub enum Tier {
+    S
+    A
+    B
+}
+
+pub fn Advice.tier(a: Advice) -> Tier {
+    if a.score >= MUST {
+        Tier.S
+    } else if a.score >= PART_GOAL {
+        Tier.A
+    } else {
+        Tier.B
+    }
+}
+
+pub const MUST: i32 = 1000
+/// 여기까지가 상점에서 사는 층이다. 11층부터는 익스트림이라 클리어해야 준다.
+priv const LAST_SHOP: u8 = 10
+/// 이 층까지는 공략에 적힌 팩을 다 들른다.
+priv const LAST_ROUTE: u8 = 14
+/// 마지막 층은 어려워서 공략에 적힌 쉬운 팩 말고는 가면 안 된다.
+priv const LAST: u8 = 15
+priv const MUST_PART: i32 = 800
+priv const PART: i32 = 550
+/// 공략에 따로 없는 덱 키워드 4단계의 재료와 완성품.
+pub const PART_GOAL: i32 = 500
+pub const KEY_GOAL: i32 = 540
+priv const WANT: i32 = 400
+/// 덱 키워드이기만 한 것.
+pub const KEY: i32 = 300
+
+/// 이 층에서 꼭 떠야 하는 것.
+@derive(Eq, Show, Default)
+pub struct Quarry {
+    /// 이 중 하나로 가야 한다. 비어 있으면 어느 팩이든 `gifts` 중 하나가 클리어 보너스에 있으면 된다.
+    pub packs: Vec<u16>
+    pub gifts: Vec<u16>
+}
+
+/// 꼭 떠야 하는 기프트를 찾는 층에서 지금 할 일.
+@derive(Eq, Show)
+pub enum Hunt {
+    /// 떴다. 클리어 보너스에서 본 것들이고, 정해진 팩만 떴으면 비어 있다.
+    Found(Vec<u16>)
+    Refresh
+    /// 새로고침을 다 썼다. 던전을 나갔다 다시 들어온다.
+    Reset
+}
+
+pub struct Advisor {
+    pub data: view guide.data.Data
+    pub guide: view guide.data.Guide
+    pub progress: view guide.progress.Progress
+}
+
+/// 이벤트에서 받을 기프트 하나와 그 의견.
+priv struct Prize {
+    pub advice: Advice
+    pub gift: u16
+}
+
+/// 앞으로 들러야 할 팩. `last`는 갈 수 있는 마지막 층, `at`은 `guide.stops`의 번호.
+priv struct Due {
+    pub last: u8
+    pub pack: u16
+    pub at: u64
+}
+
+priv fn has_id(ids: [u16], id: u16) -> bool {
+    for x in ids {
+        if x == id { return true }
+    }
+    false
+}
+
+priv fn is_avoid(found: Option<Advice>) -> bool {
+    if found is .Some(x) { x.rank == Rank.Avoid } else { false }
+}
+
+priv fn is_pick(found: Option<Advice>) -> bool {
+    if found is .Some(x) { x.rank == Rank.Pick } else { false }
+}
+
+priv fn any_pick(list: [Option<Advice>]) -> bool {
+    for i in 0..list.len() {
+        if is_pick(list[i]) { return true }
+    }
+    false
+}
+
+priv fn abs_diff(a: u8, b: u8) -> u8 {
+    if a > b { a - b } else { b - a }
+}
+
+priv fn avoid(why: str) -> Advice {
+    let text = if why.is_empty() { "공략에서 피하라고 함" } else { why.clone() }
+    Advice { rank: Rank.Avoid, score: -1, gifts: [], why: text }
+}
+
+priv fn pick(score: i32, move why: str) -> Option<Advice> {
+    .Some(Advice { rank: Rank.Pick, score: score, gifts: [], why: why })
+}
+
+/// 공략에 적힌 이유가 없으면 무엇을 하는 기프트인지라도 보여 준다.
+priv fn says(why: str, effect: str, other: str) -> str {
+    if !why.is_empty() { return why.clone() }
+    if !effect.is_empty() { return effect.clone() }
+    other.clone()
+}
+
+/// 기프트 하나. 이미 있거나 공략에 없으면 `None`.
+pub fn Advisor.gift(a: Advisor, id: u16) -> Option<Advice> {
+    let found = a.worth(id)
+    if a.progress.owned.contains(id) && !is_avoid(found) { return .None }
+    found
+}
+
+priv fn want_at(a: Advisor, id: u16) -> Option<u64> {
+    for i in 0..a.guide.wants.len() {
+        if a.guide.wants[i].gift == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn craft_at(a: Advisor, id: u16) -> Option<u64> {
+    for i in 0..a.guide.crafts.len() {
+        if a.guide.crafts[i].to == id && a.plan_ok(a.guide.crafts[i].plan) { return .Some(i) }
+    }
+    .None
+}
+
+/// 이 층의 칸이나 지금 있는 팩의 칸 중 `id`를 먹으라는 첫째 칸.
+priv fn stop_with(a: Advisor, id: u16) -> Option<u64> {
+    for i in 0..a.guide.stops.len() {
+        if a.guide.stops[i].gifts.contains(id) && stop_open(a, i, a.progress.floor) { return .Some(i) }
+    }
+    if stop_here_at(a) is .Some(i) {
+        if a.guide.stops[i].gifts.contains(id) { return .Some(i) }
+    }
+    .None
+}
+
+/// 가졌는지는 따지지 않고 본다. 팔거나 강화할 것을 고를 때 쓴다.
+pub fn Advisor.worth(a: Advisor, id: u16) -> Option<Advice> {
+    for i in 0..a.guide.avoid_gifts.len() {
+        if a.guide.avoid_gifts[i].0 == id { return .Some(avoid(a.guide.avoid_gifts[i].1)) }
+    }
+    let gift = a.data.gift(id)
+    let grade: i32 = gift.grade.to_i32() * 10
+    let want = want_at(a, id)
+    let craft = craft_at(a, id)
+    if want is .Some(i) {
+        if a.guide.wants[i].must {
+            return pick(MUST + grade, says(a.guide.wants[i].why, gift.effect, "필수 기프트"))
+        }
+    }
+    if craft is .Some(i) {
+        if a.guide.crafts[i].must {
+            return pick(MUST + grade, says(a.guide.crafts[i].why, gift.effect, "합성 목표 기프트"))
+        }
+    }
+    if has_id(a.observed(), id) {
+        return pick(MUST + grade, "관측으로 노리는 기프트")
+    }
+    // 공략이 층마다 먹으라고 한 것은 전부 필수다.
+    let floor_must = a.is_must(id) && !a.spent(id)
+    if a.part_of(id) is .Some((to, must)) {
+        let score: i32 = if floor_must { MUST } else if must { MUST_PART } else { PART }
+        return .Some(Advice {
+            rank: Rank.Pick
+            score: score + grade
+            gifts: [to]
+            why: "${a.data.gift(to).name} 재료"
+        })
+    }
+    let want_score: i32 = if floor_must { MUST } else { WANT }
+    if want is .Some(i) {
+        return pick(want_score + grade, says(a.guide.wants[i].why, gift.effect, "있으면 좋은 기프트"))
+    }
+    if craft is .Some(i) {
+        return pick(want_score + grade, says(a.guide.crafts[i].why, gift.effect, "합성 목표 기프트"))
+    }
+    if stop_with(a, id) is .Some(i) {
+        return pick(want_score + grade, says(a.guide.stops[i].why, gift.effect, "이 층에서 노리는 기프트"))
+    }
+    if floor_must {
+        return pick(MUST + grade, says("", gift.effect, "공략 층별 필수"))
+    }
+    .None
+}
+
+/// 공략 밖의 것보다 먼저 볼 만큼 무거운 의견인지.
+priv fn is_strong(found: Option<Advice>) -> bool {
+    if found is .Some(x) { x.rank == Rank.Avoid || x.score > PART } else { false }
+}
+
+/// 여러 기프트 중 고르기. 공략 것이 하나도 없으면 공략 밖에서 하나 권한다.
+pub fn Advisor.gifts(a: Advisor, ids: [u16]) -> Vec<Option<Advice>> {
+    let out: Vec<Option<Advice>> = []
+    for id in ids {
+        let own = a.gift(id)
+        if !is_strong(own) {
+            let early = earner(a, id)
+            if early.is_some() { own = early }
+        }
+        out.push(move own)
+    }
+    if any_pick(out) { return out }
+    // 같으면 뒤의 것.
+    let best: Option<u64> = .None
+    let top: i32 = 0
+    for i in 0..ids.len() {
+        if out[i].is_some() || a.progress.owned.contains(ids[i]) { continue }
+        let value = extra(a, ids[i])
+        if best.is_none() || value >= top {
+            best = .Some(i)
+            top = value
+        }
+    }
+    if best is .Some(i) {
+        let gift = a.data.gift(ids[i])
+        let why = if a.guide.keywords.contains(gift.keyword) {
+            "공략 외. ${gift.keyword} 덱에 맞음"
+        } else {
+            "공략 외. 등급 높음"
+        }
+        out[i] = .Some(Advice { rank: Rank.Extra, score: top, gifts: [], why: why })
+    }
+    out
+}
+
+/// 1층에서 「뜬 팩이면 아무거나」로 찾던 코스트 기프트. 일찍 얻을수록 이득이라 5층까지만 권한다.
+priv fn earner(a: Advisor, id: u16) -> Option<Advice> {
+    if a.progress.floor > 5 || a.progress.owned.contains(id) { return .None }
+    for i in 0..a.guide.stops.len() {
+        if a.guide.stops[i].any && a.guide.stops[i].gifts.contains(id) {
+            return pick(PART, "코스트 기프트. 일찍 얻을수록 이득")
+        }
+    }
+    .None
+}
+
+priv fn extra(a: Advisor, id: u16) -> i32 {
+    let gift = a.data.gift(id)
+    let keyword: i32 = if gift.keyword == "범용" { 25 } else { 0 }
+    for i in 0..a.guide.keywords.len() {
+        if a.guide.keywords[i] == gift.keyword {
+            keyword = 60 - 5 * i.to_i32()
+            break
+        }
+    }
+    keyword + gift.grade.to_i32() * 10
+}
+
+pub fn Advisor.plan_ok(a: Advisor, plan: Option<u8>) -> bool {
+    plan.is_none() || a.progress.plan.is_none() || plan == a.progress.plan
+}
+
+/// 고른 안의 것인지. 안을 안 골랐으면 첫째 안으로 본다.
+pub fn Advisor.planned(a: Advisor, plan: Option<u8>) -> bool {
+    let mine: u8 = a.progress.plan ?? 0
+    (plan ?? mine) == mine
+}
+
+/// 지금 안에 맞고 아직 못 만든 합성인지. `at`은 `guide.crafts`의 번호.
+priv fn craft_open(a: Advisor, at: u64) -> bool {
+    a.plan_ok(a.guide.crafts[at].plan) && !a.progress.owned.contains(a.guide.crafts[at].to)
+}
+
+/// 지금 안에 맞고 아직 못 만든 합성.
+pub fn Advisor.crafts(a: Advisor) -> Vec<view guide.data.Craft> {
+    let out: Vec<view guide.data.Craft> = []
+    for i in 0..a.guide.crafts.len() {
+        if craft_open(a, i) {
+            let one: view guide.data.Craft = a.guide.crafts[i]
+            out.push(one)
+        }
+    }
+    out
+}
+
+/// 관측으로 노리는 기프트. 안을 안 골랐으면 첫째 안을 따른다.
+pub fn Advisor.observed(a: Advisor) -> [u16] {
+    let mine: u8 = a.progress.plan ?? 0
+    let at = mine.to_u64()
+    if at < a.guide.plans.len() { return a.guide.plans[at].observe.view_of() }
+    // 빈 목록.
+    a.guide.start_gifts.view_of()[0..0]
+}
+
+/// 아직 필요한 재료면 (무엇의 재료인지, 필수인지).
+pub fn Advisor.part_of(a: Advisor, id: u16) -> Option<(u16, bool)> {
+    let best: Option<(u16, bool)> = .None
+    for i in 0..a.guide.crafts.len() {
+        if !craft_open(a, i) { continue }
+        let to = a.guide.crafts[i].to
+        let must = a.guide.crafts[i].must
+        if (must || best.is_none()) && made_with(a, to, id, 0) {
+            best = .Some((to, must))
+            if must { return best }
+        }
+    }
+    for i in 0..a.guide.wants.len() {
+        let to = a.guide.wants[i].gift
+        let must = a.guide.wants[i].must
+        if a.progress.owned.contains(to) { continue }
+        if (must || best.is_none()) && made_with(a, to, id, 0) {
+            best = .Some((to, must))
+            if must { return best }
+        }
+    }
+    best
+}
+
+/// `to`를 만들려면 `part`가 있어야 하는지. 중간 재료를 이미 만들었으면 그 아래는 안 본다.
+priv fn made_with(a: Advisor, to: u16, part: u16, depth: u8) -> bool {
+    if depth >= 6 { return false }
+    for r in a.data.gift(to).recipe {
+        if r == part { return true }
+        if !a.progress.owned.contains(r) && made_with(a, r, part, depth + 1) { return true }
+    }
+    false
+}
+
+/// 합성 화면에서: 지금 가진 것으로 만들 수 있는 것과, 재료가 하나 모자란 것.
+/// 앞의 수는 `guide.crafts`의 번호다.
+pub fn Advisor.craftable(a: Advisor) -> Vec<(u64, Vec<u16>)> {
+    let out: Vec<(u64, Vec<u16>)> = []
+    for i in 0..a.guide.crafts.len() {
+        if !craft_open(a, i) { continue }
+        let missing: Vec<u16> = []
+        for r in a.data.gift(a.guide.crafts[i].to).recipe {
+            if !a.progress.owned.contains(r) { missing.push(r) }
+        }
+        out.push((i, missing))
+    }
+    out.sort_by({ (x: (u64, Vec<u16>), y: (u64, Vec<u16>)) -> Ordering =>
+        std.Ord.cmp(x.1.len(), y.1.len()).then(std.Ord.cmp(!a.guide.crafts[x.0].must, !a.guide.crafts[y.0].must))
+    })
+    out
+}
+
+/// 이 층에 들를 만한 칸인지. `at`은 `guide.stops`의 번호.
+priv fn stop_open(a: Advisor, at: u64, floor: u8) -> bool {
+    if !a.guide.stops[at].floors.contains(floor) || !a.plan_ok(a.guide.stops[at].plan) { return false }
+    if a.guide.stops[at].pack is .Some(p) { return !a.progress.has_visited(p) }
+    true
+}
+
+/// 이 층에 들를 만한 칸들.
+pub fn Advisor.stops(a: Advisor, floor: u8) -> Vec<view guide.data.Stop> {
+    let out: Vec<view guide.data.Stop> = []
+    for i in 0..a.guide.stops.len() {
+        if stop_open(a, i, floor) {
+            let one: view guide.data.Stop = a.guide.stops[i]
+            out.push(one)
+        }
+    }
+    out
+}
+
+/// 이 층의 칸 중 그 팩의 첫째 칸.
+priv fn stop_of(a: Advisor, pack: u16, floor: u8) -> Option<u64> {
+    for i in 0..a.guide.stops.len() {
+        if a.guide.stops[i].pack is .Some(p) {
+            if p == pack && stop_open(a, i, floor) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// 공략에서 지금 있는 팩의 칸 번호.
+priv fn stop_here_at(a: Advisor) -> Option<u64> {
+    let .Some(here) = a.here() else { return .None }
+    for i in 0..a.guide.stops.len() {
+        if a.guide.stops[i].pack is .Some(p) {
+            if p == here && a.plan_ok(a.guide.stops[i].plan) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// 공략에서 지금 있는 팩의 칸. 이미 들어간 팩이라 `stops`에는 안 나온다.
+pub fn Advisor.stop_here(a: Advisor) -> Option<view guide.data.Stop> {
+    let .Some(at) = stop_here_at(a) else { return .None }
+    a.guide.stops.get_view(at)
+}
+
+/// 그 칸의 팩에서 정말 나오는 기프트인지. 다른 팩 칸에도 재료로 적혀 있을 수 있다.
+priv fn drops(a: Advisor, at: u64, id: u16) -> bool {
+    if !a.guide.stops[at].gifts.contains(id) { return false }
+    if a.guide.stops[at].pack is .Some(p) { return a.data.gift(id).packs.contains(p) }
+    false
+}
+
+/// 테마팩에서만 나오는 필수 기프트인데 공략에서 이 층이 마지막 기회다.
+priv fn last_chance(a: Advisor, id: u16, floor: u8) -> bool {
+    if !a.is_key(id) || a.data.gift(id).packs.is_empty() { return false }
+    if a.progress.owned.contains(id) || a.spent(id) { return false }
+    for i in 0..a.guide.stops.len() {
+        if !a.planned(a.guide.stops[i].plan) || !drops(a, i, id) { continue }
+        for f in a.guide.stops[i].floors {
+            if f > floor { return false }
+        }
+    }
+    true
+}
+
+/// 이 층에서 꼭 떠야 하는 것. 이미 얻었거나 그런 층이 아니면 `None`.
+pub fn Advisor.quarry(a: Advisor, floor: u8) -> Option<Quarry> {
+    for i in 0..a.guide.stops.len() {
+        if !a.planned(a.guide.stops[i].plan) || !a.guide.stops[i].floors.contains(floor) { continue }
+        if a.guide.stops[i].need.is_empty() { continue }
+        let got = false
+        for g in a.guide.stops[i].need {
+            if a.progress.owned.contains(g) { got = true }
+        }
+        if !got { return .Some(Quarry { packs: [], gifts: a.guide.stops[i].need.clone() }) }
+    }
+    let found = Quarry { packs: [], gifts: [] }
+    for i in 0..a.guide.stops.len() {
+        if !a.planned(a.guide.stops[i].plan) || !a.guide.stops[i].floors.contains(floor) { continue }
+        if a.guide.stops[i].spare { continue }
+        let .Some(pack) = a.guide.stops[i].pack else { continue }
+        if been(a, pack) { continue }
+        let hit = false
+        for g in a.guide.stops[i].gifts {
+            if drops(a, i, g) && last_chance(a, g, floor) {
+                found.gifts.push(g)
+                hit = true
+            }
+        }
+        if hit { found.packs.push(pack) }
+    }
+    if found.packs.is_empty() { return route(a, floor) }
+    .Some(found)
+}
+
+/// 들렀던 팩인지. 들어가는 것을 못 봤어도 거기서만 나오는 기프트가 있으면 들른 것이다.
+priv fn been(a: Advisor, pack: u16) -> bool {
+    if a.progress.has_visited(pack) { return true }
+    for g in a.progress.owned {
+        let gift = a.data.gift(g)
+        if gift.packs.len() == 1 && gift.packs[0] == pack && !has_id(a.observed(), g) { return true }
+    }
+    false
+}
+
+/// 14층까지 공략에 적힌 팩은 다 들러야 한다. 10층까지와 그 뒤는 나오는 팩이 달라 따로 센다.
+/// 15층은 공략에 적힌 것 중 아무거나 된다.
+///
+/// 어느 층까지 갈 팩이 남은 층만큼 있으면 그것이
+/// 먼저다. 예: 3·4층에만 나오는 오픈런과 탄환이 찍은 마침표. 그런 것이 없으면 이 층에 나오는
+/// 남은 팩 아무거나.
+priv fn route(a: Advisor, floor: u8) -> Option<Quarry> {
+    if floor > LAST_ROUTE { return last_floor(a, floor) }
+    let until: u8 = if floor >= 1 && floor <= LAST_SHOP { LAST_SHOP } else { LAST_ROUTE }
+    let left: Vec<Due> = []
+    for i in 0..a.guide.stops.len() {
+        if a.guide.stops[i].spare || !a.planned(a.guide.stops[i].plan) { continue }
+        let .Some(pack) = a.guide.stops[i].pack else { continue }
+        // 공략이 "3~4층"이라 적었어도 4층에만 나오는 팩이 있다.
+        let last: Option<u8> = .None
+        for f in a.guide.stops[i].floors {
+            if a.data.pack(pack).comes(f) && f >= (last ?? 0) { last = .Some(f) }
+        }
+        let .Some(end) = last else { continue }
+        if end < floor || end > until || been(a, pack) || a.is_done(a.guide.stops[i]) { continue }
+        left.push(Due { last: end, pack: pack, at: i })
+    }
+    // 이 층에 가라고 적힌 것부터.
+    left.sort_by({ (x: Due, y: Due) -> Ordering =>
+        std.Ord.cmp(abs_diff(a.guide.stops[x.at].best, floor), abs_diff(a.guide.stops[y.at].best, floor))
+    })
+    let end: u8 = floor
+    while end <= until {
+        let found = due_by(a, left, floor, end, (end - floor).to_u64() + 1)
+        if found.is_some() { return found }
+        end += 1
+    }
+    // 끝까지 봐도 빠듯하지 않으면 남은 것 전부를 본다.
+    due_by(a, left, floor, until, 0)
+}
+
+/// 15층. 대신 갈 팩은 뒤로 보낸다.
+priv fn last_floor(a: Advisor, floor: u8) -> Option<Quarry> {
+    let packs: Vec<u16> = []
+    let spares: Vec<u16> = []
+    for i in 0..a.guide.stops.len() {
+        if !stop_open(a, i, floor) { continue }
+        if a.guide.stops[i].pack is .Some(p) {
+            if a.guide.stops[i].spare { spares.push(p) } else { packs.push(p) }
+        }
+    }
+    for p in spares { packs.push(p) }
+    if packs.is_empty() { return .None }
+    .Some(Quarry { packs: packs, gifts: [] })
+}
+
+/// `end`층까지 가야 할 팩이 `floors`개 이상이면 그중 이 층에 나오는 것.
+priv fn due_by(a: Advisor, left: Vec<Due>, floor: u8, end: u8, floors: u64) -> Option<Quarry> {
+    let count: u64 = 0
+    for d in left {
+        if d.last <= end { count += 1 }
+    }
+    if count < floors { return .None }
+    let found = Quarry { packs: [], gifts: [] }
+    for d in left {
+        if d.last > end || !a.guide.stops[d.at].floors.contains(floor) { continue }
+        if !a.data.pack(d.pack).comes(floor) { continue }
+        found.packs.push(d.pack)
+        for g in a.guide.stops[d.at].gifts {
+            if !a.progress.owned.contains(g) { found.gifts.push(g) }
+        }
+    }
+    if found.packs.is_empty() { return .None }
+    .Some(found)
+}
+
+/// 그 팩에서 먹을 것을 이미 다 얻었는지.
+pub fn Advisor.is_done(a: Advisor, s: guide.data.Stop) -> bool {
+    for g in s.gifts {
+        if !a.progress.owned.contains(g) && !a.spent(g) { return false }
+    }
+    !s.gifts.is_empty()
+}
+
+/// 꼭 떠야 하는 것의 이름. 팩이면 "낙화 (생강꽃 가지)", 여럿이면 "오픈런·탄환이 찍은 마침표".
+pub fn Advisor.quarry_name(a: Advisor, q: Quarry) -> str {
+    if q.packs.is_empty() { return a.names(q.gifts) }
+    let count = q.packs.len()
+    if count > 3 {
+        return "${a.data.pack(q.packs[0]).name}·${a.data.pack(q.packs[1]).name} 외 ${count - 2}개"
+    }
+    let packs: Vec<str> = []
+    for p in q.packs { packs.push(a.data.pack(p).name.clone()) }
+    let shown = std.text.join(packs, "·")
+    if count > 1 || q.gifts.is_empty() || q.gifts.len() > 2 { return shown }
+    "${shown} (${a.names(q.gifts)})"
+}
+
+/// 보이는 팩을 다 봤을 때 무엇을 할지. `left`는 남은 새로고침이고 모르면 `None`.
+pub fn Advisor.hunt(a: Advisor, floor: u8, seen: [(u16, Vec<u16>)], left: Option<u8>) -> Option<Hunt> {
+    let .Some(q) = a.quarry(floor) else { return .None }
+    // 팩이 정해져 있으면 다른 팩의 보너스에 있어도 소용없다.
+    let there = false
+    let found: Vec<u16> = []
+    for i in 0..seen.len() {
+        if q.packs.contains(seen[i].0) { there = true }
+    }
+    for g in q.gifts {
+        for i in 0..seen.len() {
+            if !q.packs.is_empty() && !q.packs.contains(seen[i].0) { continue }
+            if seen[i].1.contains(g) {
+                found.push(g)
+                break
+            }
+        }
+    }
+    if there || !found.is_empty() { return .Some(Hunt.Found(found)) }
+    if left is .Some(n) {
+        if n == 0 { return .Some(Hunt.Reset) }
+    }
+    .Some(Hunt.Refresh)
+}
+
+/// 11층부터의 공략 팩에 붙일 까닭. 언제까지 가야 하고 무엇을 주는지.
+priv fn climb(a: Advisor, s: guide.data.Stop, floor: u8, gifts: [u16]) -> str {
+    if floor >= LAST {
+        if s.spare { return s.why.clone() }
+        return "15층은 여기. ${s.why}"
+    }
+    let end: u8 = 0
+    for f in s.floors {
+        if f > end { end = f }
+    }
+    let until = if end <= floor {
+        "필수. 이 층이 마지막"
+    } else if end == LAST_ROUTE {
+        "필수"
+    } else {
+        "필수. ${end}층까지만"
+    }
+    if gifts.is_empty() { return "${until}. ${s.why}" }
+    "${until}. 클리어하면 ${a.names(gifts)}"
+}
+
+/// 10층까지의 필수 팩에 붙일 까닭. 꼭 먹을 기프트가 따로 없을 때다.
+priv fn deadline(a: Advisor, stop: Option<u64>, floor: u8) -> str {
+    let .Some(at) = stop else { return "필수 팩. 이 층이 마지막" }
+    let end: u8 = 0
+    for f in a.guide.stops[at].floors {
+        if f > end { end = f }
+    }
+    // 아직 여러 층이 남았으면 급하지 않다.
+    let until = if end > floor + 1 {
+        "필수 팩"
+    } else if end > floor {
+        "필수 팩. ${end}층까지만 나옴"
+    } else {
+        "필수 팩. 이 층이 마지막"
+    }
+    if a.guide.stops[at].why.is_empty() { return until }
+    "${until}. ${a.guide.stops[at].why}"
+}
+
+/// `list` 중 `bonus`에 있는 것.
+priv fn both(list: [u16], bonus: [u16]) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for g in list {
+        if has_id(bonus, g) { out.push(g) }
+    }
+    out
+}
+
+/// 꼭 떠야 하는 것을 찾는 중의 팩 하나. 나머지 코스트 기프트는 차선일 뿐이다.
+priv fn hunted(a: Advisor, q: Quarry, id: u16, floor: u8, bonus: [u16]) -> Option<Advice> {
+    if !q.packs.is_empty() { return hunted_pack(a, q, id, floor, bonus) }
+    let hits = both(q.gifts, bonus)
+    if !hits.is_empty() {
+        let score = MUST + 100 * hits.len().to_i32() + bonus.len().to_i32()
+        let why = "${a.names(hits)} 떴음"
+        return .Some(Advice { rank: Rank.Pick, score: score, gifts: hits, why: why })
+    }
+    let next: Vec<u16> = []
+    for i in 0..a.guide.stops.len() {
+        if !a.guide.stops[i].any || !stop_open(a, i, floor) { continue }
+        for g in a.guide.stops[i].gifts {
+            if has_id(bonus, g) { next.push(g) }
+        }
+    }
+    if next.is_empty() { return .None }
+    let score = next.len().to_i32()
+    let why = "차선. ${a.names(next)}만 있음"
+    .Some(Advice { rank: Rank.Extra, score: score, gifts: next, why: why })
+}
+
+priv fn hunted_pack(a: Advisor, q: Quarry, id: u16, floor: u8, bonus: [u16]) -> Option<Advice> {
+    if !q.packs.contains(id) { return .None }
+    let gifts = both(q.gifts, a.data.pack(id).gifts)
+    let must: Vec<u16> = []
+    for g in gifts {
+        if a.is_key(g) { must.push(g) }
+    }
+    let stop = stop_of(a, id, floor)
+    let why = ""
+    if floor > LAST_SHOP {
+        if stop is .Some(at) { why = climb(a, a.guide.stops[at], floor, gifts) }
+    } else if must.is_empty() {
+        why = deadline(a, stop, floor)
+    } else if !both(must, bonus).is_empty() {
+        why = "${a.names(must)} 필수. 클리어 보너스로 나옴"
+    } else {
+        why = "${a.names(must)} 필수. 클리어 보너스엔 없음, 상점에서"
+    }
+    // 여럿 떴으면 보너스로 먹을 것이 보이는 팩부터, 그다음은 공략 차례대로.
+    // 못 고른 쪽은 다음 층에 간다.
+    let score: i32 = MUST + 100
+    if stop is .Some(at) {
+        // 15층에서 대신 갈 팩은 제일 쉬운 것이 없을 때만.
+        if a.guide.stops[at].spare { score = PART_GOAL + 100 }
+        if a.guide.stops[at].best == floor { score += 50 }
+    }
+    score += both(q.gifts, bonus).len().to_i32() * 20
+    for i in 0..q.packs.len() {
+        if q.packs[i] == id {
+            score -= i.to_i32()
+            break
+        }
+    }
+    .Some(Advice { rank: Rank.Pick, score: score, gifts: gifts, why: why })
+}
+
+/// 이 팩의 칸 중 지금 따를 것. 정해진 층, 대신 갈 팩이 아닌 것이 먼저고 같으면 뒤의 것.
+priv fn stop_to_take(a: Advisor, id: u16, floor: u8) -> Option<u64> {
+    let best: Option<u64> = .None
+    let top: u8 = 0
+    for i in 0..a.guide.stops.len() {
+        let .Some(p) = a.guide.stops[i].pack else { continue }
+        if p != id || !stop_open(a, i, floor) { continue }
+        let now = a.guide.stops[i].best == floor
+        // 노리던 것을 다 얻었으면 다른 팩이 낫다. 정해진 층이면 그대로 간다.
+        let open = now || a.guide.stops[i].gifts.is_empty()
+        for g in a.guide.stops[i].gifts {
+            if !a.progress.owned.contains(g) { open = true }
+        }
+        if !open { continue }
+        let rank: u8 = if a.guide.stops[i].spare { 0 } else { 2 }
+        if now { rank += 1 }
+        if best.is_none() || rank >= top {
+            best = .Some(i)
+            top = rank
+        }
+    }
+    best
+}
+
+/// 테마팩 하나. `bonus`는 클리어 보너스로 보이는 기프트.
+priv fn pack_advice(a: Advisor, id: u16, floor: u8, bonus: [u16]) -> Option<Advice> {
+    for i in 0..a.guide.avoid_packs.len() {
+        if a.guide.avoid_packs[i].pack != id { continue }
+        if a.guide.avoid_packs[i].floors.is_empty() || a.guide.avoid_packs[i].floors.contains(floor) {
+            return .Some(avoid(a.guide.avoid_packs[i].why))
+        }
+    }
+    if a.quarry(floor) is .Some(q) {
+        let told = hunted(a, q, id, floor, bonus)
+        if told.is_some() || floor < LAST || q.packs.is_empty() { return told }
+        return .Some(avoid("15층은 너무 어려움. ${a.data.pack(q.packs[0]).name} 권장"))
+    }
+    let good: Vec<(i32, u16)> = []
+    for g in bonus {
+        if a.gift(g) is .Some(x) {
+            if x.rank == Rank.Pick { good.push((x.score, g)) }
+        }
+    }
+    good.sort_by({ (x: (i32, u16), y: (i32, u16)) -> Ordering => std.Ord.cmp(y.0, x.0) })
+    let more: i32 = 0
+    let prizes: Vec<u16> = []
+    for i in 0..good.len() {
+        more += good[i].0 / 5
+        prizes.push(good[i].1)
+    }
+    // 필수 기프트를 확정으로 주는 팩은 그것만으로도 갈 만하다.
+    if good.len() > 0 {
+        if good[0].0 >= MUST { more += 300 }
+    }
+
+    if stop_to_take(a, id, floor) is .Some(at) {
+        let s: view guide.data.Stop = a.guide.stops[at]
+        let far = abs_diff(s.best, floor).to_i32()
+        let base: i32 = if s.spare { 300 } else if far == 0 { 1000 } else { 800 - far * 20 }
+        let left: Vec<u16> = []
+        for g in s.gifts {
+            if !a.progress.owned.contains(g) { left.push(g) }
+        }
+        let why = if !s.why.is_empty() {
+            s.why.clone()
+        } else if far == 0 || s.spare {
+            a.names(left)
+        } else {
+            "${s.best}층 팩 · ${a.names(left)}"
+        }
+        return .Some(Advice { rank: Rank.Pick, score: base + more, gifts: left, why: why })
+    }
+    // "이 기프트가 뜬 팩이면 아무거나"인 층.
+    let hits: Vec<u16> = []
+    for i in 0..a.guide.stops.len() {
+        if !a.guide.stops[i].any || !stop_open(a, i, floor) { continue }
+        for g in a.guide.stops[i].gifts {
+            if prizes.contains(g) { hits.push(g) }
+        }
+    }
+    if !hits.is_empty() {
+        let why = "이 층에서 노리는 ${a.names(hits)}"
+        return .Some(Advice { rank: Rank.Pick, score: 600 + more, gifts: hits, why: why })
+    }
+    if prizes.is_empty() { return .None }
+    let why = "클리어하면 ${a.names(prizes)}"
+    .Some(Advice { rank: Rank.Pick, score: more, gifts: prizes, why: why })
+}
+
+/// 그 팩에서만 나오는 것 중 노릴 기프트의 수.
+priv fn wanted_in(a: Advisor, pack: u16) -> i32 {
+    let count: i32 = 0
+    for g in a.data.pack(pack).gifts {
+        if is_pick(a.gift(g)) { count += 1 }
+    }
+    count
+}
+
+/// 고르는 화면의 팩들. `seen`은 (팩, 클리어 보너스).
+pub fn Advisor.packs(a: Advisor, floor: u8, seen: [(u16, Vec<u16>)]) -> Vec<Option<Advice>> {
+    let out: Vec<Option<Advice>> = []
+    for i in 0..seen.len() { out.push(pack_advice(a, seen[i].0, floor, seen[i].1)) }
+    if any_pick(out) || a.quarry(floor).is_some() { return out }
+    // 같으면 뒤의 것.
+    let best: Option<u64> = .None
+    let top: i32 = 0
+    for i in 0..seen.len() {
+        if out[i].is_some() || a.progress.has_visited(seen[i].0) { continue }
+        let count = wanted_in(a, seen[i].0)
+        if best.is_none() || count >= top {
+            best = .Some(i)
+            top = count
+        }
+    }
+    if best is .Some(i) {
+        let any = false
+        for s in 0..a.guide.stops.len() {
+            if a.guide.stops[s].any && stop_open(a, s, floor) { any = true }
+        }
+        let why = if top > 0 {
+            "노릴 한정 기프트 ${top}개"
+        } else if any {
+            "정해진 팩 없음. 덱에 맞는 팩 권장"
+        } else {
+            "공략 팩 안 보임. 새로고침 권장"
+        }
+        out[i] = .Some(Advice { rank: Rank.Extra, score: top, gifts: [], why: why })
+    }
+    out
+}
+
+/// 판정에 나갈 수 있는 인격들. 편성을 아직 못 봤으면 공략의 편성으로 본다.
+/// `sanity`는 화면에서 읽은 수감자별 정신력.
+pub fn Advisor.team(a: Advisor, sanity: [Option<i8>; 12]) -> guide.odds.Team {
+    let members: Vec<(u16, Option<i8>)> = []
+    if a.progress.lineup.is_empty() {
+        for i in 0..a.guide.members.len() {
+            let who = a.guide.members[i].identity
+            members.push((who, sanity[a.data.identities[who.to_u64()].sinner.to_u64()]))
+        }
+    } else {
+        for who in a.progress.lineup {
+            members.push((who, sanity[a.data.identities[who.to_u64()].sinner.to_u64()]))
+        }
+    }
+    guide.odds.Team { members: members }
+}
+
+/// 이벤트 선택지. `shown`은 화면에 보이는 선택지 번호.
+pub fn Advisor.choices(a: Advisor, event: u16, shown: [u16], team: guide.odds.Team) -> Vec<Option<Advice>> {
+    let out: Vec<Option<Advice>> = []
+    for c in shown { out.push(choice(a, event, c, team, 0)) }
+    if any_pick(out) { return out }
+    let worth: Vec<i32> = []
+    for c in shown { worth.push(chance_worth(a, event, c, team, 0)) }
+    // 다 똑같으면 권할 것이 없다.
+    let differs = false
+    for w in worth {
+        if w != worth[0] { differs = true }
+    }
+    if !differs { return out }
+    // 같으면 앞의 것.
+    let best: Option<u64> = .None
+    let top: i32 = 0
+    for i in 0..shown.len() {
+        if out[i].is_some() { continue }
+        if best.is_none() || worth[i] > top {
+            best = .Some(i)
+            top = worth[i]
+        }
+    }
+    if best is .Some(i) {
+        let c: view guide.data.Choice = a.data.events[event.to_u64()].choices[shown[i].to_u64()]
+        let why = if c.gifts.is_empty() { "공략 외. 이 중 나음" } else { "공략 외. 받을 만함" }
+        out[i] = .Some(Advice { rank: Rank.Extra, score: top, gifts: c.gifts.clone(), why: why })
+    }
+    out
+}
+
+/// 결과 한쪽(이겼을 때나 졌을 때)에서 얻고 잃는 것의 값.
+priv fn side_worth(a: Advisor, team: guide.odds.Team, gifts: [u16], text: str) -> i32 {
+    let sum: i32 = 0
+    for g in gifts {
+        if !a.progress.owned.contains(g) { sum += extra(a, g) }
+    }
+    let good = text.contains("회복") || text.contains("코스트") || text.contains("증가") || text.contains("+")
+    if good && !text.contains("소멸") { sum += 15 }
+    let harm: i32 = match guide.odds.harm(a.data, team, text) {
+        guide.odds.Harm.None => 0,
+        guide.odds.Harm.Small => 10,
+        guide.odds.Harm.Fight => 25,
+        guide.odds.Harm.Hurt => 30,
+        guide.odds.Harm.Death => 300,
+    }
+    sum - harm
+}
+
+/// 공략에 없는 선택지를 골랐을 때 얻고 잃는 것을 이길 확률로 어림한 값.
+priv fn chance_worth(a: Advisor, event: u16, index: u16, team: guide.odds.Team, depth: u8) -> i32 {
+    let told: view guide.data.Event = a.data.events[event.to_u64()]
+    let c: view guide.data.Choice = told.choices[index.to_u64()]
+    let worth = side_worth(a, team, c.gifts, c.result)
+    if c.check is .Some(check) {
+        let win: i32 = 50
+        if guide.odds.best(a.data, team, check) is .Some(o) { win = o.middle() }
+        worth = (worth * win + side_worth(a, team, c.fail_gifts, c.fail) * (100 - win)) / 100
+    }
+    if c.more && depth < 3 {
+        let next: i32 = 0
+        for i in 0..told.choices.len() {
+            if told.choices[i].step != c.step + 1 { continue }
+            let value = chance_worth(a, event, i.to_u16(), team, depth + 1)
+            if value > next { next = value }
+        }
+        worth += next * 9 / 10
+    }
+    worth
+}
+
+/// 공략이 정해 준 답인데 받을 것을 이미 다 가졌는지. 그러면 따를 이유가 없다.
+priv fn answered(a: Advisor, answer: guide.data.Answer) -> bool {
+    let c: view guide.data.Choice = a.data.events[answer.event.to_u64()].choices[answer.choice.to_u64()]
+    for g in c.gifts {
+        if !a.progress.owned.contains(g) { return false }
+    }
+    !c.gifts.is_empty()
+}
+
+/// 받을 기프트 중 가장 무거운 것. 피할 것이 있으면 그것이고, 같으면 뒤의 것.
+priv fn best_prize(a: Advisor, list: [u16]) -> Option<Prize> {
+    let best: Option<Prize> = .None
+    let top: i32 = 0
+    for g in list {
+        let .Some(found) = a.gift(g) else { continue }
+        let weight: i32 = if found.rank == Rank.Avoid { 5000 } else { found.score }
+        if best.is_none() || weight >= top {
+            best = .Some(Prize { advice: found, gift: g })
+            top = weight
+        }
+    }
+    best
+}
+
+/// 피할 기프트면 그 까닭.
+priv fn bad_prize(a: Advisor, prize: Option<Prize>) -> Option<Advice> {
+    if prize is .Some(p) {
+        if p.advice.rank == Rank.Avoid {
+            return .Some(avoid("${a.data.gift(p.gift).name}: ${p.advice.why}"))
+        }
+    }
+    .None
+}
+
+priv fn choice(a: Advisor, event: u16, index: u16, team: guide.odds.Team, depth: u8) -> Option<Advice> {
+    let told: view guide.data.Event = a.data.events[event.to_u64()]
+    let c: view guide.data.Choice = told.choices[index.to_u64()]
+    for i in 0..a.guide.answers.len() {
+        let one: view guide.data.Answer = a.guide.answers[i]
+        if one.event != event || one.choice != index || answered(a, one) { continue }
+        return .Some(Advice { rank: Rank.Pick, score: 2000, gifts: c.gifts.clone(), why: one.why.clone() })
+    }
+    // 공략이 이 단계에서 다른 것을 고르라고 했으면 기프트가 좋아 보여도 권하지 않는다.
+    for i in 0..a.guide.answers.len() {
+        let one: view guide.data.Answer = a.guide.answers[i]
+        if one.event == event && one.step == c.step && !answered(a, one) { return .None }
+    }
+    let win = best_prize(a, c.gifts)
+    let lose = best_prize(a, c.fail_gifts)
+    let bad = bad_prize(a, win)
+    if bad.is_some() { return bad }
+    bad = bad_prize(a, lose)
+    if bad.is_some() { return bad }
+
+    let found: Option<Advice> = .None
+    if win is .Some(p) {
+        // 판정에 져도 쓸 만한 것을 받거나 판정이 없으면 언제나 받는다.
+        let sure: i32 = 100
+        if c.check is .Some(check) {
+            let chance: i32 = 0
+            if guide.odds.best(a.data, team, check) is .Some(o) { chance = o.middle() }
+            if chance < 1 || lose.is_none() { sure = chance }
+        }
+        found = .Some(Advice {
+            rank: Rank.Pick
+            // 받을 확률이 높거나 여러 개를 주면 조금 먼저.
+            score: p.advice.score + sure * 30 / 100 + c.gifts.len().to_i32()
+            gifts: [p.gift]
+            why: p.advice.why.clone()
+        })
+    } else if lose is .Some(p) {
+        found = .Some(Advice {
+            rank: Rank.Pick
+            score: p.advice.score / 2
+            gifts: [p.gift]
+            why: "판정 실패 시 획득. ${p.advice.why}"
+        })
+    }
+    // 다음 선택지가 있으면 거기서 받을 것도 조금 깎아서 셈에 넣는다.
+    if c.more && depth < 3 {
+        let next: Option<Advice> = .None
+        let top: i32 = 0
+        for i in 0..told.choices.len() {
+            if told.choices[i].step != c.step + 1 { continue }
+            let .Some(one) = choice(a, event, i.to_u16(), team, depth + 1) else { continue }
+            if one.rank != Rank.Pick { continue }
+            if next.is_none() || one.score >= top {
+                top = one.score
+                next = .Some(one)
+            }
+        }
+        if next is .Some(n) {
+            let score = n.score * 9 / 10
+            let better = if found is .Some(f) { f.score < score } else { true }
+            if better {
+                found = .Some(Advice {
+                    rank: Rank.Pick
+                    score: score
+                    gifts: n.gifts.clone()
+                    why: "다음 선택에서 ${n.why}"
+                })
+            }
+        }
+    }
+    found
+}
+
+/// "ㄱ·ㄴ 외 2개"
+pub fn Advisor.names(a: Advisor, gifts: [u16]) -> str {
+    let count = gifts.len()
+    if count == 0 { return "" }
+    let first = a.data.gift(gifts[0]).name.clone()
+    if count == 1 { return first }
+    let shown = "${first}·${a.data.gift(gifts[1]).name}"
+    if count == 2 { return shown }
+    "${shown} 외 ${count - 2}개"
+}
+
+/// 편성에 맞는 공략 후보.
+@derive(Copy, Eq, Show)
+pub struct Fit {
+    pub guide: u64
+    /// (맞은 핵심 인격, 전체 핵심 인격)
+    pub core: (u8, u8)
+    /// (맞은 인격, 전체 인격)
+    pub all: (u8, u8)
+    /// (무리에 드는 인격, 필요한 수). 그런 조건이 없는 덱은 둘 다 0이다.
+    pub crowd: (u8, u8)
+}
+
+/// 이 덱이라고 봐도 되는지. 핵심이 반은 있고 무리도 찼다.
+pub fn Fit.is_deck(f: Fit) -> bool {
+    f.crowded() && f.core.0 > 0 && f.core.0 * 2 >= f.core.1
+}
+
+pub fn Fit.crowded(f: Fit) -> bool {
+    f.crowd.0 >= f.crowd.1
+}
+
+/// (맞은 인격, 전체 인격)
+priv fn members_in(g: guide.data.Guide, lineup: [u16], core_only: bool) -> (u8, u8) {
+    let hit: u8 = 0
+    let total: u8 = 0
+    for i in 0..g.members.len() {
+        if core_only && !g.members[i].core { continue }
+        total += 1
+        if has_id(lineup, g.members[i].identity) { hit += 1 }
+    }
+    (hit, total)
+}
+
+priv fn crowd_in(data: guide.data.Data, g: guide.data.Guide, lineup: [u16]) -> (u8, u8) {
+    if g.crowd is .Some((start, need)) {
+        let hit: u8 = 0
+        for who in lineup {
+            if data.identities[who.to_u64()].title.starts_with(start) { hit += 1 }
+        }
+        return (hit, need)
+    }
+    (0, 0)
+}
+
+/// 무리가 안 찬 덱은 맨 뒤. 핵심이 다 있는 공략이 맨 앞, 그다음 핵심 비율, 그다음 겹치는 수.
+priv fn fit_key(f: Fit) -> (bool, u32, u8) {
+    let core: u32 = if f.core.1 == 0 { 1 } else { f.core.1.to_u32() }
+    (f.crowded(), f.core.0.to_u32() * 100 / core, f.all.0)
+}
+
+/// 편성 12명과 겹치는 순서로 공략 셋. 핵심 인격이 먼저다.
+pub fn suggest(data: guide.data.Data, lineup: [u16]) -> Vec<Fit> {
+    let fits: Vec<Fit> = []
+    for i in 0..data.guides.len() {
+        fits.push(Fit {
+            guide: i
+            core: members_in(data.guides[i], lineup, true)
+            all: members_in(data.guides[i], lineup, false)
+            crowd: crowd_in(data, data.guides[i], lineup)
+        })
+    }
+    fits.sort_by({ (x: Fit, y: Fit) -> Ordering => std.Ord.cmp(fit_key(y), fit_key(x)) })
+    fits.truncate(3)
+    fits
+}
+
+/// 11층부터는 익스트림 팩만, 그 전에는 일반 팩만 나온다. 이름이 비슷할 때 거르는 데 쓴다.
+pub fn appears(data: guide.data.Data, pack: u16, floor: u8) -> bool {
+    (data.pack(pack).kind == guide.data.PackKind.Extreme) == (floor > 10)
+}

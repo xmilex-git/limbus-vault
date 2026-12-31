@@ -1,0 +1,732 @@
+/// 보관함의 공략 글을 그대로 보여 주는 화면. 글을 한 번 놓아 두고, 보이는 것만 그린다.
+///
+/// 큰 그림은 보이는 동안만 메모리에 푼다.
+namespace app.reader
+
+priv const BLUE: win.paint.Color = win.paint.Color { rgb: 0x8F_B8FF, alpha: 1.0 }
+priv const LINK: win.paint.Color = win.paint.Color { rgb: 0x8C_E6CF, alpha: 1.0 }
+priv const BODY_TEXT: win.paint.Color = win.paint.Color { rgb: 0xD9_E1E7, alpha: 1.0 }
+priv const CODE: win.paint.Color = win.paint.Color { rgb: 0xF0_C98A, alpha: 1.0 }
+priv const VIOLET: win.paint.Color = win.paint.Color { rgb: 0xC0_9BFF, alpha: 1.0 }
+
+/// `Painter`가 그림을 기억하는 번호. 기프트는 0부터 쓴다.
+priv const FACES: u32 = 0x1_0000
+priv const CHARTS: u32 = 0x2_0000
+priv const WHOLE: u32 = 0x4_0000
+
+/// 공략표 원본의 가로세로 비.
+priv const SHAPE: f32 = 0.5625
+/// 차례 단추의 높이.
+priv const CHIP: f32 = 26.0
+/// 표의 칸 옆 여백.
+priv const PAD: f32 = 9.0
+
+pub struct Reader {
+    pub guide: u64
+    priv shelf: Option<guide.shelf.Shelf>
+    priv note: Option<guide.note.Note>
+    priv sheet: Option<Sheet>
+    /// 지금 메모리에 풀어 둔 큰 그림.
+    priv loaded: Vec<u32>
+    /// 이번에 그린 큰 그림. 그릴 때마다 다시 쓴다.
+    priv seen: Vec<u32>
+}
+
+/// 어느 너비에 맞춰 다 놓은 글.
+priv struct Sheet {
+    width: f32
+    things: Vec<Thing>
+    /// 큰 제목들. 차례에 쓴다.
+    heads: Vec<Head>
+    tall: f32
+}
+
+priv struct Head {
+    y: f32
+    name: str
+    /// 차례에서 누를 자리.
+    chip: win.paint.Rect
+}
+
+priv struct Thing {
+    area: win.paint.Rect
+    what: What
+}
+
+priv enum What {
+    Text(win.laid.Laid, Vec<(win.paint.Rect, Spot)>)
+    Plate(win.paint.Color, win.paint.Color)
+    Chart(u64)
+}
+
+@derive(Copy, Eq)
+priv enum Spot {
+    Gift(u16)
+    /// 그림으로 나온 기프트.
+    Icon(u16)
+    Face(u64)
+    Pack(u16)
+    Web(u16)
+}
+
+pub fn Reader.open(s: app.state.State, which: u64) -> Reader needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } {
+    let g: view guide.data.Guide = s.data().guides[which]
+    let shelf: Option<guide.shelf.Shelf> = try {
+        .Some(app.supply.shelf(s.saved(), s.data(), s.supply.source)?)
+    } catch {
+        app.supply.Broken { .. } => .None,
+    }
+    let note: Option<guide.note.Note> = .None
+    if shelf is .Some(all) {
+        if all.text("공략/${g.deck} - ${g.level}.md") is .Some(text) { note = .Some(guide.note.Note.parse(text)) }
+    }
+    Reader { guide: which, shelf: shelf, note: note, sheet: .None, loaded: [], seen: [] }
+}
+
+/// 풀어 둔 그림과 놓아 둔 글을 놓아준다. 화면을 떠날 때 부른다.
+pub fn Reader.close(move r: Reader, mut pen: win.paint.Painter) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    for key in r.loaded { pen.forget(key) }
+    let sheet = std.mem.take(mut r.sheet)
+    if move sheet is .Some(old) { close_sheet(move old) }
+}
+
+priv fn close_sheet(move sheet: Sheet) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let Sheet { things, .. } = move sheet
+    for t in move things {
+        let Thing { what, .. } = move t
+        match move what {
+            .Text(laid, _) => win.laid.Laid.close(move laid)
+            .Plate(_, _) => {}
+            .Chart(_) => {}
+        }
+    }
+}
+
+/// 차례의 `n`번째 제목까지의 높이.
+pub fn Reader.head(r: Reader, n: u64) -> Option<f32> {
+    if r.sheet is .Some(sheet) {
+        if n < sheet.heads.len() { return .Some(sheet.heads[n].y) }
+    }
+    .None
+}
+
+/// 글 속 인터넷 주소.
+pub fn Reader.address(r: Reader, link: u16) -> Option<str> {
+    if r.note is .Some(note) {
+        if link.to_u64() < note.links.len() {
+            if note.links[link] is .Web(url) {
+                if url.starts_with("https://") { return .Some(url.clone()) }
+            }
+        }
+    }
+    .None
+}
+
+/// 아직 안 놓았거나 너비가 바뀌었으면 글을 다시 놓는다. 보여 줄 글이 없으면 거짓.
+priv fn settle(mut r: Reader, mut pen: win.paint.Painter, data: guide.data.Data, width: f32) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let ready = if r.sheet is .Some(old) { old.width == width } else { false }
+    if ready { return true }
+    let made: Option<Sheet> = .None
+    if r.note is .Some(note) {
+        if r.shelf is .Some(shelf) { made = .Some(build(mut pen, Know { data: data, note: note, shelf: shelf }, width)) }
+    }
+    if made.is_none() { return false }
+    let old = std.mem.replace(mut r.sheet, move made)
+    if move old is .Some(gone) { close_sheet(move gone) }
+    for key in r.loaded { pen.forget(key) }
+    r.loaded.clear()
+    true
+}
+
+pub fn Reader.paint(mut r: Reader, mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    if !settle(mut r, mut ui.pen, s.data(), area.w) {
+        ui.para(mut area, "공략 글 없음. 설정에서 '다시 확인' 필요.", app.ui.BODY, app.ui.DIM)
+        return
+    }
+    let room: win.paint.Rect = if ui.limit is .Some(l) { l } else { area }
+    r.seen.clear()
+    // 크게 본 그림은 `unzoom`이 놓아준다.
+    for key in r.loaded {
+        if key >= WHOLE { r.seen.push(key) }
+    }
+    let over: Option<(win.paint.Rect, Spot)> = .None
+    let tall: f32 = 0.0
+    if r.sheet is .Some(sheet) {
+        if r.shelf is .Some(shelf) {
+            tall = sheet.tall
+            over = draw(mut ui, sheet, shelf, area.x, area.y, room, mut r.seen)
+        }
+    }
+    let now = std.mem.take(mut r.seen)
+    let old = std.mem.replace(mut r.loaded, move now)
+    for key in old {
+        if !r.loaded.contains(key) { ui.pen.forget(key) }
+    }
+    r.seen = old
+    let _ = area.cut_top(tall)
+    let .Some(o) = over else { return }
+    match o.1 {
+        .Gift(g) => explain(mut ui, s, r.guide, g, o.0, room)
+        .Icon(g) => explain(mut ui, s, r.guide, g, o.0, room)
+        .Pack(p) => app.card.float_pack(mut ui, s.data(), p, o.0, room)
+        .Face(_) => {}
+        .Web(_) => {}
+    }
+}
+
+priv fn explain(mut ui: app.ui.Ui, s: app.state.State, which: u64, gift: u16, at: win.paint.Rect, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let advisor = guide.advise.Advisor { data: s.data(), guide: s.data().guides[which], progress: s.progress }
+    app.card.float_gift(mut ui, s.data(), .Some(advisor), gift, at, room)
+}
+
+/// 보이는 것만 그린다. 설명을 띄울 것과 그 자리를 돌려준다.
+priv fn draw(
+    mut ui: app.ui.Ui,
+    sheet: Sheet,
+    shelf: guide.shelf.Shelf,
+    x: f32,
+    y: f32,
+    room: win.paint.Rect,
+    mut seen: Vec<u32>,
+) -> Option<(win.paint.Rect, Spot)> needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    contents(mut ui, sheet, x, y)
+    let over: Option<(win.paint.Rect, Spot)> = .None
+    for t in sheet.things {
+        let r = t.area.moved(x, y)
+        if r.bottom() < room.y || r.y > room.bottom() { continue }
+        match t.what {
+            .Plate(fill, edge) => {
+                let round: f32 = if r.w < 6.0 { 1.5 } else { 12.0 }
+                ui.pen.fill(r, round, .Flat(fill))
+                if edge.alpha > 0.0 { ui.pen.stroke(r.inset(0.5), round, 1.0, .Flat(edge)) }
+            }
+            .Text(laid, spots) => {
+                ui.pen.laid(laid, (r.x, r.y))
+                for p in spots {
+                    let at = p.0.moved(r.x, r.y)
+                    if paint_spot(mut ui, p.1, at, shelf) { over = .Some((at, p.1)) }
+                }
+            }
+            .Chart(n) => {
+                let key = CHARTS + n.to_u32()
+                seen.push(key)
+                let most = (r.w * ui.pen.scale).ceil().to_u32()
+                load(mut ui.pen, key, shelf.get(n), .Some(most))
+                ui.pen.picture(key, r, 1.0)
+                if ui.touch(r, .Zoom(n.to_u16())) {
+                    ui.pen.stroke(r.inset(-1.0), 2.0, 2.0, .Flat(app.ui.MINT.fade(0.9)))
+                    let tag = win.paint.Rect.new(r.right() - 96.0, r.y + 10.0, 86.0, 24.0)
+                    ui.pen.fill(tag, 12.0, .Flat(win.paint.Color.of(0x0E_151C, 0.88)))
+                    ui.pen.text(tag, "크게 보기", app.ui.SMALL, .Centre, app.ui.TEXT)
+                }
+            }
+        }
+    }
+    over
+}
+
+/// 아직 안 푼 그림이면 푼다. `most`는 너비의 한도다.
+priv fn load(mut pen: win.paint.Painter, key: u32, bytes: [u8], most: Option<u32>) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if pen.has_picture(key) { return }
+    let frame = try {
+        if most is .Some(m) { win.image.unpack_within(bytes, m)? } else { win.image.unpack(bytes)? }
+    } catch {
+        win.com.Failed { .. } => return,
+    }
+    pen.keep_picture(key, frame)
+}
+
+/// 창을 다 쓰는 큰 그림. 다 안 들어가면 마우스 쪽을 보여 준다.
+pub fn Reader.zoom(mut r: Reader, mut ui: app.ui.Ui, n: u16, window: win.paint.Rect, radius: f32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    ui.hot.clear()
+    // 옆 판을 눌러도 닫힌다.
+    let _ = ui.touch(window.inset(-10_000.0), .Unzoom)
+    ui.pen.fill(window, radius, .Flat(win.paint.Color.of(0x06_090C, 0.94)))
+    let key = WHOLE + n.to_u32()
+    if !r.loaded.contains(key) { r.loaded.push(key) }
+    // 원본 한 점이 화면 한 점이 되게. 창이 더 크면 창에 맞춘다.
+    let w = (1600.0 / ui.pen.scale).max(window.w - 24.0)
+    let h = w * SHAPE
+    let mx = window.w / 2.0
+    let my = window.h / 2.0
+    if ui.mouse is .Some(m) {
+        mx = m.0 - window.x
+        my = m.1 - window.y
+    }
+    let at = win.paint.Rect.new(window.x + slide(window.w, w, mx), window.y + slide(window.h, h, my), w, h)
+    if r.shelf is .Some(shelf) { load(mut ui.pen, key, shelf.get(n.to_u64()), .None) }
+    ui.pen.push_clip(window)
+    ui.pen.picture(key, at, 1.0)
+    ui.pen.pop_clip()
+    let tag = win.paint.Rect.new(window.x + window.w / 2.0 - 110.0, window.bottom() - 44.0, 220.0, 28.0)
+    ui.pen.fill(tag, 14.0, .Flat(win.paint.Color.of(0x0E_151C, 0.9)))
+    ui.pen.stroke(tag.inset(0.5), 14.0, 1.0, .Flat(app.ui.WHITE.fade(0.08)))
+    ui.pen.text(tag, "마우스로 이동 · 누르면 닫힘", app.ui.SMALL, .Centre, app.ui.TEXT)
+}
+
+/// 길이 `size`인 그림을 `room` 안에서 얼마나 밀지. `at`은 마우스 자리다.
+priv fn slide(room: f32, size: f32, at: f32) -> f32 {
+    let spare = size + 24.0 - room
+    if spare <= 0.0 { return -spare / 2.0 + 12.0 }
+    // 가장자리까지 안 가도 끝이 보이게.
+    12.0 - spare * std.f32.clamp((at / room - 0.1) / 0.8, 0.0, 1.0)
+}
+
+/// 크게 본 그림을 놓아준다.
+pub fn Reader.unzoom(mut r: Reader, mut pen: win.paint.Painter) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    for key in r.loaded {
+        if key >= WHOLE { pen.forget(key) }
+    }
+    r.loaded.retain { key => key < WHOLE }
+}
+
+/// 큰 제목으로 바로 가는 단추들의 자리.
+priv fn chips(mut pen: win.paint.Painter, names: [str], width: f32) -> Vec<win.paint.Rect> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let out: Vec<win.paint.Rect> = []
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    for name in names {
+        let w = pen.measure(name, app.ui.SMALL, 400.0).0 + 22.0
+        if x > 0.0 && x + w > width {
+            x = 0.0
+            y += CHIP + 6.0
+        }
+        out.push(win.paint.Rect.new(x, y, w, CHIP))
+        x += w + 6.0
+    }
+    out
+}
+
+priv fn contents(mut ui: app.ui.Ui, sheet: Sheet, x: f32, y: f32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    for i in 0..sheet.heads.len() {
+        let r = sheet.heads[i].chip.moved(x, y)
+        let over = ui.touch(r, .Jump(i.to_u8()))
+        ui.pen.fill(r, CHIP / 2.0, .Flat(app.ui.WHITE.fade(if over { 0.10 } else { 0.04 })))
+        ui.pen.stroke(r.inset(0.5), CHIP / 2.0, 1.0, .Flat(app.ui.WHITE.fade(0.08)))
+        ui.pen.text(r, sheet.heads[i].name, app.ui.SMALL, .Centre, app.ui.TEXT)
+    }
+}
+
+/// 그리고, 설명을 띄워야 하면 참.
+priv fn paint_spot(mut ui: app.ui.Ui, spot: Spot, at: win.paint.Rect, shelf: guide.shelf.Shelf) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    match spot {
+        .Icon(g) => {
+            ui.gift(at, g, false)
+            ui.hovered(at)
+        }
+        .Face(n) => {
+            ui.pen.fill(at, at.h * 0.2, .Flat(win.paint.Color.of(0x05_070B, 0.6)))
+            let key = FACES + n.to_u32()
+            load(mut ui.pen, key, shelf.get(n), .None)
+            ui.pen.picture(key, at.inset(1.0), 1.0)
+            false
+        }
+        .Web(link) => {
+            if ui.touch(at, .Browse(link)) { ui.pen.fill(at, 4.0, .Flat(BLUE.fade(0.16))) }
+            false
+        }
+        .Gift(_) => shine(mut ui, at)
+        .Pack(_) => shine(mut ui, at)
+    }
+}
+
+priv fn shine(mut ui: app.ui.Ui, at: win.paint.Rect) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let over = ui.hovered(at)
+    if over { ui.pen.fill(at, 4.0, .Flat(LINK.fade(0.14))) }
+    over
+}
+
+// ── 놓기 ────────────────────────────────────────────────────────────────
+
+/// 글을 놓을 때 보는 것.
+@derive(Copy)
+priv struct Know {
+    data: view guide.data.Data
+    note: view guide.note.Note
+    shelf: view guide.shelf.Shelf
+}
+
+/// 글을 위에서 아래로 놓는다. 좌표는 글의 왼쪽 위가 (0, 0)이다.
+priv struct Builder {
+    things: Vec<Thing>
+    /// 큰 제목과 그 높이.
+    names: Vec<str>
+    heights: Vec<f32>
+}
+
+/// 글의 크기와 기본 색.
+@derive(Copy)
+priv struct Look {
+    size: u16
+    weight: win.paint.Weight
+    color: win.paint.Color
+}
+
+priv const NORMAL: Look = Look { size: 13, weight: .Regular, color: BODY_TEXT }
+
+priv fn build(mut pen: win.paint.Painter, know: Know, width: f32) -> Sheet needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let b = Builder { things: [], names: [], heights: [] }
+    let top = contents_tall(mut pen, know, width)
+    let tall = blocks(mut b, mut pen, know, know.note.blocks, 0.0, top, width)
+    let places = chips(mut pen, b.names, width)
+    let heads: Vec<Head> = []
+    for i in 0..places.len() {
+        heads.push(Head { y: b.heights[i], name: b.names[i].clone(), chip: places[i] })
+    }
+    let Builder { things, .. } = move b
+    Sheet { width: width, things: things, heads: heads, tall: tall }
+}
+
+/// 차례가 차지할 높이. 제목의 높이는 글을 놓으면서 채운다.
+priv fn contents_tall(mut pen: win.paint.Painter, know: Know, width: f32) -> f32 needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let names: Vec<str> = []
+    for b in know.note.blocks {
+        if b is .Heading(level, line) {
+            if level == 2 { names.push(plain(line)) }
+        }
+    }
+    let places = chips(mut pen, names, width)
+    if places.is_empty() { 0.0 } else { places[places.len() - 1].bottom() + 16.0 }
+}
+
+/// 덩어리들을 놓고 끝난 높이를 돌려준다.
+priv fn blocks(mut b: Builder, mut pen: win.paint.Painter, know: Know, all: [guide.note.Block], x: f32, y: f32, w: f32) -> f32
+    needs { std.Unsafe, win.sys.Win, win.com.Com }
+{
+    let end = y
+    for i in 0..all.len() {
+        // 제목에는 이미 줄이 있어서 바로 앞 가로줄은 겹쳐 보인다.
+        if (all[i] is .Rule) && i + 1 < all.len() {
+            if all[i + 1] is .Heading(_, _) { continue }
+        }
+        end = block(mut b, mut pen, know, all[i], x, end, w)
+        if i + 1 < all.len() { end += 10.0 }
+    }
+    end
+}
+
+priv fn block(mut b: Builder, mut pen: win.paint.Painter, know: Know, one: guide.note.Block, x: f32, y: f32, w: f32) -> f32
+    needs { std.Unsafe, win.sys.Win, win.com.Com }
+{
+    match one {
+        .Heading(level, line) => {
+            // 덱 이름은 창 위에 이미 있다.
+            if level == 1 { return y - 10.0 }
+            if level != 2 {
+                return text(mut b, mut pen, know, line, Look { size: 15, weight: .Bold, color: app.ui.TEXT }, x, y + 8.0, w)
+            }
+            b.heights.push(y)
+            b.names.push(plain(line))
+            let end = text(mut b, mut pen, know, line, Look { size: 19, weight: .Bold, color: app.ui.TEXT }, x, y + 14.0, w)
+            plate(mut b, win.paint.Rect.new(x, end + 5.0, w, 1.0), app.ui.WHITE.fade(0.16), app.ui.WHITE.fade(0.0))
+            end + 8.0
+        }
+        .Text(line) => text(mut b, mut pen, know, line, NORMAL, x, y, w)
+        .Picture(name) => {
+            let .Some(n) = know.shelf.find(name) else { return y }
+            let area = win.paint.Rect.new(x, y, w, w * SHAPE)
+            b.things.push(Thing { area: area, what: .Chart(n) })
+            area.bottom()
+        }
+        .List(first, items) => list(mut b, mut pen, know, first, items, x, y, w)
+        .Quote(tone, inner) => quoted(mut b, mut pen, know, tone, inner, x, y, w)
+        .Table(rows) => table(mut b, mut pen, know, rows, x, y, w)
+        .Code(code) => {
+            let line: Vec<guide.note.Piece> = [words(code, true)]
+            text(mut b, mut pen, know, line, NORMAL, x + 12.0, y, w - 24.0)
+        }
+        .Rule => {
+            plate(mut b, win.paint.Rect.new(x, y + 4.0, w, 1.0), app.ui.WHITE.fade(0.16), app.ui.WHITE.fade(0.0))
+            y + 9.0
+        }
+    }
+}
+
+priv fn words(text: str, code: bool) -> guide.note.Piece {
+    guide.note.Piece.Words(guide.note.Words { text: text.clone(), bold: false, code: code, struck: false, link: .None })
+}
+
+priv fn list(
+    mut b: Builder,
+    mut pen: win.paint.Painter,
+    know: Know,
+    first: Option<u64>,
+    items: [Vec<guide.note.Block>],
+    x: f32,
+    y: f32,
+    w: f32,
+) -> f32 needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let end = y
+    for i in 0..items.len() {
+        let mark: str = if first is .Some(f) { "${f + i}." } else { "•" }
+        let line: Vec<guide.note.Piece> = [words(mark, false)]
+        let look = Look { size: 13, weight: .Medium, color: app.ui.MINT }
+        let _ = text(mut b, mut pen, know, line, look, x + 4.0, end, 24.0)
+        end = blocks(mut b, mut pen, know, items[i], x + 22.0, end, w - 22.0) + 4.0
+    }
+    end - 4.0
+}
+
+priv fn quoted(
+    mut b: Builder,
+    mut pen: win.paint.Painter,
+    know: Know,
+    tone: guide.note.Tone,
+    inner: [guide.note.Block],
+    x: f32,
+    y: f32,
+    w: f32,
+) -> f32 needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let color: win.paint.Color = match tone {
+        .Plain => app.ui.GREY
+        .Note => BLUE
+        .Tip => app.ui.MINT
+        .Important => VIOLET
+        .Warning => app.ui.YELLOW
+        .Caution => app.ui.RED
+    }
+    // 판이 글보다 먼저 그려져야 해서 자리를 잡아 두고 높이는 나중에 채운다.
+    let place = b.things.len()
+    let empty = win.paint.Rect.new(0.0, 0.0, 0.0, 0.0)
+    plate(mut b, empty, color.fade(0.075), color.fade(0.30))
+    plate(mut b, empty, color.fade(0.85), color.fade(0.0))
+    let end = blocks(mut b, mut pen, know, inner, x + 18.0, y + 12.0, w - 32.0) + 12.0
+    b.things[place].area = win.paint.Rect.new(x, y, w, end - y)
+    b.things[place + 1].area = win.paint.Rect.new(x + 6.0, y + 12.0, 3.0, end - y - 24.0)
+    end
+}
+
+priv fn table(
+    mut b: Builder,
+    mut pen: win.paint.Painter,
+    know: Know,
+    rows: [Vec<Vec<guide.note.Piece>>],
+    x: f32,
+    y: f32,
+    w: f32,
+) -> f32 needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let count: u64 = 0
+    for row in rows {
+        if row.len() > count { count = row.len() }
+    }
+    if count == 0 { return y }
+    let natural: Vec<f32> = Vec.filled(count, 0.0)
+    let cells: Vec<Vec<Option<win.laid.Laid>>> = []
+    for i in 0..rows.len() {
+        let look = if i == 0 { Look { size: 12, weight: .Medium, color: app.ui.DIM } } else { NORMAL }
+        let made: Vec<Option<win.laid.Laid>> = []
+        for n in 0..rows[i].len() {
+            let laid = lay(mut pen, know, rows[i][n], look, 10_000.0)
+            if laid is .Some(l) { natural[n] = natural[n].max(l.size.0) }
+            made.push(move laid)
+        }
+        cells.push(move made)
+    }
+    let widths = columns(natural, w - 2.0 * PAD * count.to_f32())
+    let place = b.things.len()
+    plate(mut b, win.paint.Rect.new(0.0, 0.0, 0.0, 0.0), app.ui.WHITE.fade(0.04), app.ui.WHITE.fade(0.08))
+    let top = y
+    let i: u64 = 0
+    for row in move cells {
+        if i > 0 { plate(mut b, win.paint.Rect.new(x + 1.0, top, w - 2.0, 1.0), app.ui.WHITE.fade(0.08), app.ui.WHITE.fade(0.0)) }
+        let left = x + PAD
+        let start = b.things.len()
+        let tall: f32 = 16.0
+        let n: u64 = 0
+        for cell in move row {
+            if move cell is .Some(laid) {
+                laid.fit(widths[n])
+                let spots = spots_in(know, rows[i][n], laid)
+                let size = laid.size
+                tall = tall.max(size.1)
+                b.things.push(Thing { area: win.paint.Rect.new(left, 0.0, size.0, size.1), what: .Text(move laid, move spots) })
+            }
+            left += widths[n] + 2.0 * PAD
+            n += 1
+        }
+        for k in start..b.things.len() {
+            b.things[k].area.y = top + 7.0 + (tall - b.things[k].area.h) / 2.0
+        }
+        top += tall + 14.0
+        i += 1
+    }
+    b.things[place].area = win.paint.Rect.new(x, y, w, top - y)
+    top
+}
+
+priv fn plate(mut b: Builder, area: win.paint.Rect, fill: win.paint.Color, edge: win.paint.Color) {
+    b.things.push(Thing { area: area, what: .Plate(fill, edge) })
+}
+
+priv fn text(mut b: Builder, mut pen: win.paint.Painter, know: Know, line: [guide.note.Piece], look: Look, x: f32, y: f32, w: f32) -> f32
+    needs { std.Unsafe, win.sys.Win, win.com.Com }
+{
+    let made = lay(mut pen, know, line, look, w)
+    if move made is .Some(laid) {
+        let spots = spots_in(know, line, laid)
+        let area = win.paint.Rect.new(x, y, laid.size.0, laid.size.1)
+        b.things.push(Thing { area: area, what: .Text(move laid, move spots) })
+        return area.bottom()
+    }
+    y
+}
+
+priv fn lay(mut pen: win.paint.Painter, know: Know, line: [guide.note.Piece], look: Look, w: f32) -> Option<win.laid.Laid>
+    needs { std.Unsafe, win.sys.Win, win.com.Com }
+{
+    let runs: Vec<win.laid.Run> = []
+    for i in 0..line.len() {
+        match line[i] {
+            .Icon { size, .. } => runs.push(win.laid.Run.Gap(size.to_f32() + 4.0))
+            .Words(piece) => {
+                let link = target_of(know, piece.link)
+                let web = link is .Some(.Web(_))
+                let color: win.paint.Color = if piece.code {
+                    CODE
+                } else if web || (link is .Some(.Pack(_))) {
+                    BLUE
+                } else if link.is_some() {
+                    LINK
+                } else if piece.bold || piece.link.is_some() {
+                    app.ui.TEXT
+                } else {
+                    look.color
+                }
+                let weight: win.paint.Weight = if (look.weight is .Regular) && piece.bold { .Bold } else { look.weight }
+                runs.push(win.laid.Run.Text {
+                    text: beside_icon(line, i, piece.text),
+                    weight: weight,
+                    color: color,
+                    under: web,
+                    struck: piece.struck,
+                })
+            }
+        }
+    }
+    try {
+        .Some(win.laid.Laid.new(mut pen, runs, look.size, w)?)
+    } catch {
+        win.com.Failed { .. } => .None,
+    }
+}
+
+/// 링크가 가리키는 것. 앱이 모르는 노트면 `None`.
+priv fn target_of(know: Know, link: Option<u16>) -> Option<Spot> {
+    let .Some(n) = link else { return .None }
+    if n.to_u64() >= know.note.links.len() { return .None }
+    match know.note.links[n] {
+        .Web(_) => .Some(.Web(n))
+        .Note(folder, name) => {
+            if folder == "에고기프트" {
+                if know.data.gift_id(name) is .Some(id) { return .Some(.Gift(id)) }
+            }
+            if folder == "테마팩" {
+                if know.data.pack_id(name) is .Some(id) { return .Some(.Pack(id)) }
+            }
+            .None
+        }
+    }
+}
+
+/// 글 사이에 낀 그림이 무엇인지.
+priv fn icon_of(know: Know, name: str) -> Option<Spot> {
+    let folder = "기프트/"
+    if name.starts_with(folder) {
+        let gift: str = name[folder.len()..].clone()
+        while gift.ends_with(".webp") { gift = gift[..gift.len() - 5].clone() }
+        if know.data.gift_id(gift) is .Some(id) { return .Some(.Icon(id)) }
+        return .None
+    }
+    if know.shelf.find(name) is .Some(n) { .Some(.Face(n)) } else { .None }
+}
+
+/// 글 속 그림과 링크가 놓인 자리.
+priv fn spots_in(know: Know, line: [guide.note.Piece], laid: win.laid.Laid) -> Vec<(win.paint.Rect, Spot)> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let all: Vec<(win.paint.Rect, Spot)> = []
+    for i in 0..line.len() {
+        // 그림이면 한 변의 길이.
+        let side: f32 = 0.0
+        let found: Option<Spot> = .None
+        match line[i] {
+            .Words(piece) => { found = target_of(know, piece.link) }
+            .Icon { name, size } => {
+                found = icon_of(know, name)
+                side = size.to_f32()
+            }
+        }
+        let icon = line[i] is .Icon { .. }
+        if found is .Some(spot) {
+            for r in laid.areas(i) {
+                // 줄 높이가 아니라 그림 크기로 맞춘다.
+                let at = if icon { win.paint.Rect.new(r.x + 2.0, r.y + (r.h - side) / 2.0, side, side) } else { r }
+                all.push((at, spot))
+            }
+        }
+    }
+    all
+}
+
+priv fn plain(line: [guide.note.Piece]) -> str {
+    let out: str = ""
+    for p in line {
+        if p is .Words(piece) { out.push(piece.text) }
+    }
+    out
+}
+
+/// 칸 너비를 나눈다. 짧은 칸은 줄이 안 바뀌게 다 주고, 남는 자리를 긴 칸들이 나눠 갖는다.
+priv fn columns(natural: [f32], room: f32) -> Vec<f32> {
+    let count = natural.len()
+    let widths: Vec<f32> = Vec.filled(count, 0.0)
+    let done: Vec<bool> = Vec.filled(count, false)
+    let left = room.max(count.to_f32() * 20.0)
+    while true {
+        let open: u64 = 0
+        for d in done {
+            if !d { open += 1 }
+        }
+        if open == 0 { break }
+        let share = left / open.to_f32()
+        let fixed = false
+        for i in 0..count {
+            if !done[i] && natural[i] <= share {
+                widths[i] = natural[i]
+                done[i] = true
+                left -= natural[i]
+                fixed = true
+            }
+        }
+        if fixed { continue }
+        // 모두 길다. 긴 만큼 더 주되 차이를 누그러뜨린다.
+        let total: f32 = 0.0
+        for i in 0..count {
+            if !done[i] { total += natural[i].sqrt() }
+        }
+        for i in 0..count {
+            if !done[i] {
+                widths[i] = left * natural[i].sqrt() / total
+                done[i] = true
+            }
+        }
+        left = 0.0
+    }
+    if count > 0 { widths[count - 1] += left.max(0.0) }
+    widths
+}
+
+/// 글 뒤에 까는 어두운 판. 유리 뒤가 어지러워도 긴 글이 읽힌다.
+pub fn back(mut ui: app.ui.Ui, body: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    ui.pen.fill(body.inset(6.0), 14.0, .Flat(win.paint.Color.of(0x0A_0E13, 0.46)))
+}
+
+/// 그림 바로 뒤 이름이 다음 줄로 떨어지지 않게 사이 빈칸을 안 끊기는 것으로 바꾼다.
+/// 그림끼리만 이어질 때는 그대로 둬야 줄이 넘어간다.
+priv fn beside_icon(line: [guide.note.Piece], i: u64, text: str) -> str {
+    let after = i > 0 && (line[i - 1] is .Icon { .. })
+    let named = !text.trim_view().is_empty() || (i + 1 < line.len() && (line[i + 1] is .Words(_)))
+    if after && named && text.starts_with(" ") {
+        let rest: view str = text[1..]
+        return "\u{A0}$rest"
+    }
+    text.clone()
+}

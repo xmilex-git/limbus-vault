@@ -1,0 +1,247 @@
+/// 앱이 남기는 모든 것이 지나가는 곳.
+///
+/// 앱은 `Store`만 안다. 보통은 데이터베이스 하나(`Sqlite`)고, 저장할 수 없으면 `Memory`다. 둘 다
+/// `store_tests.blood`의 `keeps_the_promises`를 통과해야 한다.
+namespace guide.store
+
+/// 이름은 `진행`, `설정`처럼 앱이 정한 짧은 글이다.
+pub enum Store {
+    /// SQLite 파일 하나에 다 둔다.
+    Sqlite { db: win.sqlite.Db }
+    /// 껐다 켜면 사라진다. 시험과, 저장할 수 없는 환경에서 쓴다.
+    Memory { kept: Kept }
+}
+
+@derive(Default)
+pub struct Kept {
+    priv docs: Map<str, str>
+    priv logs: Map<str, Vec<str>>
+    priv blobs: Map<str, Vec<u8>>
+}
+
+@derive(Eq, Show)
+pub struct StoreError { pub why: str }
+
+pub const FILE: str = "mephistopheles.db"
+
+priv const TABLES: str = "CREATE TABLE doc(name TEXT PRIMARY KEY, text TEXT NOT NULL) STRICT, WITHOUT ROWID; CREATE TABLE log(id INTEGER PRIMARY KEY, name TEXT NOT NULL, line TEXT NOT NULL) STRICT; CREATE INDEX log_name ON log(name, id); CREATE TABLE blob(name TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT;"
+
+/// 예전에 지난 등반을 남기던 이름. 이제 안 남기므로 있던 것도 지운다.
+priv const PAST_RUNS: str = "등반 기록"
+
+pub fn Store.memory() -> Store {
+    let kept: Kept = std.Default.default()
+    Store.Memory(move kept)
+}
+
+/// 폴더의 데이터베이스를 연다. 없으면 만들고, 예전에 파일로 남긴 기록이 있으면 옮겨 담는다.
+/// 예전 파일은 지난 등반만 지우고 건드리지 않는다.
+pub fn Store.open(folder: str) -> Store
+    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { StoreError }
+{
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        let db = open_db(folder)?
+        Store.Sqlite(move db)
+    } catch {
+        std.sys.IoError { path, kind } => fail StoreError { why: "$path: $kind" },
+        win.sqlite.SqlError { why, .. } => fail StoreError { why: why.clone() },
+    }
+}
+
+/// 다 쓰고 닫는다.
+pub fn Store.close(move s: Store) needs { std.Unsafe, win.sqlite.Sqlite } {
+    match move s {
+        .Sqlite(db) => win.sqlite.Db.close_quiet(move db)
+        .Memory(_) => {}
+    }
+}
+
+priv fn open_db(folder: str) -> win.sqlite.Db
+    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { win.sqlite.SqlError }
+{
+    let db = win.sqlite.Db.open(std.path.join(folder, FILE))?
+    errdefer win.sqlite.Db.close_quiet(move db)
+    db.busy_timeout(2000)?
+    // 몇 줄씩만 읽고 쓰므로 캐시는 작아도 된다.
+    db.exec("PRAGMA cache_size = -128")?
+    prepare(db, folder)?
+    db
+}
+
+priv fn undo(db: win.sqlite.Db) needs { std.Unsafe, win.sqlite.Sqlite } {
+    let _ = try db.exec("ROLLBACK")
+}
+
+/// 표를 만들고 옛 기록을 옮기는 일은 한꺼번에 되거나 하나도 안 된다.
+priv fn prepare(db: win.sqlite.Db, folder: str)
+    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { win.sqlite.SqlError }
+{
+    db.exec("BEGIN")?
+    errdefer undo(db)
+    let version: i64 = 0
+    db.query("PRAGMA user_version", []) { mut row => version = row.int_within(0, 0, 0xffff_ffff)? }?
+    if version == 0 {
+        db.exec(TABLES)?
+        bring_files(db, folder)?
+    }
+    if version < 2 {
+        db.run("DELETE FROM log WHERE name = ?", [win.sqlite.Value.Text(PAST_RUNS.clone())])?
+        db.exec("PRAGMA user_version = 2")?
+        let _ = try std.sys.Fs.remove(std.path.join(folder, "$PAST_RUNS.log"))
+    }
+    db.exec("COMMIT")?
+}
+
+/// 못 읽는 파일은 없는 셈 친다.
+priv fn bring_files(db: win.sqlite.Db, folder: str)
+    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { win.sqlite.SqlError }
+{
+    let files: Vec<std.sys.DirEntry> = std.sys.Fs.list(folder) ?? []
+    for f in files {
+        let dot: u64 = f.name.rfind(".") ?? 0
+        if dot == 0 { continue }
+        let name: str = f.name[0..dot].clone()
+        let ending: str = f.name[dot + 1..].clone()
+        // 받아 둔 데이터는 새로 받으면 된다.
+        if ending != "txt" && ending != "log" && ending != "png" { continue }
+        let .Some(bytes) = (try std.sys.Fs.read(std.path.join(folder, f.name))).ok() else { continue }
+        if ending == "txt" {
+            let text = std.text.from_utf8_lossy(bytes)
+            db.run("INSERT INTO doc VALUES(?, ?)", [win.sqlite.Value.Text(name), win.sqlite.Value.Text(text)])?
+        } else if ending == "log" {
+            for line in std.text.from_utf8_lossy(bytes).lines() {
+                db.run(
+                    "INSERT INTO log(name, line) VALUES(?, ?)",
+                    [win.sqlite.Value.Text(name.clone()), win.sqlite.Value.Text(line.clone())],
+                )?
+            }
+        } else {
+            db.run("INSERT INTO blob VALUES(?, ?)", [win.sqlite.Value.Text("$name.png"), win.sqlite.Value.Blob(bytes)])?
+        }
+    }
+}
+
+priv fn put_row(db: win.sqlite.Db, sql: str, args: [win.sqlite.Value])
+    needs { std.Unsafe, win.sqlite.Sqlite } fails { StoreError }
+{
+    db.run(sql, args) catch {
+        win.sqlite.SqlError { why, .. } => fail StoreError { why: why.clone() },
+    }
+}
+
+/// `name`에 맞는 줄들의 첫 칸.
+priv fn texts(db: win.sqlite.Db, sql: str, name: str) -> Vec<str>
+    needs { std.Unsafe, win.sqlite.Sqlite } fails { StoreError }
+{
+    let out: Vec<str> = []
+    try {
+        db.query(sql, [win.sqlite.Value.Text(name.clone())]) { mut row => out.push(row.whole_text(0)?) }?
+    } catch {
+        win.sqlite.SqlError { why, .. } => fail StoreError { why: why.clone() },
+    }
+    out
+}
+
+/// 메모리 저장소를 고친다. 열거형 안의 값은 꺼냈다가 다시 넣어야 고칠 수 있다.
+priv fn change(mut s: Store, f: (mut Kept) -> ()) {
+    let held = std.mem.replace(mut s, Store.memory())
+    match move held {
+        .Memory(kept) => {
+            f(mut kept)
+            s = Store.Memory(move kept)
+        }
+        .Sqlite(db) => { s = Store.Sqlite(move db) }
+    }
+}
+
+/// 문서 하나. 저장한 적이 없으면 `None`.
+pub fn Store.load(s: Store, name: str) -> Option<str>
+    needs { std.Unsafe, win.sqlite.Sqlite } fails { StoreError }
+{
+    match s {
+        .Sqlite(db) => {
+            let found = texts(db, "SELECT text FROM doc WHERE name = ?", name)?
+            found.get_cloned(0)
+        }
+        .Memory(kept) => kept.docs.get_cloned_str(name)
+    }
+}
+
+/// 문서를 통째로 바꾼다. 중간에 꺼져도 옛것이나 새것 중 하나는 온전하다.
+pub fn Store.save(mut s: Store, name: str, text: str)
+    needs { std.Unsafe, win.sqlite.Sqlite } fails { StoreError }
+{
+    if s is .Sqlite(db) {
+        put_row(
+            db,
+            "INSERT OR REPLACE INTO doc VALUES(?, ?)",
+            [win.sqlite.Value.Text(name.clone()), win.sqlite.Value.Text(text.clone())],
+        )?
+        return
+    }
+    change(mut s) { mut kept => kept.docs.insert(name.clone(), text.clone()) }
+}
+
+/// 기록 끝에 한 줄 보탠다. `line`에는 줄바꿈이 없다.
+pub fn Store.append(mut s: Store, log: str, line: str)
+    needs { std.Unsafe, win.sqlite.Sqlite } fails { StoreError }
+{
+    if s is .Sqlite(db) {
+        put_row(
+            db,
+            "INSERT INTO log(name, line) VALUES(?, ?)",
+            [win.sqlite.Value.Text(log.clone()), win.sqlite.Value.Text(line.clone())],
+        )?
+        return
+    }
+    change(mut s) { mut kept => kept.logs.push_entry(log.clone(), line.clone()) }
+}
+
+/// 기록을 오래된 것부터.
+pub fn Store.lines(s: Store, log: str) -> Vec<str>
+    needs { std.Unsafe, win.sqlite.Sqlite } fails { StoreError }
+{
+    match s {
+        .Sqlite(db) => texts(db, "SELECT line FROM log WHERE name = ? ORDER BY id", log)?
+        .Memory(kept) => kept.logs.get_cloned_str(log) ?? []
+    }
+}
+
+/// 받아 둔 데이터나 그림 같은 덩어리.
+pub fn Store.get(s: Store, name: str) -> Option<Vec<u8>>
+    needs { std.Unsafe, win.sqlite.Sqlite } fails { StoreError }
+{
+    match s {
+        .Sqlite(db) => blob(db, name)?
+        .Memory(kept) => kept.blobs.get_cloned_str(name)
+    }
+}
+
+priv fn blob(db: win.sqlite.Db, name: str) -> Option<Vec<u8>>
+    needs { std.Unsafe, win.sqlite.Sqlite } fails { StoreError }
+{
+    let out: Option<Vec<u8>> = .None
+    try {
+        db.query("SELECT bytes FROM blob WHERE name = ?", [win.sqlite.Value.Text(name.clone())]) { mut row =>
+            out = .Some(row.whole_blob(0)?)
+        }?
+    } catch {
+        win.sqlite.SqlError { why, .. } => fail StoreError { why: why.clone() },
+    }
+    out
+}
+
+pub fn Store.put(mut s: Store, name: str, bytes: [u8])
+    needs { std.Unsafe, win.sqlite.Sqlite } fails { StoreError }
+{
+    if s is .Sqlite(db) {
+        put_row(
+            db,
+            "INSERT OR REPLACE INTO blob VALUES(?, ?)",
+            [win.sqlite.Value.Text(name.clone()), win.sqlite.Value.Blob(bytes.to_vec())],
+        )?
+        return
+    }
+    change(mut s) { mut kept => kept.blobs.insert(name.clone(), bytes.to_vec()) }
+}

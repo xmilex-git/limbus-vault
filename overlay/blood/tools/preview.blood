@@ -1,0 +1,306 @@
+/// 모아 둔 게임 화면 위에 표시와 패널을 합성해 본다. 게임도 창도 필요 없다.
+///
+///     preview <out.txt> <그림.png> <나올 그림.png> <덱 이름> <pack 폴더> [층] [탭] [가진 기프트;…] [초]
+///
+/// 덱 자리에 "자동"이라고 쓰면 앱처럼 편성을 보고 정한다. 환경 변수 RUN(진행 파일), PACK(이 층에서 고른 팩),
+/// BONUS(클리어 보너스;…), LEFT(남은 새로고침)도 받는다.
+namespace tools.preview
+
+pub fn main() -> u8 {
+    provide {
+        std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, std.sys.SystemFs, std.sys.SystemEnv,
+    } {
+        let args: Vec<str> = std.os.args()
+        if args.is_empty() { return 2 }
+        start(args)
+    }
+}
+
+priv fn start(args: [str]) -> u8
+    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, std.sys.Fs, std.sys.Env }
+{
+    let out: std.os.Fd = try {
+        std.sys.Fs.open(args[0], std.sys.OpenHow.Truncate)?
+    } catch {
+        std.sys.IoError { .. } => return 2,
+    }
+    defer std.sys.Fs.close_quiet(move out)
+    let why: str = try {
+        run(out, args)?
+        ""
+    } catch {
+        tools.replay.Wrong { why } => why.clone(),
+        std.sys.IoError { path, kind } => "$path: $kind",
+        win.com.Failed { code, what } => "Windows 오류 ${code} ${what}",
+        app.supply.Broken { why } => why.clone(),
+    }
+    tools.replay.finish(out, why)
+}
+
+/// 없으면 빈 글.
+priv fn word(args: [str], i: u64) -> str {
+    if i < args.len() { args[i].clone() } else { "" }
+}
+
+priv fn run(out: std.os.Fd, args: [str])
+    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, std.sys.Fs, std.sys.Env }
+    fails { tools.replay.Wrong, std.sys.IoError, win.com.Failed, app.supply.Broken }
+{
+    if args.len() < 5 {
+        fail tools.replay.Wrong {
+            why: "사용법: preview <out.txt> <그림.png> <나올 그림.png> <덱> <pack 폴더> [층] [탭] [기프트;…] [초]",
+        }
+    }
+    if !win.com.start() { fail tools.replay.Wrong { why: "COM을 못 켬" } }
+    let source = app.supply.Source.folder(args[4])?
+    let supply = app.supply.Supply.open(move source)?
+    let picture = tools.replay.load(args[1], .None)?
+    let screen = see(supply, picture)?
+
+    let progress = progress_of(supply.data, screen, args)?
+    let offered: Vec<u16> = []
+    let shelf: Vec<u16> = []
+    for item in screen.items {
+        match item.what {
+            .Identity(id) => { progress.lineup.push(id) }
+            .Pack { id, .. } => {
+                if item.sure { offered.push(id) }
+            }
+            .Gift(g) => {
+                if item.sure && !screen.picked.contains(g) { shelf.push(g) }
+            }
+            _ => {}
+        }
+    }
+    let fits = guide.advise.suggest(supply.data, progress.lineup)
+    progress.by_hand = args[3] != "자동"
+    if !progress.by_hand {
+        progress.guide = .None
+        if !fits.is_empty() && fits[0].is_deck() { progress.guide = .Some(fits[0].guide) }
+    }
+    let tips = advise(supply.data, progress, screen, shelf)
+    log(out, supply.data, screen, tips)?
+
+    let seconds: f32 = 0.0
+    let time = word(args, 8)
+    if !time.is_empty() { seconds = tools.replay.decimal(time)? }
+    let size = (picture.width.to_i32(), picture.height.to_i32())
+    let pen = win.paint.Painter.new()?
+    if tips is .Some(t) {
+        pen = draw_marks(move pen, supply, t, size, seconds, mut picture, out)?
+    }
+
+    let tab = word(args, 6)
+    let shown = app.panel.View {
+        data: supply.data,
+        progress: progress,
+        fits: fits.view_of(),
+        kind: screen.kind,
+        tips: match tips {
+            .Some(t) => Option<view app.marks.Tips>.Some(t),
+            .None => Option<view app.marks.Tips>.None,
+        },
+        packs: offered.view_of(),
+        picked: screen.picked.view_of(),
+        tab: if tab == "기프트" { app.ui.Tab.Gifts } else if tab == "합성" { app.ui.Tab.Crafts } else { app.ui.Tab.Now },
+        open: !tab.is_empty(),
+        fix: .None,
+        notice: .None,
+    }
+    draw_panel(move pen, supply.source, shown, size, mut picture)?
+    win.image.write_png(args[2], move picture)?
+}
+
+priv fn see(supply: app.supply.Supply, picture: vision.frame.Frame) -> vision.screen.Screen
+    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs }
+    fails { tools.replay.Wrong, win.com.Failed, app.supply.Broken }
+{
+    let seer = supply.seer()?
+    let found = win.ocr.Reader.new()?
+    let .Some(reader) = found else { fail tools.replay.Wrong { why: "한국어 OCR 없음" } }
+    let copy = picture.clone()
+    let screen = reader.see(mut seer, mut copy)
+    win.ocr.Reader.close(move reader)
+    screen
+}
+
+/// 이름을 `;`로 이은 글에서 아는 기프트만.
+priv fn gifts_in(data: guide.data.Data, text: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for name in text.split(";") {
+        if data.gift_id(name) is .Some(g) { out.push(g) }
+    }
+    out
+}
+
+/// 명령줄과 환경 변수와 화면에서 본 것으로 진행을 꾸민다.
+priv fn progress_of(data: guide.data.Data, screen: vision.screen.Screen, args: [str]) -> guide.progress.Progress
+    needs { std.sys.Fs, std.sys.Env } fails { tools.replay.Wrong, std.sys.IoError }
+{
+    let p: guide.progress.Progress = std.Default.default()
+    for i in 0..data.guides.len() {
+        if data.guides[i].deck.contains(args[3]) {
+            p.guide = .Some(i)
+            break
+        }
+    }
+    let floor = word(args, 5)
+    if !floor.is_empty() {
+        let .Some(n) = guide.data.parse_within(floor, 255) else {
+            fail tools.replay.Wrong { why: "층이 아님: ${floor}" }
+        }
+        p.floor = n.to_u8()
+    }
+    // 앱이 적어 둔 진행을 그대로 쓴다.
+    if std.sys.Env.var("RUN") is .Some(path) {
+        let text: str = std.sys.Fs.read_text(path) catch {
+            std.Malformed { .. } => fail tools.replay.Wrong { why: "${path}: 글이 아님" },
+            _ => ?,
+        }
+        p = guide.progress.Progress.from_text(text, data)
+    }
+    for g in gifts_in(data, word(args, 7)) { p.owned.push(g) }
+    if std.sys.Env.var("PACK") is .Some(name) {
+        let here = p.floor
+        if data.pack_id(name) is .Some(id) { p.visited.push((here, id)) }
+    }
+    if screen.kind is .Shop {
+        for g in screen.picked { p.owned.push(g) }
+    }
+    for m in screen.marked {
+        let gift = m.0
+        p.owned.retain { o => o != gift }
+        if m.1 { p.owned.push(gift) }
+    }
+    if std.sys.Env.var("BONUS") is .Some(names) {
+        for g in gifts_in(data, names) { p.bonus.push(g) }
+    }
+    p
+}
+
+priv fn advise(
+    data: guide.data.Data, progress: guide.progress.Progress, screen: vision.screen.Screen, shelf: [u16],
+) -> Option<app.marks.Tips> needs { std.sys.Env } {
+    let .Some(at) = progress.guide else { return .None }
+    let left: Option<u8> = .None
+    if screen.refresh is .Some(r) { left = .Some(r.0) }
+    if std.sys.Env.var("LEFT") is .Some(text) {
+        if guide.data.parse_within(text, 255) is .Some(n) { left = .Some(n.to_u8()) }
+    }
+    let advisor = guide.advise.Advisor { data: data, guide: data.guides[at], progress: progress }
+    .Some(app.marks.Tips.read(screen, advisor, left, shelf))
+}
+
+priv fn log(out: std.os.Fd, data: guide.data.Data, screen: vision.screen.Screen, tips: Option<app.marks.Tips>)
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    let picked = tools.replay.gifts(data, screen.picked)
+    let floor = tools.replay.maybe(screen.floor)
+    let text = "${screen.kind.label()} ${floor} 고름 ${picked}\n"
+    if screen.skills is .Some(k) {
+        text.push("스킬 ${tools.replay.maybe(k.0)}")
+        if k.1 is .Some(n) { text.push(" ${n[0]}-${n[1]}-${n[2]}") }
+        text.push("\n")
+    }
+    for s in screen.swaps { text.push("교체 ${s.0} ${tools.replay.area(s.1)}\n") }
+    if tips is .Some(t) {
+        if t.say is .Some(say) { text.push("${say}\n") }
+        for tip in t.list { text.push("${tip.look.letter()}\t${tip.name}\t${tip.why}\n") }
+    } else {
+        text.push("공략 없음\n")
+    }
+    tools.replay.put(out, text)?
+}
+
+/// `over`를 `under`의 `(x, y)`에 얹는다.
+priv fn blend(mut under: vision.frame.Frame, over: vision.frame.Frame, x: i32, y: i32) {
+    let wide = under.width.to_i32()
+    let tall = under.height.to_i32()
+    for row in 0..over.height.to_i32() {
+        let py = y + row
+        if py < 0 || py >= tall { continue }
+        for column in 0..over.width.to_i32() {
+            let px = x + column
+            if px < 0 || px >= wide { continue }
+            let from = (row.to_u64() * over.width.to_u64() + column.to_u64()) * 4
+            let to = (py.to_u64() * wide.to_u64() + px.to_u64()) * 4
+            let see = 255 - over.pixels[from + 3].to_u32()
+            for c in 0u64..3 {
+                let below = under.pixels[to + c].to_u32() * see / 255
+                under.pixels[to + c] = std.num.min<u32>(below + over.pixels[from + c].to_u32(), 255).to_u8()
+            }
+        }
+    }
+}
+
+/// 유리 고리와 표시를 얹는다. 펜은 다시 쓰게 돌려준다.
+priv fn draw_marks(
+    move brush: win.paint.Painter, supply: app.supply.Supply, tips: app.marks.Tips, size: (i32, i32), seconds: f32,
+    mut picture: vision.frame.Frame, out: std.os.Fd,
+) -> win.paint.Painter
+    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, std.sys.Fs }
+    fails { win.com.Failed, std.sys.IoError }
+{
+    let planned = app.marks.plan(tips, size)
+    let .Some(plan) = planned else { return brush }
+    let canvas = win.gdi.Canvas.new(plan.area.width, plan.area.height)?
+    brush.begin(canvas, plan.scale())?
+    let ui = app.ui.Ui.new(move brush, supply.source, .None)
+    plan.paint(mut ui, tips, supply.data)
+    let app.ui.Drawn { pen, .. } = app.ui.Ui.finish(move ui)
+    pen.end()?
+
+    let places = app.marks.hoops(tips, size)
+    if app.hoops.bounds(places, size) is .Some(area) {
+        let hoops = app.hoops.Hoops.new(move places, area)?
+        hoops.set_back(picture)
+        let started = win.sys.micros()
+        for i in 0u64..50 { hoops.paint(i.to_f32()) }
+        let each = (win.sys.micros() - started) / 50
+        tools.replay.put(out, "유리 고리 ${tools.replay.area(area)} 한 장 ${each}µs\n")?
+        hoops.paint(seconds)
+        // 고리는 GDI를 거치지 않고 메모리에 바로 쓰므로 그대로 꺼낸다.
+        let glass = hoops.canvas.frame()
+        blend(mut picture, glass, area.x, area.y)
+        app.hoops.Hoops.close(move hoops)
+    }
+    let marks = canvas.frame()
+    blend(mut picture, marks, plan.area.x, plan.area.y)
+    win.gdi.Canvas.close(move canvas)
+    pen
+}
+
+/// 한 번 그리고 펜과 차지한 크기를 돌려준다.
+priv fn paint_panel(
+    move brush: win.paint.Painter, source: app.supply.Source, shown: app.panel.View, canvas: win.gdi.Canvas,
+    scale: f32, size: Option<(f32, f32)>,
+) -> (win.paint.Painter, (f32, f32))
+    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } fails { win.com.Failed }
+{
+    brush.begin(canvas, scale)?
+    let ui = app.ui.Ui.new(move brush, source, .None)
+    let took = app.panel.paint(mut ui, shown, size)
+    let app.ui.Drawn { pen, .. } = app.ui.Ui.finish(move ui)
+    pen.end()?
+    (pen, took)
+}
+
+/// 앱처럼 먼저 재고 나서 그 크기로 그린다.
+priv fn draw_panel(
+    move brush: win.paint.Painter, source: app.supply.Source, shown: app.panel.View, game: (i32, i32),
+    mut picture: vision.frame.Frame,
+)
+    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } fails { win.com.Failed }
+{
+    let s = app.marks.scale(game.0)
+    let tiny = win.gdi.Canvas.new(1, 1)?
+    let (measured, room) = paint_panel(move brush, source, shown, tiny, s, .None)?
+    win.gdi.Canvas.close(move tiny)
+    let canvas = win.gdi.Canvas.new((room.0 * s).ceil().to_i32(), (room.1 * s).ceil().to_i32())?
+    let (pen, _) = paint_panel(move measured, source, shown, canvas, s, .Some(room))?
+    win.paint.Painter.close(move pen)
+    let (x, y) = shown.place(game, (canvas.width, canvas.height))
+    let panel = canvas.frame()
+    blend(mut picture, panel, x, y)
+    win.gdi.Canvas.close(move canvas)
+}

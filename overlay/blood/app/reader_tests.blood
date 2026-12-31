@@ -1,0 +1,9 @@
+namespace app.reader
+
+test "short columns keep one line and long ones share" {
+    assert columns([40.0, 60.0], 300.0) == [40.0, 260.0]
+    let w = columns([40.0, 900.0, 400.0], 640.0)
+    assert w[0] == 40.0
+    assert w[1] > w[2] && w[2] > 200.0
+    assert (w[0] + w[1] + w[2] - 640.0).abs() < 0.01
+}

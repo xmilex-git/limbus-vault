@@ -1,0 +1,49 @@
+namespace guide.names
+
+priv fn found(names: Index, text: str) -> Match fails { std.NotFound } {
+    let .Some(m) = names.find(text) else { fail std.NotFound {} }
+    m
+}
+
+test "misread names still match" {
+    let names = Index.new(["황금색 항아리", "녹슨 입마개", "진동형 팔찌", "녹슨 시계침"])
+    let cases: Vec<(str, u16)> = [("왕금팩항아킺", 0), ("녹슨 임마개", 1), ("진동행 팔찌", 2)]
+    for (read, id) in cases {
+        let m = found(names, read)?
+        assert m.id == id
+        assert m.sure()
+    }
+}
+
+test "border noise around a name is ignored" {
+    let names = Index.new(["사랑할 수 없는", "속하지 못하는"])
+    let m = found(names, "사랑할 수 없는\\ I,L딥")?
+    assert m.id == 0
+    assert m.sure()
+}
+
+test "a shorter name does not swallow a longer one" {
+    let names = Index.new(["안식", "안식처"])
+    assert found(names, "안식치")?.id == 1
+    assert found(names, "안식")?.id == 0
+}
+
+test "unrelated text is not sure" {
+    let names = Index.new(["황금색 항아리", "녹슨 입마개"])
+    assert !found(names, "히스클리프 스킬 교체")?.sure()
+    assert names.find("1").is_none()
+}
+
+test "names that differ by one letter need an exact read" {
+    let names = Index.new(["회중시계 타입 E", "회중시계 타입 Y"])
+    let m = found(names, "회중시계 타입 Y")?
+    assert m.id == 1 && m.sure()
+}
+
+test "only allowed names are found and the nearest come first" {
+    let names = Index.new(["안식", "안식처", "잔불"])
+    let .Some(m) = names.find_in("안식", { i => i != 0 }) else { fail std.NotFound {} }
+    assert m.id == 1
+    let near = names.nearest("안식", 2)
+    assert near.len() == 2 && near[0] == 0 && near[1] == 1
+}

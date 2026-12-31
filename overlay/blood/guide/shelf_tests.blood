@@ -1,0 +1,17 @@
+namespace guide.shelf
+
+test "files come back whole" {
+    let files: Vec<(str, Vec<u8>)> = [("공략/가.md", std.bytes.of_str("글")), ("인격/나", [1, 2, 3])]
+    let packed = pack(files)
+    let .Some(shelf) = Shelf.parse(packed.clone()) else { fail std.NotFound {} }
+    assert shelf.text("공략/가.md") == .Some("글")
+    let .Some(at) = shelf.find("인격/나") else { fail std.NotFound {} }
+    let got = shelf.get(at)
+    assert got.len() == 3 && got[0] == 1 && got[1] == 2 && got[2] == 3
+    assert shelf.find("없음").is_none()
+    assert shelf.get(9).len() == 0
+    // 어디서 끊겨도 터지지 않고 못 읽는다고 한다.
+    for cut in 0..packed.len() {
+        assert Shelf.parse(packed.view_of()[0..cut].to_vec()).is_none()
+    }
+}

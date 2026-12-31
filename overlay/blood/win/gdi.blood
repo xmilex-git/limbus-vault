@@ -1,0 +1,103 @@
+/// 화면의 일부를 메모리로 복사한다. 그래픽 장치를 만들지 않아 가볍지만, 위에 겹친 창도 같이 찍힌다.
+namespace win.gdi
+
+/// 정해진 크기의 재사용 버퍼. 화면을 이 크기로 줄여서 담는다.
+pub struct Canvas {
+    pub width: i32
+    pub height: i32
+    pub dc: u64
+    /// 왼쪽 위 점의 주소. BGRA이고 위에서 아래로, 한 줄은 `width * 4`바이트다.
+    pub bits: u64
+    priv bitmap: u64
+    priv original: u64
+}
+
+pub fn Canvas.new(width: i32, height: i32) -> Canvas needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    assert width > 0 && height > 0
+    let info = win.sys.BitmapInfo {
+        // 색 표를 뺀 머리만의 크기.
+        size: 40,
+        width,
+        // 음수면 위에서 아래로 저장된다.
+        height: -height,
+        planes: 1,
+        bit_count: 32,
+        compression: win.sys.BI_RGB,
+        size_image: 0,
+        x_pels: 0,
+        y_pels: 0,
+        clr_used: 0,
+        clr_important: 0,
+        colors: 0,
+    }
+    let bits: u64 = 0
+    let bitmap = win.com.must_have(win.sys.Win.create_dib_section(0, info, win.sys.DIB_RGB_COLORS, mut bits, 0, 0))?
+    let dc = win.sys.Win.create_compatible_dc(0)
+    let original = win.sys.Win.select_object(dc, bitmap)
+    let _ = win.sys.Win.set_stretch_blt_mode(dc, win.sys.HALFTONE)
+    Canvas { width, height, dc, bits, bitmap, original }
+}
+
+pub fn Canvas.from_frame(frame: vision.frame.Frame) -> Canvas needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let canvas = Canvas.new(frame.width.to_i32(), frame.height.to_i32())?
+    canvas.store(frame.pixels)
+    canvas
+}
+
+priv fn bytes_in(width: i32, height: i32) -> u64 { width.to_u64() * height.to_u64() * 4 }
+
+/// 그리던 것이 메모리에 다 닿게 한다. `bits`를 직접 읽거나 쓰기 전에 부른다.
+pub fn flush() needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let _ = win.sys.Win.gdi_flush()
+}
+
+/// 점을 `out`에 꺼낸다. `out`의 버퍼를 다시 쓴다.
+pub fn Canvas.load(c: Canvas, mut out: Vec<u8>) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    flush()
+    win.sys.fit(mut out, bytes_in(c.width, c.height))
+    win.sys.copy_from(c.bits, mut out.view_of_mut())
+}
+
+pub fn Canvas.store(mut c: Canvas, pixels: [u8]) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    assert pixels.len() == bytes_in(c.width, c.height)
+    flush()
+    win.sys.copy_to(c.bits, pixels)
+}
+
+/// 그려 둔 그림을 꺼낸다.
+pub fn Canvas.frame(c: Canvas) -> vision.frame.Frame needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let pixels: Vec<u8> = []
+    c.load(mut pixels)
+    vision.frame.Frame { width: c.width.to_u32(), height: c.height.to_u32(), pixels }
+}
+
+/// 화면의 `area`를 복사한다. 크기가 다르면 평균을 내며 줄인다.
+pub fn Canvas.grab(mut c: Canvas, area: vision.frame.Area) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let screen = win.sys.Win.get_dc(0)
+    let copied = if area.width == c.width && area.height == c.height {
+        win.sys.Win.bit_blt(c.dc, 0, 0, c.width, c.height, screen, area.x, area.y, win.sys.SRCCOPY)
+    } else {
+        win.sys.Win.stretch_blt(
+            c.dc, 0, 0, c.width, c.height, screen, area.x, area.y, area.width, area.height, win.sys.SRCCOPY,
+        )
+    }
+    // `ReleaseDC`가 오류 번호를 덮기 전에 읽는다.
+    let why: Option<win.com.Failed> = if copied == 0 { .Some(win.com.last_failure()) } else { .None }
+    let _ = win.sys.Win.release_dc(0, screen)
+    if move why is .Some(e) { fail e }
+    flush()
+}
+
+pub fn Canvas.close(move c: Canvas) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let _ = win.sys.Win.select_object(c.dc, c.original)
+    let _ = win.sys.Win.delete_object(c.bitmap)
+    let _ = win.sys.Win.delete_dc(c.dc)
+}
+
+/// 원본 크기 그대로 한 장 찍는다.
+pub fn capture(area: vision.frame.Area) -> vision.frame.Frame needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let canvas = Canvas.new(area.width, area.height)?
+    defer Canvas.close(move canvas)
+    canvas.grab(area)?
+    canvas.frame()
+}

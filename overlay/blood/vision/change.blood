@@ -1,0 +1,106 @@
+/// 축소한 화면을 비교해 화면이 움직이는지, 멈췄는지 판단한다.
+/// 화면을 모으는 도구만 쓰는 `Watcher`는 Rust 쪽에 남아 있다.
+namespace vision.change
+
+pub const THUMB_W: u64 = 64
+pub const THUMB_H: u64 = 36
+/// 배열 길이에는 숫자만 쓸 수 있어 아래의 `2304`가 이 값이다.
+priv const CELLS: u64 = THUMB_W * THUMB_H
+
+/// 밝기가 이만큼 넘게 달라야 바뀐 칸으로 센다. 은은하게 깜빡이는 배경을 무시하기 위한 값이다.
+priv const CELL_DELTA: u8 = 14
+/// 연속한 두 장에서 바뀐 칸이 이 이하면 화면이 멈춘 것으로 본다.
+priv const STILL_CELLS: u64 = 24
+/// 이만큼 바뀌면 화면이 통째로 바뀌는 중이다.
+priv const JUMP_CELLS: u64 = 90
+
+/// 화면을 64x36 밝기로 줄인 것.
+@derive(Copy, Eq)
+pub struct Thumb {
+    pub cells: [u8; 2304] = [0u8; 2304],
+}
+
+/// `THUMB_W` x `THUMB_H` 크기의 BGRA 픽셀에서 만든다.
+pub fn Thumb.from_bgra(pixels: [u8]) -> Thumb {
+    assert pixels.len() == CELLS * 4
+    let cells: [u8; 2304] = [0u8; 2304]
+    for i in 0..CELLS {
+        let at: u64 = i * 4
+        let luma: u32 = pixels[at].to_u32() * 29 + pixels[at + 1].to_u32() * 150 + pixels[at + 2].to_u32() * 77
+        cells[i] = (luma >> 8).to_u8()
+    }
+    Thumb { cells: cells }
+}
+
+pub fn Thumb.changed_cells(thumb: Thumb, other: Thumb) -> u64 {
+    differing(thumb.cells, other.cells)
+}
+
+/// 차이가 `CELL_DELTA`를 넘는 바이트 수. 길이는 같아야 한다.
+priv fn differing(a: [u8], b: [u8]) -> u64 {
+    let len: u64 = a.len()
+    let most = std.simd.u8x32.splat(CELL_DELTA)
+    let count: u64 = 0
+    let i: u64 = 0
+    while i + 32 <= len {
+        let x = std.simd.u8x32.load_slice(a, i)
+        let y = std.simd.u8x32.load_slice(b, i)
+        // 한쪽은 늘 0이라 합치면 차이의 크기다.
+        let apart = std.simd.u8x32.sat_sub(x, y) | std.simd.u8x32.sat_sub(y, x)
+        count += std.simd.boolx32.bitmask(apart > most).popcount().to_u64()
+        i += 32
+    }
+    while i < len {
+        let x: u8 = a[i]
+        let y: u8 = b[i]
+        let apart: u8 = if x > y { x - y } else { y - x }
+        if apart > CELL_DELTA { count += 1 }
+        i += 1
+    }
+    count
+}
+
+/// 화면이 지금 움직이는지. 자주 볼 때 쓴다.
+pub struct Motion {
+    /// 최근 두 장. 한 장만 보면 천천히 나타나는 화면을 멈춘 것으로 착각한다.
+    pub last: Thumb = Thumb {},
+    pub before: Thumb = Thumb {},
+    /// 지금까지 받은 장수. 2에서 멈춘다.
+    pub seen: u64 = 0,
+    pub now: Option<u64> = Option.None,
+    /// 요즘 늘 이만큼은 움직인다. 테마팩은 가만히 있어도 흔들린다.
+    pub usual: u64 = 0,
+    pub jump: bool = false,
+}
+
+pub fn Motion.new() -> Motion {
+    Motion {}
+}
+
+impl std.Default for Motion {
+    fn default() -> Self { Motion.new() }
+}
+
+pub fn Motion.add(mut m: Motion, thumb: Thumb) {
+    let now: u64 = 0
+    if m.seen >= 2 {
+        now = std.num.max<u64>(m.last.changed_cells(thumb), m.before.changed_cells(thumb))
+        m.now = Option.Some(now)
+    } else {
+        m.seen += 1
+        m.now = Option.None
+    }
+    m.jump = now >= JUMP_CELLS && now > m.usual * 2
+    m.usual = (m.usual * 7 + now) / 8
+    m.before = m.last
+    m.last = thumb
+}
+
+pub fn Motion.still(m: Motion) -> bool {
+    if m.now is .Some(n) { n <= STILL_CELLS } else { false }
+}
+
+/// 평소보다 훨씬 크게 바뀌는 중이다.
+pub fn Motion.jumped(m: Motion) -> bool {
+    m.jump
+}

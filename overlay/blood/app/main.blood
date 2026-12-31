@@ -1,0 +1,76 @@
+/// 메피스토펠레스. 창 네 개를 띄우고 메시지를 나른다. 무엇을 보여 줄지는 `state`가 정한다.
+///
+/// 보이지 않는 창(단축키·트레이) / 표시 창(클릭 통과) / 안내 띠(눌리지만 게임의 초점을 안 뺏음) /
+/// 본 창(점마다 투명도가 있는 창, 닫으면 설정에 따라 앱도 끝남).
+///
+/// 스레드는 셋이다. 이 스레드가 창을 맡고, 하나는 게임 화면을 보고, 하나는 인터넷에서 데이터를 받는다.
+namespace app.main
+
+pub fn main() {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, app.shell.Procs, std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            begin()?
+        } catch {
+            win.com.Failed { code, what } => complain("$what ($code)"),
+            app.supply.Broken { why } => complain(why),
+        }
+    }
+}
+
+fn complain(why: str) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let text = win.sys.wide("시작 실패.\n$why")
+    let title = win.sys.wide(app.tray.NAME)
+    let _ = win.sys.Win.message_box(0, text, title, win.sys.MB_ICONERROR)
+}
+
+fn begin() needs {
+    std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, app.shell.Procs,
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks,
+} fails { win.com.Failed, app.supply.Broken } {
+    let options = app.shell.Options.read()
+    let _ = win.sys.Win.set_process_dpi_awareness_context(win.sys.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    let _ = win.com.start()
+    // 끝날 때까지 쥐고 있는다. 끝나면 Windows가 치운다.
+    let _ = win.sys.Win.create_mutex(0, 1, win.sys.wide("Local\\mephistopheles"))
+    if win.sys.Win.get_last_error() == win.sys.ERROR_ALREADY_EXISTS {
+        app.shell.wake_first()
+        return
+    }
+    let windows = app.shell.Windows.open(options.visible)?
+    let folder = app.shell.home_folder(options.folder)
+    let built = app.supply.Source.find(options.pack)?
+
+    let orders: std.sync.Channel<app.eye.Order> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move orders)
+    let errands: std.sync.Channel<app.supply.Versions> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move errands)
+    let mail: std.sync.Channel<app.eye.Mail> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move mail)
+    let main = windows.main
+    let mirrored = !windows.hidden
+    let a = app.shell.App.new(options, windows, folder, built, orders.sink(), errands.sink())?
+    let source = a.source()
+    scope {
+        let eye = fork {
+            provide { std.sys.SystemFs } { app.eye.run(orders, mail.sink(), main, source.clone(), mirrored) }
+        }
+        let courier = fork { run_errands(errands, mail.sink(), main) }
+        app.shell.run(move a, mail)
+        // 받던 것이 있어도 기다리지 않는다. 저장은 이미 끝났다.
+        std.sys.Process.exit(0)
+        std.tasks.Task.join_ok(move eye)
+        std.tasks.Task.join_ok(move courier)
+    }
+}
+
+/// 인터넷에서 새 데이터와 새 앱 버전을 본다.
+fn run_errands(errands: std.sync.Channel<app.supply.Versions>, move out: std.sync.Sink<app.eye.Mail>, main: u64)
+    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite }
+{
+    let _ = win.com.start()
+    while (try errands.recv()) is .Ok(now) {
+        app.eye.send(out, main, .Data(app.supply.fetch(now)))
+        app.eye.send(out, main, .NewVersion(app.supply.newer_app()))
+    }
+    std.sync.Sink.release(move out)
+}

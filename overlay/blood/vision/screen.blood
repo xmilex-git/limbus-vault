@@ -1,0 +1,377 @@
+/// 화면 한 장을 읽어 무슨 화면이고 무엇이 어디 있는지 알아낸다.
+/// 여기에는 결과의 모양과 큰 흐름만 둔다. 읽는 방법은 `screen/` 아래에 나눠 두었다.
+namespace vision.screen
+
+/// 글자 읽기. 앱은 Windows OCR, 시험은 적어 둔 답을 끼운다.
+pub service Ocr { fn read(picture: vision.frame.Frame) -> Vec<vision.frame.Line> }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Kind {
+    Formation,
+    StartKeyword,
+    Observe,
+    Packs,
+    PackObserve,
+    Cards,
+    Acquired,
+    Map,
+    GiftList,
+    Event,
+    Shop,
+    Buy,
+    Fuse,
+    Upgrade,
+    Sell,
+    Keyword,
+    SkillSwap,
+    BattleReward,
+    /// 전투, 로딩, 확인 창처럼 도울 것이 없는 화면.
+    Other,
+}
+
+pub fn Kind.label(k: Kind) -> str {
+    match k {
+        .Formation => "편성",
+        .StartKeyword => "시작키워드",
+        .Observe => "관측",
+        .Packs => "테마팩",
+        .PackObserve => "팩관측",
+        .Cards => "카드",
+        .Acquired => "획득",
+        .Map => "지도",
+        .GiftList => "기프트목록",
+        .Event => "이벤트",
+        .Shop => "상점",
+        .Buy => "구매",
+        .Fuse => "합성",
+        .Upgrade => "강화",
+        .Sell => "판매",
+        .Keyword => "키워드",
+        .SkillSwap => "스킬교체",
+        .BattleReward => "전투보상",
+        .Other => "없음",
+    }
+}
+
+@derive(Eq)
+pub enum What {
+    Gift(u16),
+    /// `bonus`는 클리어 보너스로 보이는 기프트.
+    Pack { id: u16, bonus: Vec<u16> },
+    Identity(u16),
+    /// `KEYWORDS`의 몇 번째인지.
+    Keyword(u8),
+    Choice { event: u16, choice: u16 },
+}
+
+@derive(Eq)
+pub struct Item {
+    /// 표시를 그릴 자리 (창 픽셀).
+    pub area: vision.frame.Area,
+    pub what: What,
+    pub sure: bool,
+    /// 실제로 읽힌 글. 아이콘으로 찾았으면 비어 있다.
+    pub read: str,
+}
+
+/// 「E.G.O 기프트」 창의 탭.
+@derive(Copy, Eq)
+pub enum GiftTab {
+    /// 보유
+    Owned,
+    /// 클리어 보상
+    Reward,
+    /// 현재 팩 한정
+    Pack,
+    /// 등장 가능
+    Any,
+}
+
+@derive(Eq)
+pub struct Screen {
+    pub kind: Kind,
+    pub floor: Option<u8>,
+    pub items: Vec<Item>,
+    /// 확인을 누르면 얻을 기프트. 관측에서 고른 것과 시작 키워드가 주는 것.
+    /// 상점에서는 "구매 완료"가 뜬 것.
+    pub picked: Vec<u16>,
+    /// 남은 테마팩 새로고침 횟수와 그 단추의 자리.
+    pub refresh: Option<(u8, vision.frame.Area)>,
+    /// 던전에 들어가기 전의 편성 화면.
+    pub entry: bool,
+    /// 이벤트 화면에 보이는 수감자별 정신력.
+    pub sanity: [Option<i8>; 12],
+    /// 스킬 교체 화면의 수감자와 가진 스킬 개수.
+    pub skills: Option<(Option<u8>, Option<[u8; 3]>)>,
+    /// 스킬 교체 화면의 제목을 읽은 그대로. 이름을 못 알아봤을 때 후보와 견준다.
+    pub swap_title: str,
+    /// 상점에 나온 스킬 교체: 누구 것이고 어디 있는지. 산 것은 뺀다.
+    pub swaps: Vec<(u8, vision.frame.Area)>,
+    /// 카드마다 같이 붙는 고난. 붙어 있는데 못 읽은 것은 `None`이고, 없는 화면이면 비어 있다.
+    pub trials: Vec<Option<guide.trial.Trial>>,
+    /// 기프트 창에서 고른 탭.
+    pub tab: Option<GiftTab>,
+    /// 게임이 「보유 중」이라고 적었거나 적지 않은 기프트.
+    pub marked: Vec<(u16, bool)>,
+    /// 가진 기프트 가운데 테마팩 한정인 것 전부. 다 보일 때만.
+    pub limited: Option<Vec<u16>>,
+    /// 읽은 그림의 크기.
+    pub size: (u32, u32),
+}
+
+/// 시작 키워드. 게임에 나오는 순서다.
+pub const KEYWORDS: [str; 10] = [
+    "화상", "출혈", "진동", "파열", "침잠", "호흡", "충전", "참격", "관통", "타격",
+]
+
+/// 화면을 읽는 데 필요한 것을 켤 때 한 번 준비해 둔다.
+/// 읽는 데 쓴 버퍼를 놓는다.
+pub fn Seer.rest(mut s: Seer) { s.desk = empty_desk() }
+
+/// 아는 것(`known`)과 읽을 때마다 다시 쓰는 버퍼(`desk`)를 나눠, 하나를 보면서 다른 하나에 쓴다.
+pub struct Seer {
+    priv known: Known,
+    priv desk: Desk,
+}
+
+priv struct Known {
+    gifts: guide.names.Index,
+    /// 기프트 등급.
+    grades: Vec<u8>,
+    packs: guide.names.Index,
+    cards: vision.card.Cards,
+    /// 팩마다 이름 뒤에 「BokGak」이 더 붙은 짝.
+    bokgak: Vec<Option<u16>>,
+    identities: Vec<IdentityKey>,
+    events: Vec<EventKeys>,
+    keywords: guide.names.Index,
+    icons: vision.icon.Icons,
+    titles: vision.title.Titles,
+}
+
+priv struct IdentityKey {
+    sinner: u8,
+    title: guide.names.Key,
+}
+
+priv struct EventKeys {
+    first_line: guide.names.Key,
+    choices: Vec<ChoiceKey>,
+}
+
+priv struct ChoiceKey {
+    step: u8,
+    text: guide.names.Key,
+}
+
+/// 지금 읽는 화면 한 장. 빌려 온 것뿐이라 그냥 넘겨 쓴다.
+@derive(Copy)
+priv struct Look {
+    known: view Known,
+    frame: view vision.frame.Frame,
+    layout: vision.layout.Layout,
+}
+
+pub fn Seer.new(
+    data: guide.data.Data,
+    move icons: vision.icon.Icons,
+    move cards: vision.card.Cards,
+    move titles: vision.title.Titles,
+) -> Seer {
+    let gifts: Vec<str> = []
+    let grades: Vec<u8> = []
+    for g in data.gifts {
+        gifts.push(g.name.clone())
+        grades.push(g.grade)
+    }
+    let packs: Vec<str> = []
+    let bokgak: Vec<Option<u16>> = []
+    for i in 0..data.packs.len() {
+        packs.push(data.packs[i].name.clone())
+        bokgak.push(data.bokgak(i.to_u16()))
+    }
+    let identities: Vec<IdentityKey> = []
+    for i in data.identities {
+        identities.push(IdentityKey { sinner: i.sinner, title: guide.names.Key.new(i.title) })
+    }
+    let events: Vec<EventKeys> = []
+    for e in data.events {
+        let choices: Vec<ChoiceKey> = []
+        for c in e.choices {
+            choices.push(ChoiceKey { step: c.step, text: guide.names.Key.new(c.text) })
+        }
+        events.push(EventKeys { first_line: guide.names.Key.new(e.first_line), choices: move choices })
+    }
+    Seer {
+        known: Known {
+            gifts: guide.names.Index.new(gifts),
+            grades: move grades,
+            packs: guide.names.Index.new(packs),
+            cards: move cards,
+            bokgak: move bokgak,
+            identities: move identities,
+            events: move events,
+            keywords: guide.names.Index.new(KEYWORDS),
+            icons: move icons,
+            titles: move titles,
+        },
+        desk: empty_desk(),
+    }
+}
+
+/// 글자를 읽지 않고 화면 종류만 본다. 아주 싸다. 확실하지 않으면 `None`.
+pub fn Seer.glance(mut s: Seer, frame: vision.frame.Frame) -> Option<Kind> {
+    let layout = vision.layout.Layout.new(frame.width, frame.height)
+    let look = Look { known: s.known, frame, layout }
+    kind_by_title(look)
+}
+
+pub fn Seer.see(mut s: Seer, frame: vision.frame.Frame) -> Screen needs { Ocr } {
+    let layout = vision.layout.Layout.new(frame.width, frame.height)
+    let look = Look { known: s.known, frame, layout }
+    let (kind, floor) = classify(look, mut s.desk)
+    let out = Screen.empty()
+    out.kind = kind
+    out.floor = floor
+    out.size = (frame.width, frame.height)
+    match kind {
+        .Formation => {
+            out.items = formation(look, mut s.desk)
+            out.entry = is_entry(look, mut s.desk)
+        },
+        .Packs => {
+            out.items = packs(look, mut s.desk)
+            out.marked = marked_bonuses(look, out.items)
+            out.refresh = refresh(look, mut s.desk)
+        },
+        .PackObserve => { out.items = hung_packs(look, mut s.desk) },
+        .Cards => {
+            out.items = cards(look, mut s.desk)
+            out.marked = marked_cards(look, out.items)
+            out.trials = trials(look, mut s.desk, out.items)
+        },
+        .Map => { out.items = here(look, mut s.desk) },
+        .StartKeyword => {
+            out.items = keywords(look, mut s.desk)
+            out.picked = start_gifts(look, mut s.desk)
+        },
+        .Keyword => { out.items = refresh_keywords(look) },
+        .Shop => {
+            out.items = gifts(look, mut s.desk, vision.layout.shop(), 2.0)
+            out.picked = bought(look, out.items)
+            out.swaps = swaps(look, mut s.desk, out.items)
+        },
+        .Acquired => { out.items = acquired(look, mut s.desk) },
+        .Event => {
+            out.items = event(look, mut s.desk)
+            out.sanity = sanity(look)
+        },
+        .GiftList => {
+            out.items = grid(look, vision.layout.LIST_COLUMNS, 470, 980, 152.0)
+            let tab = gift_tab(look)
+            out.tab = tab
+            if tab == .Some(.Owned) { out.limited = limited(look, out.items) }
+        },
+        // 조합식 창이 위에 뜨면 가지지 않은 것도 보인다. 그때는 뒤의 단추가 어두워진다.
+        .Fuse => {
+            if share(look, vision.layout.RECIPES, .Button) >= 0.025 { out.items = fusing(look) }
+        },
+        .Sell | .Upgrade => { out.items = grid(look, vision.layout.GRID_COLUMNS, 330, 952, 152.0) },
+        .Observe => {
+            out.items = grid(look, vision.layout.OBSERVE_COLUMNS, 440, 1186, 145.0)
+            out.picked = picked(look, mut s.desk, vision.layout.OBSERVE_PICKS)
+        },
+        .SkillSwap => {
+            let (sinner, counts, title) = skills(look, mut s.desk)
+            out.skills = .Some((sinner, counts))
+            out.swap_title = title
+        },
+        .Buy | .BattleReward | .Other => {},
+    }
+    out
+}
+
+/// 아무것도 없는 화면.
+pub fn Screen.empty() -> Screen {
+    Screen {
+        kind: .Other,
+        floor: .None,
+        items: [],
+        picked: [],
+        refresh: .None,
+        entry: false,
+        sanity: [.None; 12],
+        skills: .None,
+        swap_title: "",
+        swaps: [],
+        trials: [],
+        tab: .None,
+        marked: [],
+        limited: .None,
+        size: (0, 0),
+    }
+}
+
+/// 읽힌 글자나 자리가 조금 다른 것은 빼고, 뜻이 같은지 본다.
+pub fn Screen.agrees(s: Screen, other: Screen) -> bool {
+    let same = s.kind == other.kind
+        && s.floor == other.floor
+        && s.entry == other.entry
+        && s.size == other.size
+        && s.picked == other.picked
+        && s.sanity == other.sanity
+        && s.skills == other.skills
+        && s.swaps == other.swaps
+        && s.trials == other.trials
+        && s.tab == other.tab
+        && s.marked == other.marked
+        && s.limited == other.limited
+        && refreshes_left(s) == refreshes_left(other)
+        && s.items.len() == other.items.len()
+    if !same { return false }
+    for i in 0..s.items.len() {
+        let a = s.items[i]
+        let b = other.items[i]
+        if a.what != b.what || a.sure != b.sure || !is_near(a.area, b.area) { return false }
+    }
+    true
+}
+
+priv fn refreshes_left(s: Screen) -> Option<u8> {
+    if s.refresh is .Some(r) { .Some(r.0) } else { .None }
+}
+
+priv fn is_near(a: vision.frame.Area, b: vision.frame.Area) -> bool {
+    (a.x - b.x).abs() < 6 && (a.y - b.y).abs() < 6
+}
+
+/// 얼마나 많이 알아봤는지.
+pub fn Screen.known(s: Screen) -> u64 {
+    let n: u64 = 0
+    for i in s.items {
+        if !i.sure { continue }
+        n += 1
+        if i.what is .Pack { bonus, .. } { n += bonus.len() }
+    }
+    if s.skills is .Some(k) {
+        if k.0.is_some() { n += 1 }
+        if k.1.is_some() { n += 1 }
+    }
+    n += s.swaps.len()
+    for t in s.trials {
+        if t.is_some() { n += 1 }
+    }
+    n
+}
+
+priv fn sure_count(items: [Item]) -> u64 {
+    let n: u64 = 0
+    for i in items {
+        if i.sure { n += 1 }
+    }
+    n
+}
+
+priv fn gift_of(item: Item) -> Option<u16> {
+    if item.what is .Gift(id) { .Some(id) } else { .None }
+}

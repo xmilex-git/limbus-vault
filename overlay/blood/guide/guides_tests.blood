@@ -1,0 +1,1005 @@
+/// 실제 묶음(`pack/data.db`)으로 추천이 공략 노트와 같은 답을 내는지 본다.
+namespace guide.guides_tests
+
+/// 패키지 뿌리(`overlay/blood`)에서 돌린다고 본다.
+priv const PACK: str = "../pack/data.db"
+
+priv const RYOSHU: str = "거미집의 검 료슈 1인클"
+priv const HEISHOU: str = "네오 흑수 호흡·파열덱"
+priv const LEROUGE: str = "르루주 출혈·충전덱"
+priv const LENOIR: str = "르누아르 진동·충전덱"
+priv const MIDDLE: str = "중지덱"
+priv const BURN: str = "정통 화진덱"
+
+priv fn load() -> guide.data.Data
+    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs }
+    fails { std.sys.IoError, guide.data.LoadError }
+{
+    guide.db.open(std.sys.Fs.read(PACK)?)?
+}
+
+priv fn deck_at(data: guide.data.Data, deck: str) -> u64 {
+    for i in 0..data.guides.len() {
+        if data.guides[i].deck == deck { return i }
+    }
+    assert deck == "없는 덱"
+    0
+}
+
+priv fn gift(data: guide.data.Data, name: str) -> u16 {
+    if data.gift_id(name) is .Some(id) { return id }
+    assert name == "없는 기프트"
+    0
+}
+
+priv fn pack(data: guide.data.Data, name: str) -> u16 {
+    if data.pack_id(name) is .Some(id) { return id }
+    assert name == "없는 팩"
+    0
+}
+
+priv fn gift_ids(data: guide.data.Data, names: [str]) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for n in names { out.push(gift(data, n)) }
+    out
+}
+
+/// 팩 이름마다 같은 클리어 보너스를 붙인다.
+priv fn seen_as(data: guide.data.Data, names: [str], bonus: [u16]) -> Vec<(u16, Vec<u16>)> {
+    let out: Vec<(u16, Vec<u16>)> = []
+    for n in names { out.push((pack(data, n), bonus.to_vec())) }
+    out
+}
+
+priv fn fresh(floor: u8) -> guide.progress.Progress {
+    let p: guide.progress.Progress = std.Default.default()
+    p.floor = floor
+    p
+}
+
+priv fn advisor(data: guide.data.Data, at: u64, progress: guide.progress.Progress) -> guide.advise.Advisor
+    from { data, progress }
+{
+    guide.advise.Advisor { data: data, guide: data.guides[at], progress: progress }
+}
+
+priv fn score(a: Option<guide.advise.Advice>) -> i32 {
+    if a is .Some(x) { x.score } else { 0 }
+}
+
+priv fn why(a: Option<guide.advise.Advice>) -> str {
+    if a is .Some(x) { x.why.clone() } else { "" }
+}
+
+priv fn picked(a: Option<guide.advise.Advice>) -> bool {
+    if a is .Some(x) { x.rank == guide.advise.Rank.Pick } else { false }
+}
+
+priv fn spared(a: Option<guide.advise.Advice>) -> bool {
+    if a is .Some(x) { x.rank == guide.advise.Rank.Extra } else { false }
+}
+
+priv fn avoided(a: Option<guide.advise.Advice>) -> bool {
+    if a is .Some(x) { x.rank == guide.advise.Rank.Avoid } else { false }
+}
+
+priv fn is_found(h: Option<guide.advise.Hunt>, gifts: [u16]) -> bool {
+    if h is .Some(x) { x == guide.advise.Hunt.Found(gifts.to_vec()) } else { false }
+}
+
+priv fn is_refresh(h: Option<guide.advise.Hunt>) -> bool {
+    if h is .Some(x) { x == guide.advise.Hunt.Refresh } else { false }
+}
+
+priv fn is_reset(h: Option<guide.advise.Hunt>) -> bool {
+    if h is .Some(x) { x == guide.advise.Hunt.Reset } else { false }
+}
+
+/// 이 층에서 꼭 가야 할 팩들의 이름.
+priv fn must_packs(data: guide.data.Data, at: u64, progress: guide.progress.Progress, floor: u8) -> Vec<str> {
+    let a = advisor(data, at, progress)
+    let out: Vec<str> = []
+    if a.quarry(floor) is .Some(q) {
+        for p in q.packs { out.push(data.pack(p).name.clone()) }
+    }
+    out
+}
+
+/// `event`의 `step`단계에서 가장 권하는 선택지의 글.
+priv fn answer(data: guide.data.Data, deck: str, event: str, step: u8, owned: [str]) -> str {
+    let progress = fresh(7)
+    progress.owned = gift_ids(data, owned)
+    let a = advisor(data, deck_at(data, deck), progress)
+    let at = data.events.len()
+    for i in 0..data.events.len() {
+        if data.events[i].name == event {
+            at = i
+            break
+        }
+    }
+    assert at < data.events.len()
+    let shown: Vec<u16> = []
+    for i in 0..data.events[at].choices.len() {
+        if data.events[at].choices[i].step == step { shown.push(i.to_u16()) }
+    }
+    let nobody: [Option<i8>; 12] = [.None; 12]
+    let advice = a.choices(at.to_u16(), shown, a.team(nobody))
+    let best: Option<u16> = .None
+    let top: i32 = 0
+    for i in 0..shown.len() {
+        if !picked(advice[i]) { continue }
+        if best.is_none() || score(advice[i]) > top {
+            best = .Some(shown[i])
+            top = score(advice[i])
+        }
+    }
+    if best is .Some(c) { return data.events[at].choices[c.to_u64()].text.clone() }
+    ""
+}
+
+/// 공략 노트의 "선택지 정답표".
+test "event answers match the notes" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let cases: Vec<(str, str, str)> = [
+            (RYOSHU, "교육 및 기계장치", "거미줄을 응시"),
+            (RYOSHU, "마탄의 사수", "직접 쏘고 싶다"),
+            (RYOSHU, "톱니교단", "지나간다"),
+            (RYOSHU, "노움", "지나간다"),
+            (RYOSHU, "탱고", "모른 척"),
+            (RYOSHU, "쐐기 사무소", "형제 사무소"),
+            (RYOSHU, "절망의 기사", "사양한다"),
+            (RYOSHU, "아늑한 침대", "침대에 다가간다"),
+            (RYOSHU, "감정과 불꽃", "우리가 그 표본이다"),
+            (RYOSHU, "김삿갓의 과거 1", "도울 방법"),
+            (RYOSHU, "김삿갓의 과거 2", "김삿갓에게 대답을 맡긴다"),
+            (HEISHOU, "마탄의 사수", "직접 쏘고 싶다"),
+            (HEISHOU, "톱니교단", "의자에 앉아본다"),
+            (HEISHOU, "두 행인과의 대화", "고래 싸움"),
+            (HEISHOU, "참격 vs 관통 vs 타격", "참격을 담기에"),
+            (HEISHOU, "탱고", "모른 척"),
+            (HEISHOU, "김삿갓의 과거 2", "김삿갓에게 대답을 맡긴다"),
+            (LEROUGE, "톱니교단", "의자에 앉아본다"),
+            (LEROUGE, "생체 인증", "인증을 받는다"),
+            (LEROUGE, "경혈식 무기 발견", "무기를 줍는다"),
+        ]
+        let wrong = ""
+        for (deck, event, want) in cases {
+            let got = answer(data, deck, event, 1, [])
+            if !got.contains(want) { wrong.push("${deck} / ${event}: 「${got}」 (노트: ${want})\n") }
+        }
+        assert wrong == ""
+    }
+}
+
+test "owned gifts are not recommended again" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        assert answer(data, RYOSHU, "마탄의 사수", 1, ["흑염 파이프"]) != "직접 쏘고 싶다고 말한다."
+    }
+}
+
+test "must beats parts beats wants and avoid is marked" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, RYOSHU)
+        let progress = fresh(0)
+        // 붉은 색술은 재료이면서 층별 필수라 필수로 친다.
+        let ids = gift_ids(data, ["생강꽃 가지", "붉은 색술", "안식처"])
+        let before = advisor(data, at, progress)
+        let must = before.gift(ids[0])
+        let part = before.gift(ids[1])
+        let want = before.gift(ids[2])
+        assert must.is_some() && part.is_some() && want.is_some()
+        let part_score = score(part)
+        assert score(must) == part_score && part_score > score(want)
+        // 본국검보를 만들고 나면 붉은 색술은 더 필요 없다.
+        let _ = progress.has(gift(data, "본국검보"))
+        let after = advisor(data, at, progress)
+        let again = after.gift(ids[1])
+        assert again.is_none() || score(again) < part_score
+        for i in 0..data.guides[at].avoid_gifts.len() {
+            assert avoided(after.gift(data.guides[at].avoid_gifts[i].0))
+        }
+        assert !data.guides[at].avoid_gifts.is_empty()
+    }
+}
+
+priv fn extras(a: guide.advise.Advisor, ids: [u16]) -> u64 {
+    let count: u64 = 0
+    for x in a.gifts(ids) {
+        if spared(x) { count += 1 }
+    }
+    count
+}
+
+test "outside picks appear only when nothing from the guide is there" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, MIDDLE)
+        let progress = fresh(0)
+        let a = advisor(data, at, progress)
+        let strangers: Vec<u16> = []
+        for i in 0..data.gifts.len() {
+            if strangers.len() < 3 && a.gift(i.to_u16()).is_none() { strangers.push(i.to_u16()) }
+        }
+        assert extras(a, strangers) == 1
+        assert extras(a, [strangers[0], data.guides[at].wants[0].gift]) == 0
+    }
+}
+
+/// 보너스를 못 본 채로 이 층의 팩들에 매긴 점수.
+priv fn pack_scores(data: guide.data.Data, at: u64, progress: guide.progress.Progress, names: [str]) -> Vec<i32> {
+    let a = advisor(data, at, progress)
+    let out: Vec<i32> = []
+    for x in a.packs(progress.floor, seen_as(data, names, [])) { out.push(score(x)) }
+    out
+}
+
+test "packs follow the route" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, RYOSHU)
+        let progress = fresh(5)
+        let packs: [str; 3] = ["교본", "경험기억", "낙화"]
+        let first = pack_scores(data, at, progress, packs)
+        assert first[0] > first[1] && first[1] > first[2]
+        // 교본을 다녀왔으면 6층에서는 다시 권하지 않는다.
+        progress.picked(pack(data, "교본"))
+        progress.at_floor(6)
+        let later = pack_scores(data, at, progress, packs)
+        assert later[1] > later[0]
+    }
+}
+
+/// 1층은 황금색 항아리·게걸스러운 망치·생존의 이정표 중 하나가 떠야 간다.
+test "the first floor hunts for a cost gift" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, RYOSHU)
+        let progress = fresh(1)
+        let jar = gift(data, "황금색 항아리")
+        let sign = gift(data, "리베이트 토큰")
+        let other = gift(data, "부적 묶음")
+        let lake = pack(data, "레이크 월드")
+        let faith = pack(data, "신앙과 침식")
+        let with_jar: Vec<(u16, Vec<u16>)> = [(lake, [jar, other]), (faith, [sign])]
+        let without: Vec<(u16, Vec<u16>)> = [(lake, [other]), (faith, [sign])]
+        let a = advisor(data, at, progress)
+        assert is_found(a.hunt(1, with_jar, .Some(0)), [jar])
+        assert is_refresh(a.hunt(1, without, .Some(2)))
+        assert is_refresh(a.hunt(1, without, .None))
+        assert is_reset(a.hunt(1, without, .Some(0)))
+        let one = a.packs(1, with_jar)
+        assert picked(one[0]) && spared(one[1])
+        let two = a.packs(1, without)
+        assert two[0].is_none() && spared(two[1])
+        // 이미 얻었으면 더 찾지 않는다.
+        let _ = progress.has(jar)
+        let done = advisor(data, at, progress)
+        assert done.hunt(1, without, .Some(0)).is_none()
+    }
+}
+
+/// 2층은 헬스 치킨이 떠야 한다. 다른 팩은 권하지 않는다.
+test "the second floor hunts for a pack" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, RYOSHU)
+        let progress = fresh(2)
+        let good = gift_ids(data, ["순찰용 손전등"])
+        let fall = seen_as(data, ["낙화"], good)
+        let chicken = seen_as(data, ["헬스 치킨"], good)
+        let a = advisor(data, at, progress)
+        assert a.packs(2, fall)[0].is_none()
+        assert is_refresh(a.hunt(2, fall, .Some(4)))
+        assert is_reset(a.hunt(2, fall, .Some(0)))
+        assert picked(a.packs(2, chicken)[0])
+        assert is_found(a.hunt(2, chicken, .Some(0)), [])
+        // 거기서만 나오는 것이 있으면 이미 들른 것이다.
+        let _ = progress.has(gift(data, "탱고 닭양념장"))
+        let done = advisor(data, at, progress)
+        assert done.hunt(2, fall, .Some(0)).is_none()
+    }
+}
+
+/// 네오 흑수덱은 생강꽃 가지를 관측으로 들고 가서 2층에 낙화를 찾지 않는다.
+test "an observed gift frees the second floor" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, HEISHOU)
+        let progress = fresh(2)
+        let a = advisor(data, at, progress)
+        assert data.guides[at].plans.len() == 1
+        assert is_refresh(a.hunt(2, seen_as(data, ["낙화"], []), .Some(3)))
+        assert is_found(a.hunt(2, seen_as(data, ["헬스 치킨"], []), .Some(3)), [])
+    }
+}
+
+/// 3·4층에만 나오는 두 팩은 두 층 안에 다 간다. 하나도 안 뜨면 다른 팩을 권하지 않고 새로고침한다.
+test "packs with a deadline come before anything else" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, LENOIR)
+        let lure = gift_ids(data, ["순찰용 손전등", "진실의 종"])
+        let progress = fresh(3)
+        let third = advisor(data, at, progress)
+        let one = seen_as(data, ["흘리는 것들"], lure)
+        assert score(third.packs(3, one)[0]) == 0
+        assert is_refresh(third.hunt(3, one, .Some(3)))
+        assert is_reset(third.hunt(3, one, .Some(0)))
+        let three = seen_as(data, ["흘리는 것들", "탄환이 찍은 마침표", "오픈런"], lure)
+        assert is_found(third.hunt(3, three, .Some(3)), [])
+        let x = third.packs(3, three)
+        assert score(x[0]) == 0 && score(x[1]) > 0 && score(x[2]) > score(x[1])
+        // 3층에서 하나를 갔으면 4층은 나머지 하나다.
+        progress.picked(pack(data, "탄환이 찍은 마침표"))
+        progress.at_floor(4)
+        let fourth = advisor(data, at, progress)
+        let left = seen_as(data, ["탄환이 찍은 마침표", "오픈런", "흘리는 것들"], lure)
+        assert is_found(fourth.hunt(4, left, .None), [])
+        let y = fourth.packs(4, left)
+        assert score(y[0]) == 0 && score(y[1]) > 0 && score(y[2]) == 0
+    }
+}
+
+/// 10층까지 공략에 적힌 팩은 다 들른다. 남은 것이 하나도 안 뜨면 새로고침이다.
+test "every pack of the route is hunted" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, LENOIR)
+        let progress = fresh(0)
+        let route: Vec<(u8, str)> = [
+            (2, "헬스 치킨"),
+            (3, "오픈런"),
+            (4, "탄환이 찍은 마침표"),
+            (6, "시간살인시간 BokGak"),
+            (7, "워프특급 살인사건 BokGak"),
+            (8, "심야청소 BokGak"),
+        ]
+        for (floor, name) in route {
+            progress.jump(floor)
+            progress.picked(pack(data, name))
+        }
+        // 5층에 들어가는 것은 못 봤지만 거기서만 나오는 기프트가 있다.
+        let _ = progress.has(gift(data, "볼품없는 긍지"))
+        progress.at_floor(9)
+        let ninth = advisor(data, at, progress)
+        let shown = seen_as(data, ["3호선", "5호선", "검과 작품"], [])
+        for x in ninth.packs(9, shown) { assert x.is_none() }
+        assert is_refresh(ninth.hunt(9, shown, .Some(5)))
+        assert is_reset(ninth.hunt(9, shown, .Some(0)))
+        let two = seen_as(data, ["3호선", "번잡한 색채"], [])
+        let picks = ninth.packs(9, two)
+        assert picks[0].is_none() && picks[1].is_some()
+        assert is_found(ninth.hunt(9, two, .Some(5)), [])
+        // 9층에서 하나를 갔으면 10층은 나머지다.
+        progress.picked(pack(data, "번잡한 색채"))
+        progress.at_floor(10)
+        let tenth = advisor(data, at, progress)
+        let last = tenth.packs(10, seen_as(data, ["번잡한 색채", "보존의 신념"], []))
+        assert last[0].is_none() && last[1].is_some()
+    }
+}
+
+/// 11~14층도 공략 팩부터 간다. 12층까지만 갈 만한 것이 남았으면 그것이 먼저다.
+test "the climb hunts for its packs" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, LENOIR)
+        let progress = fresh(11)
+        let eleventh = advisor(data, at, progress)
+        let four = seen_as(data, ["거미집 ： 엄지", "즉결처형의 시간", "축복의 카니발", "영겁의 굴레"], [])
+        assert is_found(eleventh.hunt(11, four, .Some(3)), [])
+        let x = eleventh.packs(11, four)
+        assert score(x[1]) > score(x[0]) && x[0].is_some()
+        assert why(x[1]).contains("12층까지만")
+        assert x[2].is_none()
+        assert avoided(x[3])
+        assert is_refresh(eleventh.hunt(11, seen_as(data, ["축복의 카니발"], []), .Some(3)))
+        progress.picked(pack(data, "거미집 ： 엄지"))
+        progress.at_floor(12)
+        let twelfth = advisor(data, at, progress)
+        assert is_refresh(twelfth.hunt(12, seen_as(data, ["거미집 ： 검지"], []), .Some(3)))
+        progress.picked(pack(data, "즉결처형의 시간"))
+        progress.at_floor(13)
+        let thirteenth = advisor(data, at, progress)
+        let two = seen_as(data, ["한 봄 밤의 꿈 2", "거미집 ： 검지"], [])
+        assert is_found(thirteenth.hunt(13, two, .Some(3)), [])
+        let y = thirteenth.packs(13, two)
+        assert score(y[1]) > score(y[0]) && y[0].is_some()
+    }
+}
+
+/// 15층은 어느 공략이든 영겁의 굴레가 먼저고, 공략에 없는 팩은 전부 피한다.
+test "the last floor takes only easy packs" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let progress = fresh(15)
+        let four = seen_as(data, ["즉결처형의 시간", "페어리테일", "영겁의 굴레", "3호선"], [])
+        let first = seen_as(data, ["즉결처형의 시간"], [])
+        let easy = seen_as(data, ["영겁의 굴레"], [])
+        for i in 0..data.guides.len() {
+            if data.guides[i].level != "15층" { continue }
+            let a = advisor(data, i, progress)
+            let x = a.packs(15, four)
+            assert avoided(x[0]) && picked(x[1]) && picked(x[2]) && avoided(x[3])
+            assert score(x[2]) > score(x[1])
+            assert is_refresh(a.hunt(15, first, .Some(1)))
+            assert is_reset(a.hunt(15, first, .Some(0)))
+            // 15층에 갈 것을 그 전에 써 버리지 않는다.
+            for floor in 11u8..15u8 { assert avoided(a.packs(floor, easy)[0]) }
+        }
+    }
+}
+
+/// 어느 공략이든 1층의 코스트 기프트를 빼면 10층까지 층마다 꼭 갈 팩이 있다.
+test "every floor to the tenth has a pack" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let progress = fresh(0)
+        for i in 0..data.guides.len() {
+            let a = advisor(data, i, progress)
+            for floor in 2u8..11u8 {
+                let packs: Vec<u16> = []
+                if a.quarry(floor) is .Some(q) { packs = q.packs.clone() }
+                assert !packs.is_empty()
+                for p in packs { assert data.pack(p).comes(floor) }
+            }
+        }
+    }
+}
+
+/// 이 층이 마지막 기회인 것이 있으면 그 팩부터 찾는다.
+test "a must pack is hunted on its last floor" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let progress = fresh(0)
+        let lenoir = deck_at(data, LENOIR)
+        let middle = deck_at(data, MIDDLE)
+        assert must_packs(data, lenoir, progress, 9).len() == 6
+        assert must_packs(data, lenoir, progress, 10).len() == 6
+        assert std.text.join(must_packs(data, deck_at(data, LEROUGE), progress, 2), ",") == "헬스 치킨"
+        assert std.text.join(must_packs(data, middle, progress, 3), ",") == "탄환이 찍은 마침표"
+        assert must_packs(data, middle, progress, 5).len() == 7
+    }
+}
+
+/// 중지덱은 한 길이다. 첫 팩만 따라가면 공략 노트의 차례가 그대로 나온다.
+test "the middle deck follows one route" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, MIDDLE)
+        let progress = fresh(0)
+        let note: [str; 15] = [
+            "공장 자동화",
+            "헬스 치킨",
+            "탄환이 찍은 마침표",
+            "LCB 정기검진 BokGak",
+            "심야청소 BokGak",
+            "2호선",
+            "20번구의 기적 BokGak",
+            "타래 엮기",
+            "1호선",
+            "3호선",
+            "거미집 ： 중지",
+            "즉결처형의 시간",
+            "거미집 ： 엄지",
+            "2호선 - 종착역",
+            "영겁의 굴레",
+        ]
+        for i in 0..note.len() {
+            let floor = (i + 1).to_u8()
+            progress.at_floor(floor)
+            let names = must_packs(data, at, progress, floor)
+            assert names.len() > 0
+            assert names[0] == note[i]
+            progress.picked(pack(data, names[0]))
+        }
+    }
+}
+
+/// 중지덱의 4~10층 팩은 뜬 것부터 간다. 어디로 갔는지는 짐작하지 않는다.
+test "the middle deck takes whatever comes from the fourth floor" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, MIDDLE)
+        let progress = fresh(0)
+        let start: [str; 3] = ["공장 자동화", "헬스 치킨", "탄환이 찍은 마침표"]
+        for i in 0..start.len() {
+            progress.at_floor((i + 1).to_u8())
+            progress.picked(pack(data, start[i]))
+        }
+        progress.at_floor(4)
+        let fourth = std.text.join(must_packs(data, at, progress, 4), ",")
+        assert fourth == "LCB 정기검진 BokGak,심야청소 BokGak,2호선,20번구의 기적 BokGak"
+        assert advisor(data, at, progress).here().is_none()
+        let miracle = pack(data, "20번구의 기적 BokGak")
+        progress.picked(miracle)
+        assert advisor(data, at, progress).here() == .Some(miracle)
+        progress.at_floor(5)
+        let fifth = must_packs(data, at, progress, 5)
+        assert fifth.len() == 6
+        assert fifth.contains("LCB 정기검진 BokGak")
+
+        // 공략 팩이 하나뿐인 층이라도 고르는 화면에 없었으면 거기로 간 것이 아니다.
+        let burn = deck_at(data, BURN)
+        let only = pack(data, "교본")
+        let lost = fresh(5)
+        assert advisor(data, burn, lost).here() == .Some(only)
+        lost.offered = [pack(data, "2호선"), pack(data, "LCB 정기검진 BokGak")]
+        assert advisor(data, burn, lost).here().is_none()
+        lost.offered.push(only)
+        assert advisor(data, burn, lost).here() == .Some(only)
+    }
+}
+
+/// 화진덱의 3·4층은 탄환이 찍은 마침표와 20번구의 기적 중 뜬 것부터. 원판과 BokGak은 하나만 간다.
+test "the burn deck takes the third and fourth floor in any order" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, BURN)
+        let third = fresh(0)
+        third.at_floor(1)
+        third.picked(pack(data, "신앙과 침식"))
+        third.at_floor(2)
+        third.picked(pack(data, "낙화"))
+        third.at_floor(3)
+        assert std.text.join(must_packs(data, at, third, 3), ",") == "탄환이 찍은 마침표,20번구의 기적"
+
+        let fourth = third.clone()
+        fourth.picked(pack(data, "탄환이 찍은 마침표"))
+        fourth.at_floor(4)
+        assert std.text.join(must_packs(data, at, fourth, 4), ",") == "20번구의 기적,20번구의 기적 BokGak"
+
+        // 인형 셋을 다 얻었거나 이미 합쳤으면 BokGak은 안 간다. 덜 얻었어도 이 층이 마지막인 쪽이 먼저다.
+        let other = third.clone()
+        other.picked(pack(data, "20번구의 기적"))
+        other.at_floor(4)
+        assert must_packs(data, at, other, 4)[0] == "탄환이 찍은 마침표"
+        let made = other.clone()
+        for doll in gift_ids(data, ["슬픈 봉제인형", "거대한 선물 보따리", "털방울 모자"]) {
+            let _ = other.has(doll)
+        }
+        assert std.text.join(must_packs(data, at, other, 4), ",") == "탄환이 찍은 마침표"
+        let _ = made.has(gift(data, "기쁜 봉제인형"))
+        assert std.text.join(must_packs(data, at, made, 4), ",") == "탄환이 찍은 마침표"
+    }
+}
+
+test "guides are suggested by core identities first" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        for i in 0..data.guides.len() {
+            let lineup: Vec<u16> = []
+            for k in 0..data.guides[i].members.len() { lineup.push(data.guides[i].members[k].identity) }
+            let fits = guide.advise.suggest(data, lineup)
+            assert fits[0].guide == i
+            assert fits.len() == 3
+        }
+    }
+}
+
+test "progress survives saving and new runs start clean" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let p = fresh(0)
+        p.guide = .Some(1)
+        p.plan = .Some(0)
+        p.lineup = [3, 7]
+        p.at_floor(1)
+        p.picked(5)
+        let _ = p.has(10)
+        p.at_floor(2)
+        // 9층은 잘못 읽은 것이다.
+        p.at_floor(9)
+        assert p.floor == 2
+        assert guide.progress.Progress.from_text(p.to_text(data), data) == p
+        p.at_floor(1)
+        assert p.floor == 2
+        p.jump(1)
+        assert p.owned.is_empty() && p.guide.is_none()
+        assert p.lineup.len() == 2 && p.lineup[0] == 3 && p.lineup[1] == 7
+    }
+}
+
+test "fusing uses up the parts" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at: u64 = 0
+        while data.gifts[at].recipe.len() < 2 { at += 1 }
+        let to = at.to_u16()
+        let p = fresh(0)
+        for part in data.gifts[at].recipe {
+            let _ = p.has(part)
+        }
+        let _ = p.gained(data, to, true)
+        assert p.owned.len() == 1 && p.owned[0] == to
+    }
+}
+
+/// 글 묶음을 읽는 `Data::parse`는 옮기지 않아서 첫 줄과 데이터베이스만 본다.
+test "newer or broken data is refused" {
+    let .Some(newer) = guide.data.header("geodeon\t99\ta\tb\tc\nEND") else { fail std.NotFound {} }
+    assert newer.format > guide.data.FORMAT
+    let broken: [str; 3] = ["", "geodeon\t1\ta\tb\tc\nG\t기프트", "<html>404</html>"]
+    provide { std.Unsafe, win.sqlite.Sqlite } {
+        for text in broken {
+            let why = (try guide.db.open(std.bytes.of_str(text))).err()
+            let refused = if why is .Some(e) { !(e is guide.data.LoadError.Newer) } else { false }
+            assert refused
+        }
+    }
+}
+
+/// (이벤트 번호, 선택지 번호)
+priv fn choice_at(data: guide.data.Data, name: str, text: str) -> (u64, u64) {
+    for i in 0..data.events.len() {
+        if data.events[i].name != name { continue }
+        for k in 0..data.events[i].choices.len() {
+            if data.events[i].choices[k].text.starts_with(text) { return (i, k) }
+        }
+    }
+    assert name == "없는 선택지"
+    (0, 0)
+}
+
+priv fn team(data: guide.data.Data, names: [str], sanity: Option<i8>) -> guide.odds.Team {
+    let members: Vec<(u16, Option<i8>)> = []
+    for n in names {
+        for i in 0..data.identities.len() {
+            if data.identities[i].name() == n {
+                members.push((i.to_u16(), sanity))
+                break
+            }
+        }
+    }
+    assert members.len() == names.len()
+    guide.odds.Team { members: members }
+}
+
+priv fn read(data: guide.data.Data, names: [str], sanity: Option<i8>, at: (u64, u64)) -> guide.odds.Case {
+    guide.odds.Case.read(data, team(data, names, sanity), data.events[at.0].choices[at.1])
+}
+
+priv fn odds(data: guide.data.Data, names: [str], sanity: Option<i8>, at: (u64, u64)) -> guide.odds.Odds {
+    if read(data, names, sanity, at).odds is .Some(o) { return o }
+    assert at.0 == std.u64.MAX
+    guide.odds.Odds { who: 0, low: 0, high: 0 }
+}
+
+test "checks are weighed with my own team" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        // 분노/탐식 12. 유리한 속성이 아니면 24가 필요하다.
+        let at = choice_at(data, "지네사도", "몸에 있는")
+        let weak = odds(data, ["LCB 수감자 이상"], .Some(45), at)
+        assert weak.high == 0
+        let strong = odds(data, ["LCB 수감자 이상", "거미집 중지 제자 이스마엘"], .Some(0), at)
+        assert data.identities[strong.who.to_u64()].name() == "거미집 중지 제자 이스마엘"
+        assert strong.low == 50 && strong.high == 50
+        // 정신력을 모르면 낮을 때부터 높을 때까지.
+        let unknown = odds(data, ["거미집 중지 제자 이스마엘"], .None, at)
+        assert unknown.low == 50 && unknown.high > 90
+    }
+}
+
+test "identity bonuses change the odds" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        // 검계는 10을 더 받는다.
+        let at = choice_at(data, "검계 조직원과 노모", "검을 차고 있는 자를 위협")
+        let plain = odds(data, ["LCB 수감자 이상"], .Some(0), at)
+        let blade = odds(data, ["검계 살수 싱클레어"], .Some(0), at)
+        assert blade.low > plain.low
+    }
+}
+
+test "harm counts only the ones it hits" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        // 질투가 없는 인격만 다친다.
+        let at = choice_at(data, "꿈꾸는 전기양", "바닥에")
+        assert read(data, ["LCB 수감자 이상"], .None, at).safety == guide.odds.Safety.Safe
+        assert read(data, ["LCB 수감자 뫼르소"], .None, at).safety == guide.odds.Safety.Loss
+    }
+}
+
+/// 어떤 편성이어도 모든 선택지에 적을 말이 있고, 긴 원문이 그대로 남지 않는다.
+test "every choice says what happens" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let members: Vec<(u16, Option<i8>)> = []
+        for i in 0..data.identities.len() { members.push((i.to_u16(), .None)) }
+        let everyone = guide.odds.Team { members: members }
+        let long: [str; 4] = ["만큼", "보유하지", "일어나지 않았다", "결과 모름"]
+        let wrong = ""
+        for i in 0..data.events.len() {
+            for k in 0..data.events[i].choices.len() {
+                let told = guide.odds.Case.read(data, everyone, data.events[i].choices[k])
+                let text = told.win.clone()
+                if told.lose is .Some(lose) { text.push(" ${lose}") }
+                for bad in long {
+                    if text.contains(bad) { wrong.push("${data.events[i].name}: ${text}\n") }
+                }
+            }
+        }
+        assert wrong == ""
+    }
+}
+
+/// 6층 상점. `pack`이 비어 있으면 어느 팩인지 모른다.
+priv fn shopper(data: guide.data.Data, in_pack: str, owned: [str]) -> guide.progress.Progress {
+    let p = fresh(6)
+    p.owned = gift_ids(data, owned)
+    if data.pack_id(in_pack) is .Some(id) { p.visited.push((6, id)) }
+    p
+}
+
+/// 이 층 한정이 없으면 덱 키워드 기프트를 전부 권하고, 4단계 재료를 앞에 둔다.
+test "a shop recommends everything the deck can use" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, LENOIR)
+        let progress = shopper(data, "", ["무정전 전원장치"])
+        let ids = gift_ids(
+            data,
+            ["미니어처 전봇대", "모조발전기", "흔들리는 술통", "블러디 가젯", "뒤엉킨 뼛조각"],
+        )
+        let got = advisor(data, at, progress).shop(ids)
+        assert picked(got[0]) && picked(got[1]) && picked(got[2])
+        assert why(got[0]).starts_with("제 5종 영구기관 재료")
+        assert why(got[1]) == "충전 키워드"
+        assert why(got[2]).starts_with("무진팔방종 재료")
+        assert got[3].is_none() && got[4].is_none()
+
+        // 이 층에서만 나오는 것이 남아 있으면 그것부터.
+        progress.visited = [(6, pack(data, "워프특급 살인사건 BokGak"))]
+        assert spared(advisor(data, at, progress).shop(ids)[1])
+        let left = advisor(data, at, progress).local_left()
+        assert !left.is_empty()
+        for g in left { progress.owned.push(g) }
+        assert picked(advisor(data, at, progress).shop(ids)[1])
+    }
+}
+
+priv fn any_local(list: Vec<guide.shop.Reroll>) -> bool {
+    for i in 0..list.len() {
+        if !list[i].local.is_empty() { return true }
+    }
+    false
+}
+
+/// 들어가는 것을 못 본 팩에서 먹을 것을 다 먹어도, 남은 공략 팩에 있다고 착각하지 않는다.
+test "a finished pack is still the pack we are in" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, LENOIR)
+        let progress = shopper(data, "", ["르누아르 메종 슬랙스", "르누아르 메리 제인"])
+        let faith = pack(data, "보존의 신념")
+        let last = pack(data, "번잡한 색채")
+        progress.visited = []
+        for i in 0..data.guides[at].stops.len() {
+            if !data.guides[at].stops[i].floors.contains(6) { continue }
+            if data.guides[at].stops[i].pack is .Some(p) {
+                if p != faith && p != last { progress.visited.push((8, p)) }
+            }
+        }
+        progress.floor = 9
+        let ninth = advisor(data, at, progress)
+        assert ninth.here() == .Some(faith)
+        assert ninth.must_draw().is_empty()
+        assert !any_local(ninth.rerolls([]))
+        // 두 층 내리 못 봤으면 다 먹은 팩은 앞 층이고, 지금은 남은 팩이다.
+        let lost = progress.clone()
+        lost.floor = 10
+        assert advisor(data, at, lost).here() == .Some(last)
+        // 그 층을 적어 두었으면 다음 층에서는 남은 팩에 있다고 본다.
+        progress.visited.push((9, faith))
+        progress.floor = 10
+        let tenth = advisor(data, at, progress)
+        assert tenth.here() == .Some(last)
+        assert any_local(tenth.rerolls([]))
+        assert !tenth.must_draw().is_empty()
+    }
+}
+
+/// 이 층 한정이 남았으면 그 키워드, 다 얻었으면 못 만든 4단계가 많은 키워드로 새로고침한다.
+test "a keyword refresh looks for this floor first" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, LENOIR)
+        let progress = shopper(data, "워프특급 살인사건 BokGak", [])
+        let first = advisor(data, at, progress).rerolls([])
+        assert !first[0].local.is_empty()
+        assert std.slice.eq(first[0].seek(), first[0].local)
+        // 이미 진열된 것을 찾으러 새로고침하지는 않는다.
+        let next = advisor(data, at, progress).rerolls(first[0].local)
+        for i in 0..next.len() {
+            for g in next[i].local { assert !first[0].local.contains(g) }
+        }
+
+        for i in 0..first.len() {
+            for g in first[i].local { progress.owned.push(g) }
+        }
+        let rest = advisor(data, at, progress).rerolls([])
+        assert !any_local(rest)
+        assert rest[0].fuse.len() >= 2 && !rest[0].parts.is_empty()
+        for i in 1..rest.len() { assert rest[i - 1].fuse.len() >= rest[i].fuse.len() }
+        assert data.guides[at].keywords.contains(rest[0].keyword)
+    }
+}
+
+priv fn goal_names(data: guide.data.Data, deck: str, in_pack: str, owned: [str], fuse_all: Option<bool>) -> Vec<str> {
+    let progress = shopper(data, in_pack, owned)
+    progress.fuse_all = fuse_all
+    let goals = advisor(data, deck_at(data, deck), progress).goals()
+    let out: Vec<str> = []
+    for i in 0..goals.len() { out.push(goals[i].name.clone()) }
+    out
+}
+
+test "missing grade four gifts skip other floors" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        // 만들지 말라고 적힌 것은 전부 합성하라고 해도 안 나온다. 여기서는 그것이 없을 때를 본다.
+        for i in 0..data.guides.len() {
+            if data.guides[i].deck.starts_with("거미집") {
+                data.guides[i].avoid_crafts.clear()
+                break
+            }
+        }
+        let got = goal_names(data, LENOIR, "", [], .None)
+        let wants: [str; 5] = ["무진팔방종", "연성진동", "제 1종 영구기관", "제 5종 영구기관", "충전식 장갑"]
+        for want in wants { assert got.contains(want) }
+        // 다른 층에서만 나오는 재료가 든 것은 그 층에서만.
+        let warp = "C형 정리 요원 장비 세트"
+        assert !got.contains(warp)
+        assert goal_names(data, LENOIR, "워프특급 살인사건 BokGak", [], .None).contains(warp)
+        assert !goal_names(data, LENOIR, "", ["무진팔방종"], .None).contains("무진팔방종")
+
+        // 특정 것만 합성하는 덱은 공략에 적힌 것만. 사용자가 바꾸면 전부.
+        let few = goal_names(data, RYOSHU, "", [], .None)
+        let many = goal_names(data, RYOSHU, "", [], .Some(true))
+        assert few.len() < many.len()
+    }
+}
+
+test "a ready middle ingredient is worth fusing" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let progress = shopper(data, "", ["무정전 전원장치", "미니어처 전봇대"])
+        let a = advisor(data, deck_at(data, LENOIR), progress)
+        assert a.ready().contains(gift(data, "인슐레이터"))
+        assert a.treasure(gift(data, "미니어처 전봇대")).is_some()
+    }
+}
+
+priv fn recipe_at(list: Vec<guide.shop.Recipe>, id: u16) -> u64 {
+    for i in 0..list.len() {
+        if list[i].gift == id { return i }
+    }
+    assert id == std.u16.MAX
+    0
+}
+
+/// 합성창에는 이 층 한정 조합이 먼저 나오고, 없는 재료는 얻는 길을 적는다.
+test "recipes put this floor first" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let owned: [str; 10] = [
+            "진실의 종",
+            "감합된 톱니바퀴",
+            "닉시 다이버전스",
+            "은빛 시계 케이스",
+            "빛바랜 시계 케이스",
+            "이력서",
+            "피뢰침",
+            "무정전 전원장치",
+            "미니어처 전봇대",
+            "녹슨 시계침",
+        ]
+        let progress = shopper(data, "시간살인시간 BokGak", owned)
+        let a = advisor(data, deck_at(data, LENOIR), progress)
+        let list = a.recipes()
+        assert recipe_at(list, gift(data, "회중시계： 타입 E")) == 0
+        assert recipe_at(list, gift(data, "회중시계： 타입 Y")) == 1
+        assert list[0].number == .Some(1)
+        assert list[1].number.is_none()
+        assert list[1].how.contains("상점 진동 새로고침")
+        for i in 2..list.len() { assert !list[i].local }
+        // 중간 재료부터 만든다. 게임에 넣는 재료 그대로 보여 준다.
+        let middle = recipe_at(list, gift(data, "인슐레이터"))
+        let last = recipe_at(list, gift(data, "제 5종 영구기관"))
+        assert list[middle].ready()
+        assert list[middle].whole == .Some(list[last].gift)
+        assert list[last].parts.len() == 3 && list[last].missing() == 1
+        assert list[last].how == "인슐레이터 먼저 합성"
+        assert list[recipe_at(list, gift(data, "연성진동"))].ready()
+        let banned = a.banned()
+        assert banned.len() == 2
+        assert data.gift(banned[0]).name == "회중시계： 타입 L"
+        assert data.gift(banned[1]).name == "회중시계： 타입 P"
+    }
+}
+
+/// 하나뿐인 재료를 두 조합에 같이 쓰라고 하지 않는다.
+test "a part goes into one recipe only" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let progress = fresh(6)
+        progress.fuse_all = .Some(true)
+        for i in 0..data.gifts.len() {
+            if data.gifts[i].recipe.is_empty() { progress.owned.push(i.to_u16()) }
+        }
+        for i in 0..data.guides.len() {
+            let list = advisor(data, i, progress).recipes()
+            let parts: Vec<u16> = []
+            let count: u64 = 0
+            for k in 0..list.len() {
+                if !list[k].ready() { continue }
+                count += 1
+                assert list[k].number == .Some(count)
+                for p in list[k].parts {
+                    assert !parts.contains(p.0)
+                    parts.push(p.0)
+                }
+            }
+            assert count > 0
+        }
+    }
+}
+
+priv fn same(a: [u8; 3], b: [u8; 3]) -> bool {
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2]
+}
+
+priv fn aims(goal: Option<[u8; 3]>, want: [u8; 3]) -> bool {
+    if goal is .Some(g) { same(g, want) } else { false }
+}
+
+test "skills move towards the guide" {
+    assert same(guide.shop.swaps([3, 2, 1], [0, 1, 5]), [0, 1, 3])
+    assert same(guide.shop.swaps([3, 2, 1], [1, 1, 4]), [0, 1, 2])
+    assert same(guide.shop.swaps([3, 2, 1], [0, 4, 2]), [2, 0, 1])
+    assert same(guide.shop.swaps([0, 1, 5], [0, 1, 5]), [0, 0, 0])
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, MIDDLE)
+        let progress = shopper(data, "", [])
+        let a = advisor(data, at, progress)
+        assert aims(a.skill_goal(6), [0, 1, 5])
+        assert aims(a.skill_goal(4), [0, 5, 1])
+        // 공략에 구성이 없다.
+        assert advisor(data, deck_at(data, RYOSHU), progress).skill_goal(6).is_none()
+        // 같은 수감자의 다른 인격을 쓰고 있으면 말하지 않는다.
+        let other: u64 = 0
+        while data.identities[other].sinner != 6 { other += 1 }
+        progress.lineup = [other.to_u16()]
+        assert advisor(data, at, progress).skill_goal(6).is_none()
+    }
+}
+
+/// 공략이 층마다 먹으라고 한 것은 전부 필수다. 11층부터는 클리어하면 주니 상점에서 안 뽑는다.
+test "every gift on a floor is a must" {
+    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+        let data = load()?
+        let start = fresh(0)
+        for i in 0..data.guides.len() {
+            let a = advisor(data, i, start)
+            for k in 0..data.guides[i].stops.len() {
+                if data.guides[i].stops[k].pack.is_none() || data.guides[i].stops[k].spare { continue }
+                if (data.guides[i].stops[k].plan ?? 0) != 0 { continue }
+                for g in data.guides[i].stops[k].gifts { assert a.is_must(g) }
+            }
+        }
+        let progress = fresh(12)
+        progress.visited = [(12, pack(data, "거미집 ： 엄지"))]
+        let a = advisor(data, deck_at(data, LENOIR), progress)
+        assert a.local_left().is_empty()
+        assert !any_local(a.rerolls([]))
+        let goals = a.local_goals()
+        assert goals.len() == 1
+        assert goals[0].1.starts_with("클리어하면 받음")
+    }
+}

@@ -1,0 +1,306 @@
+/// Windows에 들어 있는 SQLite(`winsqlite3.dll`).
+///
+/// 데이터베이스와 문장 손잡이는 C 포인터를 담은 `u64`이고 0은 없음이다. 글은 UTF-8 바이트와 길이로
+/// 넘기고, 파일 이름처럼 길이를 못 넘기는 것만 끝에 0을 붙인다.
+namespace win.sqlite
+
+/// 한 연결은 한 스레드에서만 쓴다. 스레드마다 따로 여는 것은 괜찮다.
+pub shareable extern service Sqlite {
+    priv fn open_v2(@ptr path: [u8], mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    priv fn close_v2(db: u64) -> i32 = "sqlite3_close_v2"
+    priv fn extended_result_codes(db: u64, on: i32) -> i32 = "sqlite3_extended_result_codes"
+    priv fn busy_timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    priv fn errmsg(db: u64) -> Option<std.ffi.CStr> = "sqlite3_errmsg"
+    priv fn exec(db: u64, @ptr sql: [u8], callback: u64, first: u64, message: u64) -> i32 = "sqlite3_exec"
+    priv fn deserialize(db: u64, @ptr schema: [u8], @ptr data: [u8], size: i64, room: i64, flags: u32) -> i32 = "sqlite3_deserialize"
+    priv fn prepare_v2(db: u64, @ptr sql: [u8], size: i32, mut stmt: u64, tail: u64) -> i32 = "sqlite3_prepare_v2"
+    priv fn step(stmt: u64) -> i32 = "sqlite3_step"
+    priv fn finalize(stmt: u64) -> i32 = "sqlite3_finalize"
+    priv fn bind_null(stmt: u64, at: i32) -> i32 = "sqlite3_bind_null"
+    priv fn bind_int64(stmt: u64, at: i32, value: i64) -> i32 = "sqlite3_bind_int64"
+    priv fn bind_double(stmt: u64, at: i32, value: f64) -> i32 = "sqlite3_bind_double"
+    priv fn bind_text(stmt: u64, at: i32, @ptr text: [u8], size: i32, free: u64) -> i32 = "sqlite3_bind_text"
+    priv fn bind_blob(stmt: u64, at: i32, @ptr bytes: [u8], size: i32, free: u64) -> i32 = "sqlite3_bind_blob"
+    priv fn column_type(stmt: u64, column: i32) -> i32 = "sqlite3_column_type"
+    priv fn column_int64(stmt: u64, column: i32) -> i64 = "sqlite3_column_int64"
+    priv fn column_double(stmt: u64, column: i32) -> f64 = "sqlite3_column_double"
+    priv fn column_blob(stmt: u64, column: i32) -> Option<std.ffi.Ptr<u8>> = "sqlite3_column_blob"
+    priv fn column_bytes(stmt: u64, column: i32) -> i32 = "sqlite3_column_bytes"
+    priv fn column_name(stmt: u64, column: i32) -> Option<std.ffi.CStr> = "sqlite3_column_name"
+    priv fn copy_out(@ptr mut into: [u8], from: std.ffi.Ptr<u8>, size: std.ffi.CSize) -> Option<std.ffi.Ptr<u8>> = "memcpy"
+}
+
+priv const OK: i32 = 0
+priv const ROW: i32 = 100
+priv const DONE: i32 = 101
+/// 읽고 쓰기, 없으면 만들기, URI 이름, 연결마다 잠그지 않기. rusqlite의 기본값과 같다.
+priv const OPEN: i32 = 0x8046
+priv const READ_ONLY: u32 = 4
+/// SQLITE_TRANSIENT. 묶는 값을 그 자리에서 베끼게 한다.
+priv const COPY: u64 = 0xffff_ffff_ffff_ffff
+priv const MOST: u64 = 0x7fff_ffff
+
+@derive(Eq, Show)
+pub struct SqlError {
+    pub code: i32
+    pub why: str
+}
+
+pub enum Value {
+    Null
+    Int(i64)
+    Real(f64)
+    Text(str)
+    Blob(Vec<u8>)
+}
+
+/// 칸에 든 것의 종류. SQLite가 매긴 번호 순서다.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Integer
+    Real
+    Text
+    Blob
+    Null
+}
+
+/// 연결 하나. 다 쓰면 [[Db.close]]로 닫는다.
+pub struct Db {
+    priv handle: u64
+    /// [[Db.open_bytes]]로 연 내용. SQLite가 이 자리를 그대로 읽으므로 닫을 때까지 들고 있는다.
+    priv bytes: Vec<u8>
+}
+
+/// 지금 읽는 줄. [[Db.query]]가 넘겨주는 동안에만 쓴다.
+@derive(Copy)
+pub struct Row { priv stmt: u64 }
+
+/// C에 넘길 수 있게 끝에 0을 붙인다.
+priv fn ended(text: str) -> Vec<u8> fails { SqlError } {
+    let raw: [u8] = text
+    if std.bytes.find_byte(raw, 0, raw.len(), 0) < raw.len() {
+        fail SqlError { code: 1, why: "글 안에 0이 있음" }
+    }
+    let out: Vec<u8> = Vec.with_capacity(raw.len() + 1)
+    out.push_bytes(raw)
+    out.push(0)
+    out
+}
+
+priv fn problem(handle: u64, code: i32) -> SqlError needs { std.Unsafe, Sqlite } {
+    let why = ""
+    if Sqlite.errmsg(handle) is .Some(text) { why = text.to_str() ?? "" }
+    SqlError { code: code, why: why }
+}
+
+priv fn shut(handle: u64) needs { std.Unsafe, Sqlite } {
+    if handle != 0 { let _ = Sqlite.close_v2(handle) }
+}
+
+priv fn open_handle(path: str) -> u64 needs { std.Unsafe, Sqlite } fails { SqlError } {
+    let name = ended(path)?
+    let handle: u64 = 0
+    let code = Sqlite.open_v2(name.view_of(), mut handle, OPEN, 0)
+    if code != OK {
+        // 못 열어도 손잡이는 생길 수 있다.
+        let e = problem(handle, code)
+        shut(handle)
+        fail e
+    }
+    let _ = Sqlite.extended_result_codes(handle, 1)
+    let _ = Sqlite.busy_timeout(handle, 5000)
+    handle
+}
+
+/// 파일을 연다. 없으면 만든다.
+pub fn Db.open(path: str) -> Db needs { std.Unsafe, Sqlite } fails { SqlError } {
+    let handle = open_handle(path)?
+    Db { handle: handle, bytes: [] }
+}
+
+/// 데이터베이스 파일의 내용을 메모리에서 바로 읽는다. 고칠 수 없다.
+pub fn Db.open_bytes(move bytes: Vec<u8>) -> Db needs { std.Unsafe, Sqlite } fails { SqlError } {
+    if bytes.is_empty() { fail SqlError { code: 26, why: "file is not a database" } }
+    let handle = open_handle(":memory:")?
+    let schema = ended("main")?
+    let size = bytes.len().to_i64()
+    let code = Sqlite.deserialize(handle, schema.view_of(), bytes.view_of(), size, size, READ_ONLY)
+    if code != OK {
+        let e = problem(handle, code)
+        shut(handle)
+        fail e
+    }
+    Db { handle: handle, bytes: move bytes }
+}
+
+/// 닫은 다음까지 살려 둔다.
+priv fn hold(_bytes: Vec<u8>) {}
+
+pub fn Db.close(move d: Db) needs { std.Unsafe, Sqlite } fails { SqlError } {
+    let Db { handle, bytes } = move d
+    let code = Sqlite.close_v2(handle)
+    hold(bytes)
+    if code != OK { fail SqlError { code: code, why: "데이터베이스를 못 닫음" } }
+}
+
+/// 닫다가 난 문제는 버린다. `defer`와 `errdefer`에 쓴다.
+pub fn Db.close_quiet(move d: Db) needs { std.Unsafe, Sqlite } {
+    let _ = try Db.close(move d)
+}
+
+/// 다른 연결이 쓰는 중이면 기다리는 시간.
+pub fn Db.busy_timeout(d: Db, ms: i32) needs { std.Unsafe, Sqlite } fails { SqlError } {
+    let code = Sqlite.busy_timeout(d.handle, ms)
+    if code != OK { fail problem(d.handle, code) }
+}
+
+/// 값 없이 여러 문장을 차례로.
+pub fn Db.exec(d: Db, sql: str) needs { std.Unsafe, Sqlite } fails { SqlError } {
+    let text = ended(sql)?
+    let code = Sqlite.exec(d.handle, text.view_of(), 0, 0, 0)
+    if code != OK { fail problem(d.handle, code) }
+}
+
+priv fn finish(stmt: u64) needs { std.Unsafe, Sqlite } {
+    let _ = Sqlite.finalize(stmt)
+}
+
+/// 빈 조각의 주소는 0일 수 있는데 SQLite는 그것을 NULL로 묶는다. 길이 0인 진짜 자리를 준다.
+priv fn bind_text(stmt: u64, at: i32, text: [u8]) -> i32 needs { std.Unsafe, Sqlite } {
+    let nothing: [u8; 1] = [0]
+    if text.len() == 0 { return Sqlite.bind_text(stmt, at, nothing, 0, COPY) }
+    Sqlite.bind_text(stmt, at, text, text.len().to_i32(), COPY)
+}
+
+priv fn bind_blob(stmt: u64, at: i32, bytes: [u8]) -> i32 needs { std.Unsafe, Sqlite } {
+    let nothing: [u8; 1] = [0]
+    if bytes.len() == 0 { return Sqlite.bind_blob(stmt, at, nothing, 0, COPY) }
+    Sqlite.bind_blob(stmt, at, bytes, bytes.len().to_i32(), COPY)
+}
+
+priv fn size_of(value: Value) -> u64 {
+    match value {
+        .Text(text) => text.len()
+        .Blob(bytes) => bytes.len()
+        _ => 0
+    }
+}
+
+priv fn bind(stmt: u64, at: i32, value: Value) -> i32 needs { std.Unsafe, Sqlite } {
+    match value {
+        .Null => Sqlite.bind_null(stmt, at)
+        .Int(n) => Sqlite.bind_int64(stmt, at, n)
+        .Real(x) => Sqlite.bind_double(stmt, at, x)
+        .Text(text) => bind_text(stmt, at, text)
+        .Blob(bytes) => bind_blob(stmt, at, bytes)
+    }
+}
+
+/// 값까지 묶은 문장. 부른 쪽이 [[finish]]한다.
+priv fn prepare(d: Db, sql: str, args: [Value]) -> u64 needs { std.Unsafe, Sqlite } fails { SqlError } {
+    let raw: [u8] = sql
+    if raw.len() == 0 || raw.len() > MOST { fail SqlError { code: 21, why: "빈 문장이거나 너무 김" } }
+    let stmt: u64 = 0
+    let code = Sqlite.prepare_v2(d.handle, raw, raw.len().to_i32(), mut stmt, 0)
+    if code != OK { fail problem(d.handle, code) }
+    if stmt == 0 { fail SqlError { code: 21, why: "빈 문장" } }
+    errdefer finish(stmt)
+    for i in 0..args.len() {
+        if size_of(args[i]) > MOST { fail SqlError { code: 18, why: "값이 너무 큼" } }
+        let bound = bind(stmt, i.to_i32() + 1, args[i])
+        if bound != OK { fail problem(d.handle, bound) }
+    }
+    stmt
+}
+
+/// 다음 줄로 간다. 더 없으면 `false`.
+priv fn next(d: Db, stmt: u64) -> bool needs { std.Unsafe, Sqlite } fails { SqlError } {
+    let code = Sqlite.step(stmt)
+    if code == ROW { return true }
+    if code != DONE { fail problem(d.handle, code) }
+    false
+}
+
+/// 문장 하나를 끝까지 돌린다. 나오는 줄은 버린다.
+pub fn Db.run(d: Db, sql: str, args: [Value]) needs { std.Unsafe, Sqlite } fails { SqlError } {
+    let stmt = prepare(d, sql, args)?
+    defer finish(stmt)
+    while (next(d, stmt)?) {}
+}
+
+/// 줄마다 `each`를 부른다.
+pub fn Db.query(d: Db, sql: str, args: [Value], each: (mut Row) -> () fails E)
+    needs { std.Unsafe, Sqlite } fails { SqlError, E }
+{
+    let stmt = prepare(d, sql, args)?
+    defer finish(stmt)
+    let row = Row { stmt: stmt }
+    while (next(d, stmt)?) { each(mut row)? }
+}
+
+pub fn Row.kind(r: Row, column: i32) -> Kind needs { std.Unsafe, Sqlite } {
+    match Sqlite.column_type(r.stmt, column) {
+        1 => Kind.Integer
+        2 => Kind.Real
+        3 => Kind.Text
+        4 => Kind.Blob
+        _ => Kind.Null
+    }
+}
+
+pub fn Row.is_null(r: Row, column: i32) -> bool needs { std.Unsafe, Sqlite } {
+    r.kind(column) == Kind.Null
+}
+
+pub fn Row.int(r: Row, column: i32) -> i64 needs { std.Unsafe, Sqlite } {
+    Sqlite.column_int64(r.stmt, column)
+}
+
+pub fn Row.real(r: Row, column: i32) -> f64 needs { std.Unsafe, Sqlite } {
+    Sqlite.column_double(r.stmt, column)
+}
+
+/// 글이나 덩어리의 바이트를 베껴 온다. NULL이면 비어 있다.
+pub fn Row.blob(r: Row, column: i32) -> Vec<u8> needs { std.Unsafe, Sqlite } {
+    // 주소를 먼저 얻어야 길이가 그 모양의 것이다.
+    let .Some(from) = Sqlite.column_blob(r.stmt, column) else { return [] }
+    let size = Sqlite.column_bytes(r.stmt, column)
+    if size <= 0 { return [] }
+    let n = size.to_u64()
+    let out: Vec<u8> = Vec.filled<u8>(n, 0)
+    let _ = Sqlite.copy_out(mut out.view_of_mut(), from, std.ffi.CSize.from_u64(n))
+    out
+}
+
+/// 깨진 글자는 바꿔 읽는다.
+pub fn Row.text(r: Row, column: i32) -> str needs { std.Unsafe, Sqlite } {
+    std.text.from_utf8_lossy(r.blob(column))
+}
+
+priv fn wrong_kind(r: Row, column: i32) -> SqlError needs { std.Unsafe, Sqlite } {
+    let name = ""
+    if Sqlite.column_name(r.stmt, column) is .Some(text) { name = text.to_str() ?? "" }
+    SqlError { code: 20, why: "Invalid column type ${r.kind(column)} at index: $column, name: $name" }
+}
+
+/// `least`부터 `most`까지의 정수. 다른 종류거나 벗어나면 실패다.
+pub fn Row.int_within(r: Row, column: i32, least: i64, most: i64) -> i64 needs { std.Unsafe, Sqlite } fails { SqlError } {
+    if r.kind(column) != Kind.Integer { fail wrong_kind(r, column) }
+    let n = r.int(column)
+    if n < least || n > most { fail SqlError { code: 25, why: "Integer $n out of range at index $column" } }
+    n
+}
+
+/// 글이 아니거나 UTF-8이 아니면 실패다.
+pub fn Row.whole_text(r: Row, column: i32) -> str needs { std.Unsafe, Sqlite } fails { SqlError } {
+    if r.kind(column) != Kind.Text { fail wrong_kind(r, column) }
+    std.text.from_utf8(r.blob(column)) catch {
+        std.Malformed { .. } => fail SqlError { code: 20, why: "Conversion error from type Text at index: $column" },
+    }
+}
+
+/// 덩어리가 아니면 실패다.
+pub fn Row.whole_blob(r: Row, column: i32) -> Vec<u8> needs { std.Unsafe, Sqlite } fails { SqlError } {
+    if r.kind(column) != Kind.Blob { fail wrong_kind(r, column) }
+    r.blob(column)
+}

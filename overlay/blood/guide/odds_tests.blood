@@ -1,0 +1,33 @@
+namespace guide.odds
+
+priv fn coins(base: u8, coin: i8, count: u8) -> guide.data.Coins {
+    guide.data.Coins { base: base, coin: coin, count: count }
+}
+
+test "coin flips are counted exactly" {
+    assert at_least(coins(4, 4, 2), 12, 0.5) == 0.25
+    assert at_least(coins(4, 4, 2), 8, 0.5) == 0.75
+    assert at_least(coins(4, 4, 2), 4, 0.5) == 1.0
+    assert at_least(coins(4, 4, 2), 13, 0.95) == 0.0
+    // 코인 위력이 음수면 뒷면이 좋다.
+    assert at_least(coins(16, -5, 3), 16, 0.5) == 0.125
+    assert most(coins(16, -5, 3)) == 16
+}
+
+test "long sentences become short" {
+    let cases: Vec<(str, str, Harm)> = [
+        ("모든 아군 10만큼 체력, 정신력 피해", "전원 체력·정신력 -10", Harm.Hurt),
+        ("선택한 인격 12만큼 체력 피해, 8만큼 정신력 피해", "고른 인격 체력 -12, 정신력 -8", Harm.Hurt),
+        ("선택한 인격 100%만큼 체력 피해", "고른 인격 사망", Harm.Death),
+        ("모든 아군 최대 체력의 20%만큼 체력 회복", "전원 체력 +20%", Harm.None),
+        ("코스트 60 소멸", "코스트 -60", Harm.Small),
+        ("전투 승리 시, 기프트 흰 목화, 옭아맨 타래 획득", "흰 목화, 옭아맨 타래", Harm.None),
+        ("포장용 끈 획득[50%]", "포장용 끈(50%)", Harm.None),
+        ("이번 전투 동안 속도 +2", "이번 전투 동안 속도 +2", Harm.None),
+    ]
+    for (long, short, hurt) in cases {
+        let (got, harm) = effect(long)
+        assert got == short
+        assert harm == hurt
+    }
+}

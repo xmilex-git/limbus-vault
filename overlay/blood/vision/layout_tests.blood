@@ -1,0 +1,16 @@
+namespace vision.layout
+
+test "a taller window moves the centre down" {
+    let full = Layout.new(2560, 1440)
+    assert full.area(rect(1100, 625, 100, 48)).y == 661
+    let half = Layout.new(1280, 685)
+    let a = half.area(rect(1100, 625, 100, 48))
+    assert a.x == 550 && a.width == 50 && a.height == 24
+}
+
+test "low windows cut the top" {
+    let l = Layout.new(2504, 877)
+    assert l.top < 0.0
+    let a = l.area(rect(0, 700, 10, 10))
+    assert (Layout.y(l, a.y.to_f32()) - 700.0).abs() < 1.0
+}

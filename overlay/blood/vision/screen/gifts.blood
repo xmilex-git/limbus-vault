@@ -1,0 +1,440 @@
+/// 기프트가 나오는 화면들. 이름이 적힌 칸은 글로, 격자는 아이콘으로 알아본다.
+namespace vision.screen
+
+/// 기준 좌표의 점 하나 (파랑, 초록, 빨강). 창 밖이면 검정.
+priv fn pixel(look: Look, x: i32, y: i32) -> (u8, u8, u8) {
+    let a = look.layout.area(vision.frame.Area.new(x, y, 0, 0))
+    let w = look.frame.width.to_i32()
+    let h = look.frame.height.to_i32()
+    if a.x < 0 || a.y < 0 || a.x >= w || a.y >= h { return (0, 0, 0) }
+    let at = (a.y.to_u64() * w.to_u64() + a.x.to_u64()) * 4
+    let px: [u8] = look.frame.pixels
+    (px[at], px[at + 1], px[at + 2])
+}
+
+priv fn is_pixel(look: Look, x: i32, y: i32, tint: Tint) -> bool {
+    let (b, g, r) = pixel(look, x, y)
+    is_tint(tint, b, g, r)
+}
+
+/// 기준 좌표의 `area`에서 그 색인 점의 비율.
+priv fn share(look: Look, area: vision.frame.Area, tint: Tint) -> f32 {
+    let (hits, all) = count_tint(look.frame, look.layout.area(area), tint)
+    hits.to_f32() / std.num.max(all, 1).to_f32()
+}
+
+priv fn gifts(
+    look: Look,
+    mut desk: Desk,
+    slots: [vision.layout.Slot],
+    zoom: f32,
+) -> Vec<Item> needs { Ocr } {
+    let views: [(f32, Ink); 7] = [
+        (zoom, .Plain),
+        (zoom * 1.4, .Plain),
+        (zoom * 0.8, .Bright),
+        (zoom * 0.6, .Vivid),
+        (zoom * 0.375, .Vivid),
+        // 또렷하면 획 사이 틈 때문에 오히려 못 읽는 이름이 있다.
+        (zoom, .Soft),
+        (zoom * 0.8, .Soft),
+    ]
+    let found = names(look, mut desk, slots, views, { _i, t => gift_named(look.known.gifts, t) })
+    let items: Vec<Item> = []
+    for i in 0..slots.len() {
+        let .Some(f) = std.mem.take(mut found[i]) else { continue }
+        if !f.hit.plausible() || is_skill_swap(f.read) { continue }
+        items.push(Item {
+            area: look.layout.area(slots[i].frame),
+            what: .Gift(f.hit.id),
+            sure: f.hit.sure(),
+            read: move f.read,
+        })
+    }
+    items
+}
+
+priv fn gift_named(gifts: guide.names.Index, text: str) -> Option<guide.names.Match> {
+    // "프레스티지 카드++"처럼 강화 표시가 붙는다.
+    let end = text.rskip_bytes(text.len(), { c => c == '+' || c == ' ' })
+    let name: view str = text[0..end]
+    let .Some(m) = gifts.find(name) else { return .None }
+    // 새빨간 이름은 "酋= =련"처럼 깨져서 짧은 이름과 우연히 닮는다.
+    if m.score < 0.8 {
+        for c in text.chars() {
+            let letter: u32 = c
+            if letter >= 0x4E00 && letter <= 0x9FFF { return .None }
+        }
+    }
+    .Some(m)
+}
+
+/// 이 칸에 "구매 완료"가 떠 있는지. 진한 노랑 글자가 칸을 채운다.
+priv fn is_sold(look: Look, slot: vision.layout.Slot) -> bool {
+    let (hits, all) = count_tint(look.frame, look.layout.area(vision.layout.sold(slot)), .Sold)
+    hits * 4 > all
+}
+
+/// 이 자리에 확실히 알아본 것.
+priv fn sure_at(items: [Item], area: vision.frame.Area) -> Option<u64> {
+    for i in 0..items.len() {
+        if items[i].sure && items[i].area == area { return .Some(i) }
+    }
+    .None
+}
+
+/// 진열대에서 이미 산 기프트.
+priv fn bought(look: Look, items: [Item]) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let slots = vision.layout.shop()
+    for slot in slots {
+        if !is_sold(look, slot) { continue }
+        let .Some(i) = sure_at(items, look.layout.area(slot.frame)) else { continue }
+        if gift_of(items[i]) is .Some(id) { out.push(id) }
+    }
+    out
+}
+
+/// 윗줄의 "히스클리프 스킬 교체". 특별한 상점에는 둘씩 나온다.
+priv fn swaps(
+    look: Look,
+    mut desk: Desk,
+    items: [Item],
+) -> Vec<(u8, vision.frame.Area)> needs { Ocr } {
+    let out: Vec<(u8, vision.frame.Area)> = []
+    let left: Vec<vision.layout.Slot> = []
+    let slots = vision.layout.shop()
+    for i in 0u64..4 {
+        let slot = slots[i]
+        if sure_at(items, look.layout.area(slot.frame)).is_none() && !is_sold(look, slot) { left.push(slot) }
+    }
+    let views: [(f32, Ink); 2] = [(2.0, .Plain), (1.6, .Bright)]
+    for v in views {
+        let (zoom, ink) = v
+        if left.len() == 0 { break }
+        let areas: Vec<vision.frame.Area> = []
+        for slot in left { areas.push(slot.name) }
+        let texts = read_cells(look, mut desk, areas, zoom, ink)
+        let rest: Vec<vision.layout.Slot> = []
+        for i in 0..left.len() {
+            let sinner: Option<u8> = if is_skill_swap(texts[i]) { sinner_of(texts[i]) } else { .None }
+            if sinner is .Some(who) {
+                out.push((who, look.layout.area(left[i].frame)))
+            } else {
+                rest.push(left[i])
+            }
+        }
+        left = rest
+    }
+    out.sort_by { a, b => std.Ord.cmp(a.1.x, b.1.x) }
+    out
+}
+
+priv fn cards(look: Look, mut desk: Desk) -> Vec<Item> needs { Ocr } {
+    // 카드가 홀수 장이면 가운데에 한 장이 온다. 먼저 홀수 자리를 보고, 안 맞으면 짝수 자리를 본다.
+    let odd = gifts(look, mut desk, vision.layout.cards(false), 1.6)
+    if sure_count(odd) >= 2 { return odd }
+    let even = gifts(look, mut desk, vision.layout.cards(true), 1.6)
+    if sure_count(even) >= sure_count(odd) { even } else { odd }
+}
+
+/// 기프트 창에서 주황 테두리를 두른 탭. 가진 것은 첫 탭에만 있다.
+priv fn gift_tab(look: Look) -> Option<GiftTab> {
+    let tabs: [GiftTab; 4] = [.Owned, .Reward, .Pack, .Any]
+    let on: Option<GiftTab> = .None
+    for i in 0..tabs.len() {
+        if share(look, vision.layout.TABS[i], .Orange) <= 0.045 { continue }
+        if on.is_some() { return .None }
+        on = .Some(tabs[i])
+    }
+    on
+}
+
+/// 붉은 「보유 중」 꼬리표가 있는지. 나타나는 중이면 모른다.
+/// `red`는 꼬리표 바탕이 적어도 이만큼은 붉다는 값.
+priv fn tagged(look: Look, area: vision.frame.Area, red: u8) -> Option<bool> {
+    let n = share(look, area, .Tag(red))
+    if n > 0.2 { .Some(true) } else if n < 0.01 { .Some(false) } else { .None }
+}
+
+/// 테두리 자리가 창에서 `area`인 칸. 홀수 자리부터 본다.
+priv fn slot_at(
+    look: Look,
+    odd: [vision.layout.Slot],
+    even: [vision.layout.Slot],
+    area: vision.frame.Area,
+) -> Option<vision.layout.Slot> {
+    for s in odd {
+        if look.layout.area(s.frame) == area { return .Some(s) }
+    }
+    for s in even {
+        if look.layout.area(s.frame) == area { return .Some(s) }
+    }
+    .None
+}
+
+priv fn marked_cards(look: Look, items: [Item]) -> Vec<(u16, bool)> {
+    let odd = vision.layout.cards(false)
+    let even = vision.layout.cards(true)
+    let out: Vec<(u16, bool)> = []
+    for i in items {
+        if !i.sure { continue }
+        let .Some(id) = gift_of(i) else { continue }
+        let .Some(slot) = slot_at(look, odd, even, i.area) else { continue }
+        if tagged(look, vision.layout.card_tag(slot), 90) is .Some(tag) { out.push((id, tag)) }
+    }
+    out
+}
+
+priv fn marked_bonuses(look: Look, items: [Item]) -> Vec<(u16, bool)> {
+    let odd = vision.layout.packs(false)
+    let even = vision.layout.packs(true)
+    let seen: Vec<(u16, bool)> = []
+    for i in items {
+        let .Some(slot) = slot_at(look, odd, even, i.area) else { continue }
+        let places = vision.layout.pack_bonus(slot)
+        for place in places {
+            // 하드 층은 화면 가장자리가 어두워진다. 꼬리표는 84, 빈자리는 48쯤이다.
+            let .Some(tag) = tagged(look, vision.layout.bonus_tag(place), 66) else { continue }
+            if bonus_at(look, place) is .Some(id) { seen.push((id, tag)) }
+        }
+    }
+    // 같은 것이 팩마다 다르게 보이면 믿지 않는다.
+    let out: Vec<(u16, bool)> = []
+    for a in seen {
+        let agree = true
+        for b in seen {
+            if a.0 == b.0 && a.1 != b.1 { agree = false }
+        }
+        if agree { out.push((a.0, a.1)) }
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+/// 보유 탭의 첫 구획 「테마 팩 한정」. 구획의 처음과 끝이 다 보일 때만 준다.
+priv fn limited(look: Look, items: [Item]) -> Option<Vec<u16>> {
+    if items.len() == 0 { return .None }
+    let scale = look.layout.scale
+    let first = items[0].area.y
+    let origin = look.layout.area(vision.frame.Area.new(0, 0, 0, 0)).y
+    let top = ((first - origin).to_f32() / scale).round().to_i32()
+    if share(look, vision.frame.Area.new(1270, top - 83, 250, 44), .Tan) < 0.25 { return .None }
+    // 다음 구획의 이름이 끼면 줄 사이가 넓어진다.
+    let far = (210.0 * scale).to_i32()
+    let last = first
+    let out: Vec<u16> = []
+    for i in items {
+        if i.area.y - last > far { return .Some(out) }
+        last = i.area.y
+        if !i.sure { return .None }
+        let .Some(id) = gift_of(i) else { return .None }
+        out.push(id)
+    }
+    .None
+}
+
+/// 카드마다 아래에 붙은 고난.
+priv fn trials(
+    look: Look,
+    mut desk: Desk,
+    items: [Item],
+) -> Vec<Option<guide.trial.Trial>> needs { Ocr } {
+    let places: Vec<[vision.frame.Area; 3]> = []
+    let sides: [bool; 2] = [false, true]
+    for even in sides {
+        let slots = vision.layout.cards(even)
+        for s in slots {
+            let area = look.layout.area(s.frame)
+            if items.any({ i => i.area == area }) { places.push(vision.layout.trial(s.frame)) }
+        }
+    }
+    if places.len() == 0 { return [] }
+    for p in places {
+        look.frame.crop_into(look.layout.area(p[0]), 0.5, mut desk.spare)
+        if !is_reddish(desk.spare) { return [] }
+    }
+    let found: Vec<Option<guide.trial.Trial>> = []
+    let levels: Vec<Option<u8>> = []
+    for p in places {
+        found.push(.None)
+        let number = vision.digits.plus(look.frame.crop(look.layout.area(p[1]), 1.0))
+        levels.push(if number is .Some(n) && n <= 255 { .Some(n.to_u8()) } else { .None })
+    }
+    let views: [(f32, Ink); 4] = [(1.4, .Plain), (1.0, .Plain), (0.8, .Bright), (1.2, .Plain)]
+    for v in views {
+        let (zoom, ink) = v
+        let left: Vec<u64> = []
+        let areas: Vec<vision.frame.Area> = []
+        for i in 0..places.len() {
+            if found[i].is_some() { continue }
+            left.push(i)
+            areas.push(places[i][1])
+            areas.push(places[i][2])
+        }
+        if left.len() == 0 { break }
+        let texts = read_cells(look, mut desk, areas, zoom, ink)
+        for k in 0..left.len() {
+            let i = left[k]
+            if levels[i].is_none() { levels[i] = after_plus(texts[k * 2]) }
+            if levels[i] is .Some(level) { found[i] = guide.trial.Trial.parse(level, texts[k * 2 + 1]) }
+        }
+    }
+    found
+}
+
+/// 점의 절반 넘게 붉은지.
+priv fn is_reddish(f: vision.frame.Frame) -> bool {
+    let px: [u8] = f.pixels
+    let total = px.len() / 4
+    let red: u64 = 0
+    for i in 0..total {
+        let half = px[i * 4 + 2] / 2
+        if px[i * 4 + 2] > 70 && px[i * 4 + 1] < half && px[i * 4] < half { red += 1 }
+    }
+    red * 2 > total
+}
+
+priv fn bonuses(look: Look, slot: vision.layout.Slot) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let places = vision.layout.pack_bonus(slot)
+    for a in places {
+        if bonus_at(look, a) is .Some(id) { out.push(id) }
+    }
+    out
+}
+
+priv fn bonus_at(look: Look, a: vision.frame.Area) -> Option<u16> {
+    let cx = a.x + a.width / 2
+    let cy = a.y + a.height / 2
+    // 여기는 테두리가 없지만 등급 숫자의 자리는 격자와 같은 비율이다.
+    let level = grade(look, cx, cy - 16, 0.57)
+    let .Some(m) = icon(look, cx.to_f32(), cy.to_f32(), 70.0, level) else { return .None }
+    if vision.icon.sure(m) { .Some(m.id) } else { .None }
+}
+
+/// 가운데 `(x, y)`에 있는 한 변 `size`짜리 아이콘 (기준 좌표).
+priv fn icon(look: Look, x: f32, y: f32, size: f32, level: Option<u8>) -> Option<guide.names.Match> {
+    let a = look.layout.area(vision.frame.Area.new(x.to_i32(), y.to_i32(), 0, 0))
+    let grades: [u8] = look.known.grades
+    look.known.icons.find(
+        look.frame,
+        (a.x.to_f32(), a.y.to_f32()),
+        size * look.layout.scale,
+        { id => if level is .Some(g) { grades[id.to_u64()] == g } else { true } },
+    )
+}
+
+/// 합성창의 보유 목록. 지금 만들 수 있는 것이 있으면 게임이 노란 「합성 가능」 아래에 그 그림자를
+/// 먼저 늘어놓는다. 가진 것은 갈색 「보유 E.G.O 기프트」 아래부터다.
+priv fn fusing(look: Look) -> Vec<Item> {
+    let bottom: i32 = 952
+    let from: i32 = 420
+    if banner(look, bottom, .Brown) is .Some(y) {
+        from = std.num.max(y, from)
+    } else if banner(look, bottom, .Fusible).is_some() {
+        return []
+    }
+    grid(look, vision.layout.FUSE_COLUMNS, from, bottom, 152.0)
+}
+
+/// 그 색이 여덟 번 이어진 높이. 두 점마다 본다.
+priv fn banner(look: Look, bottom: i32, tint: Tint) -> Option<i32> {
+    let long: u64 = 0
+    let y: i32 = 380
+    while y <= bottom {
+        long = if is_pixel(look, 1274, y, tint) { long + 1 } else { 0 }
+        if long >= 8 { return .Some(y) }
+        y += 2
+    }
+    .None
+}
+
+/// 이름 없이 아이콘만 있는 격자. `cell`은 테두리까지의 칸 한 변(기준 좌표).
+priv fn grid(look: Look, columns: [i32], top: i32, bottom: i32, cell: f32) -> Vec<Item> {
+    let items: Vec<Item> = []
+    let half = (cell / 2.0).to_i32()
+    for cx in columns {
+        let cells = grid_cells(look, cx, top, bottom, cell)
+        for c in cells {
+            let (cy, level) = c
+            // 스크롤 때문에 아래가 잘린 칸은 다른 아이콘처럼 보인다.
+            if cy + (cell * 0.3).to_i32() > bottom { continue }
+            let .Some(m) = icon(look, cx.to_f32(), cy.to_f32() - 3.0, cell * 0.74, level) else { continue }
+            let area = vision.frame.Area.new(cx - half, cy - half, half * 2, half * 2)
+            items.push(Item {
+                area: look.layout.area(area),
+                what: .Gift(m.id),
+                sure: vision.icon.sure(m),
+                read: "",
+            })
+        }
+    }
+    items.sort_by { a, b => std.Ord.cmp((a.area.y / 20, a.area.x), (b.area.y / 20, b.area.x)) }
+    items
+}
+
+/// 한 열을 내려가며 칸을 찾는다. 줄 높이는 스크롤에 따라 달라지지만, 칸마다 왼쪽 위에
+/// 샛노란 등급 숫자가 있다. 흐려진 칸에서도 숫자는 밝다. 칸 가운데 높이와 등급을 준다.
+priv fn grid_cells(look: Look, cx: i32, top: i32, bottom: i32, cell: f32) -> Vec<(i32, Option<u8>)> {
+    let k = cell / 152.0
+    let left = cx + stretch(-64, k)
+    let right = cx + stretch(-44, k)
+    let shortest = stretch(36, k)
+    let tallest = stretch(54, k)
+    let found: Vec<(i32, Option<u8>)> = []
+    let start: Option<i32> = .None
+    let y = top
+    while y <= bottom {
+        let lit = is_lit_row(look, left, right, y)
+        if start is .Some(began) {
+            if !lit {
+                if y - began >= shortest && y - began <= tallest {
+                    found.push((y + stretch(26, k), grade(look, cx, y, k)))
+                }
+                start = .None
+            }
+        } else if lit {
+            start = .Some(y)
+        }
+        y += 2
+    }
+    found
+}
+
+/// 기준 길이를 `by`배 해서 반올림한다.
+priv fn stretch(n: i32, by: f32) -> i32 { (n.to_f32() * by).round().to_i32() }
+
+priv fn is_lit_row(look: Look, left: i32, right: i32, y: i32) -> bool {
+    let x = left
+    while x <= right {
+        if is_pixel(look, x, y, .Grade) { return true }
+        x += 2
+    }
+    false
+}
+
+/// 등급 숫자의 세로줄을 센다. `bottom`은 숫자의 아래 끝. IV와 V는 비스듬해서 세지 못한다.
+priv fn grade(look: Look, cx: i32, bottom: i32, k: f32) -> Option<u8> {
+    let bars = grade_bars(look, cx, bottom, k, 20.0)
+    if bars < 1 || bars > 3 { return .None }
+    if grade_bars(look, cx, bottom, k, 10.0) != bars { return .None }
+    if grade_bars(look, cx, bottom, k, 30.0) != bars { return .None }
+    .Some(bars)
+}
+
+priv fn grade_bars(look: Look, cx: i32, bottom: i32, k: f32, up: f32) -> u8 {
+    let y = bottom - (up * k).to_i32()
+    let bars: u8 = 0
+    let inside = false
+    let x = cx - (68.0 * k).to_i32()
+    let end = cx - (20.0 * k).to_i32()
+    while x < end {
+        let now = is_pixel(look, x, y, .Grade)
+        if now && !inside { bars += 1 }
+        inside = now
+        x += 1
+    }
+    bars
+}

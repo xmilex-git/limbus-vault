@@ -1,0 +1,228 @@
+/// 이벤트 화면 아래의 정신력 숫자를 읽는다. 작고 좁은 글꼴이라 글자 읽기(OCR)는 자주 틀린다.
+namespace vision.digits
+
+priv const COLUMNS: u64 = 6
+priv const ROWS: u64 = 9
+/// 칸 수. 아래 배열 길이 `54`와 같다.
+priv const CELLS: i32 = 54
+
+/// 숫자마다 6×9칸이 얼마나 찼는지 (0~9). 게임 화면에서 뽑았다. 위 줄부터 여섯 칸씩 이어 적었다.
+priv const SHAPES: [[u8; 54]; 10] = [
+    b"799997994499991199991199991199991199991199973499699994",
+    b"266999977999100999000999000999000999000999000999000999",
+    b"699997994379530069002479279863894100991000994333799999",
+    b"699997994379310069007898004478000069130069994379499996",
+    b"960000960002960179960199998899444599000199000199000199",
+    b"999999994333991000995444444599000199010069794379499996",
+    b"799994973498960021960000998888974599960199973499699973",
+    b"999999333598001793004970008930039800039800039800029800",
+    b"799997994499991199993499699897973299960199973499499994",
+    b"799994970199960199995599445899000199120199973499499994",
+]
+
+/// 스킬 교체 화면의 숫자 (0~6). 획이 더 가는 다른 글꼴이다. 1·2·3은 게임 화면에서 뽑았고,
+/// 나머지는 같은 획 굵기로 그렸다.
+priv const THIN: [[u8; 54]; 7] = [
+    b"268862893398990099990099990099990099990099893398268862",
+    b"002589899999111699000699000699000599000499000499000598",
+    b"168862794398670099000297000881007930069400497332899998",
+    b"268861892397660099003496008982000198660089882398278972",
+    b"001992004992008992039692077592293592799999455796000592",
+    b"699996794332790000897796781299000099660099893397268861",
+    b"268861893397990066995761996598990099990099893398268862",
+]
+
+/// 칸마다 가로세로 이만큼씩 점을 본다.
+priv const FINE: u64 = 6
+
+/// 숫자 하나가 놓인 자리. 오른쪽과 아래는 포함하지 않는다.
+@derive(Copy, Eq)
+priv struct Place {
+    left: u64,
+    right: u64,
+    top: u64,
+    bottom: u64,
+}
+
+/// 밝은 획만 남긴 그림.
+priv struct Strokes {
+    picture: view vision.frame.Frame,
+    /// 픽셀에서 볼 색의 자리. BGRA라 빨강이 2, 초록이 1이다.
+    channel: u64,
+    floor: u8,
+}
+
+priv fn strokes_of(picture: vision.frame.Frame, channel: u64) -> Option<Strokes> {
+    let px: [u8] = picture.pixels
+    if px.len() <= channel { return .None }
+    let top: u8 = 0
+    let at: u64 = channel
+    while at < px.len() {
+        if px[at] > top { top = px[at] }
+        at += 4
+    }
+    .Some(Strokes { picture: picture, channel: channel, floor: top / 2 + top / 16 })
+}
+
+@inline
+priv fn lit(s: Strokes, x: u64, y: u64) -> bool {
+    s.picture.pixels[(y * s.picture.width.to_u64() + x) * 4 + s.channel] > s.floor
+}
+
+priv fn row_lit(s: Strokes, left: u64, right: u64, y: u64) -> bool {
+    for x in left..right {
+        if lit(s, x, y) { return true }
+    }
+    false
+}
+
+/// 빈 줄로 나뉜 숫자들의 자리.
+priv fn boxes(s: Strokes) -> Vec<Place> {
+    let w: u64 = s.picture.width.to_u64()
+    let h: u64 = s.picture.height.to_u64()
+    let places: Vec<Place> = []
+    let x: u64 = 0
+    while x < w {
+        if !column_lit(s, x, h) {
+            x += 1
+            continue
+        }
+        let left: u64 = x
+        while x < w && column_lit(s, x, h) { x += 1 }
+        // 이어진 칸에는 밝은 점이 꼭 있어 위아래 끝을 늘 찾는다.
+        let top: u64 = 0
+        while !row_lit(s, left, x, top) { top += 1 }
+        let bottom: u64 = h
+        while !row_lit(s, left, x, bottom - 1) { bottom -= 1 }
+        places.push(Place { left: left, right: x, top: top, bottom: bottom })
+    }
+    places
+}
+
+priv fn column_lit(s: Strokes, x: u64, h: u64) -> bool {
+    let n: u64 = 0
+    for y in 0..h {
+        if lit(s, x, y) { n += 1 }
+    }
+    n * 12 > h
+}
+
+/// 칸마다 얼마나 찼는지 (0~9).
+priv fn cells_of(s: Strokes, p: Place) -> [i32; 54] {
+    let w: u64 = p.right - p.left
+    let h: u64 = p.bottom - p.top
+    let cells: [i32; 54] = [0i32; 54]
+    for i in 0u64..54 {
+        let r: u64 = i / COLUMNS
+        let c: u64 = i % COLUMNS
+        let spots: u64 = 0
+        for k in 0u64..36 {
+            let y: u64 = p.top + ((r * FINE + k / FINE) * 2 + 1) * h / (ROWS * FINE * 2)
+            let x: u64 = p.left + ((c * FINE + k % FINE) * 2 + 1) * w / (COLUMNS * FINE * 2)
+            if lit(s, x, y) { spots += 1 }
+        }
+        cells[i] = (spots * 9).to_i32() / 36
+    }
+    cells
+}
+
+/// 아는 모양과 다른 정도.
+priv fn off(shape: [u8], cells: [i32]) -> i32 {
+    let sum: i32 = 0
+    for i in 0u64..54 { sum += (shape[i].to_i32() - 48 - cells[i]).abs() }
+    sum
+}
+
+/// 어두운 바탕의 밝은 숫자들. 하나라도 어떤 숫자인지 애매하면 `None`.
+/// `picture`에는 숫자만 있어야 하고, 빨간빛으로 바탕과 가른다.
+pub fn read(picture: vision.frame.Frame) -> Option<u32> {
+    let .Some(s) = strokes_of(picture, 2) else { return .None }
+    let places = boxes(s)
+    if places.is_empty() { return .None }
+    let value: u32 = 0
+    for p in places {
+        let .Some(d) = digit(s, p) else { return .None }
+        value = value.wrapping_mul(10).wrapping_add(d)
+    }
+    .Some(value)
+}
+
+/// 붉은 바탕의 노란 "+2". 부호 뒤의 숫자만 읽는다. 바탕이 붉어 초록빛으로 가른다.
+pub fn plus(move picture: vision.frame.Frame) -> Option<u32> {
+    let .Some(s) = strokes_of(picture, 1) else { return .None }
+    let places = boxes(s)
+    // 부호는 숫자보다 낮다. 가로획이 얇아 안 잡히면 세로획만 남아 1처럼 보인다.
+    let tallest: u64 = 0
+    for p in places { tallest = std.num.max<u64>(tallest, p.bottom - p.top) }
+    let value: u32 = 0
+    let count: u64 = 0
+    for p in places {
+        if (p.bottom - p.top) * 6 > tallest * 5 {
+            let .Some(d) = digit(s, p) else { return .None }
+            value = value.wrapping_mul(10).wrapping_add(d)
+            count += 1
+        }
+    }
+    if count == places.len() { .None } else { .Some(value) }
+}
+
+priv fn digit(s: Strokes, place: Place) -> Option<u32> {
+    let w: u64 = place.right - place.left
+    let h: u64 = place.bottom - place.top
+    // 숫자는 세로로 길다. 1은 더 좁다.
+    if h < 8 || w * 10 > h * 7 { return .None }
+    if w * 10 < h * 3 { return .Some(1) }
+    let mine = cells_of(s, place)
+    let first: i32 = std.i32.MAX
+    let second: i32 = std.i32.MAX
+    let best: u32 = 0
+    for d in 0u32..10 {
+        let far: i32 = off(SHAPES[d.to_u64()], mine)
+        if far < first {
+            second = first
+            first = far
+            best = d
+        } else if far < second {
+            second = far
+        }
+    }
+    // 칸 하나가 평균 2 넘게 다르거나 둘째와 비슷하면 모르는 것으로 둔다.
+    if first < 2 * CELLS && first * 4 < second * 3 { .Some(best) } else { .None }
+}
+
+/// 스킬 개수 셋. 언제나 합이 여섯이라, 하나씩 정하지 않고 가장 잘 맞는 조합을 찾는다.
+/// 그림마다 앞의 "x"가 조금 걸쳐 있어도 된다. `pictures`는 세 장이어야 한다.
+pub fn six(pictures: [vision.frame.Frame]) -> Option<[u8; 3]> {
+    // 그림마다 0~6과 다른 정도 일곱 개씩.
+    let far: [i32; 21] = [0i32; 21]
+    for i in 0u64..3 {
+        let .Some(s) = strokes_of(pictures[i], 2) else { return .None }
+        let places = boxes(s)
+        if places.is_empty() { return .None }
+        // "x"는 숫자보다 낮다. 높이가 같으면 오른쪽 것이다.
+        let place: Place = places[0]
+        for p in places {
+            if p.bottom - p.top >= place.bottom - place.top { place = p }
+        }
+        if place.bottom - place.top < 8 { return .None }
+        let mine = cells_of(s, place)
+        for d in 0u64..7 { far[i * 7 + d] = off(THIN[d], mine) }
+    }
+    let first: i32 = std.i32.MAX
+    let second: i32 = std.i32.MAX
+    let best: [u8; 3] = [0, 0, 0]
+    for a in 0u64..7 {
+        for b in 0u64..7 - a {
+            let c: u64 = 6 - a - b
+            let sum: i32 = far[a] + far[7 + b] + far[14 + c]
+            if sum < first {
+                second = first
+                first = sum
+                best = [a.to_u8(), b.to_u8(), c.to_u8()]
+            } else if sum < second {
+                second = sum
+            }
+        }
+    }
+    if first < 6 * CELLS && first + CELLS / 2 < second { .Some(best) } else { .None }
+}

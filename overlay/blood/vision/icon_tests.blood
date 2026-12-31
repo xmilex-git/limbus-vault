@@ -1,0 +1,89 @@
+namespace vision.icon
+
+priv fn colour(id: u64, i: u64) -> [u8; 3] {
+    let x: u64 = i % SIDE
+    let y: u64 = i / SIDE
+    if id == 0 {
+        [(x * 16).to_u8(), 20, 200]
+    } else if id == 1 {
+        [200, (y * 16).to_u8(), 10]
+    } else {
+        [((x ^ y) * 16).to_u8(), ((x + y) * 8).to_u8(), 90]
+    }
+}
+
+/// 무늬가 다른 아이콘 셋. PNG 길이는 0, 5, 2다.
+priv fn three_icons() -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(b"GDIC")
+    bytes.push_u32_le(3)
+    for id in 0u64..3 {
+        for i in 0..POINTS {
+            let c = colour(id, i)
+            bytes.push(c[0])
+            bytes.push(c[1])
+            bytes.push(c[2])
+            bytes.push(255)
+        }
+    }
+    for offset in [0u32, 0, 5, 7] { bytes.push_u32_le(offset) }
+    bytes
+}
+
+/// 아이콘 하나를 어둡게 해서 화면에 그려 찾아본다.
+test "finds a dimmed icon" {
+    let .Some(icons) = Icons.parse(three_icons()) else {
+        assert false
+        return
+    }
+    let pixels: Vec<u8> = Vec.filled<u8>(200 * 200 * 4, 10)
+    for y in 0u64..64 {
+        for x in 0u64..64 {
+            let c = colour(2, y / 4 * SIDE + x / 4)
+            let at: u64 = ((y + 50) * 200 + x + 50) * 4
+            for k in 0u64..3 { pixels[at + 2 - k] = c[k] / 3 + 15 }
+        }
+    }
+    let frame = vision.frame.Frame { width: 200, height: 200, pixels: move pixels }
+    let .Some(m) = icons.find(frame, (83.0, 81.0), 64.0, { _ => true }) else {
+        assert false
+        return
+    }
+    assert m.id == 2
+    assert sure(m)
+    let .Some(empty) = icons.find(frame, (150.0, 20.0), 30.0, { _ => true }) else {
+        assert false
+        return
+    }
+    assert empty.score < 0.1
+    assert icons.find(frame, (2.0, 2.0), 64.0, { _ => true }).is_none()
+    assert icons.find(frame, (83.0, 81.0), 64.0, { _ => false }).is_none()
+    let near = icons.nearest(frame, (83.0, 81.0), 64.0, 2)
+    assert near.len() == 2 && near[0] == 2
+}
+
+test "png ranges count from the start of the file" {
+    let head = three_icons()
+    let images: u64 = head.len()
+    assert (Icons.head_size(head) ?? 0) == images
+    let file = head.clone()
+    for _ in 0u64..7 { file.push(1) }
+    // 앞부분만 읽어도, 파일을 다 읽어도 같다.
+    for bytes in [head, file] {
+        let .Some(icons) = Icons.parse(bytes) else {
+            assert false
+            return
+        }
+        assert icons.len() == 3
+        assert icons.png_range(0) == (images, images)
+        assert icons.png_range(1) == (images, images + 5)
+        assert icons.png_range(2) == (images + 5, images + 7)
+    }
+}
+
+test "broken files are refused" {
+    assert Icons.parse(b"GDIC\xff\xff\xff\xff").is_none()
+    let cut = three_icons()
+    cut.push(1)
+    assert Icons.parse(cut).is_none()
+}

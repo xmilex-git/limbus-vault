@@ -1,0 +1,159 @@
+/// 그림과 위치. 화면을 찍는 쪽과 읽는 쪽이 같이 쓴다.
+namespace vision.frame
+
+/// 사각형. 화면 좌표로도, 그림 안의 좌표로도 쓴다.
+@derive(Copy, Eq, Show, std.Default)
+pub struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub fn Area.new(x: i32, y: i32, width: i32, height: i32) -> Area {
+    Area { x: x, y: y, width: width, height: height }
+}
+
+pub fn Area.contains(area: Area, x: i32, y: i32) -> bool {
+    x >= area.x && y >= area.y && x < area.x + area.width && y < area.y + area.height
+}
+
+/// 읽은 글 한 줄. 좌표는 읽은 그림 기준이다.
+@derive(Eq, Show)
+pub struct Line {
+    pub text: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// 위에서 아래로 저장된 BGRA 그림.
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// 크기가 0인 그림. `crop_into`에 돌려 쓸 버퍼를 처음 만들 때 쓴다.
+pub fn Frame.empty() -> Frame {
+    Frame { width: 0, height: 0, pixels: [] }
+}
+
+/// 캡처가 막힌 환경에서는 전부 검은 그림이 나온다. 듬성듬성 봐서 그런 그림인지 판단한다.
+pub fn Frame.is_blank(frame: Frame) -> bool {
+    let px: [u8] = frame.pixels
+    let at: u64 = 0
+    while at + 4 <= px.len() {
+        if px[at] >= 4 || px[at + 1] >= 4 || px[at + 2] >= 4 { return false }
+        at += 97 * 4
+    }
+    true
+}
+
+/// 안쪽만 남긴다. 그림을 하나 더 만들지 않는다.
+pub fn Frame.keep(mut frame: Frame, area: Area) {
+    if area.width.to_u32() == frame.width && area.height.to_u32() == frame.height { return }
+    let whole: u64 = frame.width.to_u64() * 4
+    let left: u64 = area.x.to_u64() * 4
+    let top: u64 = area.y.to_u64()
+    let row: u64 = area.width.to_u64() * 4
+    let rows: u64 = area.height.to_u64()
+    for y in 0..rows {
+        frame.pixels.copy_within(y * row, (y + top) * whole + left, row)
+    }
+    frame.pixels.truncate(rows * row)
+    frame.width = area.width.to_u32()
+    frame.height = area.height.to_u32()
+}
+
+/// 일부를 잘라 `scale`배로 키우거나 줄인다. 그림 밖으로 나간 부분은 잘린다.
+pub fn Frame.crop(frame: Frame, area: Area, scale: f32) -> Frame {
+    let out: Frame = Frame.empty()
+    Frame.crop_into(frame, area, scale, mut out)
+    out
+}
+
+/// `crop`과 같지만 `out`의 버퍼를 다시 쓴다.
+pub fn Frame.crop_into(frame: Frame, area: Area, scale: f32, mut out: Frame) {
+    let w: i32 = frame.width.to_i32()
+    let h: i32 = frame.height.to_i32()
+    let x0: i32 = std.num.clamp<i32>(area.x, 0, w)
+    let y0: i32 = std.num.clamp<i32>(area.y, 0, h)
+    let x1: i32 = std.num.clamp<i32>(area.x + area.width, x0, w)
+    let y1: i32 = std.num.clamp<i32>(area.y + area.height, y0, h)
+    let cw: u64 = (x1 - x0).to_u64()
+    let ch: u64 = (y1 - y0).to_u64()
+    let width: u64 = (cw.to_f32() * scale).round().to_u64()
+    let height: u64 = (ch.to_f32() * scale).round().to_u64()
+    if width == 0 || height == 0 {
+        out.width = 0
+        out.height = 0
+        out.pixels.clear()
+        return
+    }
+    out.width = width.to_u32()
+    out.height = height.to_u32()
+    let stride: u64 = frame.width.to_u64() * 4
+    let first: u64 = y0.to_u64() * stride + x0.to_u64() * 4
+    let row: u64 = width * 4
+    let src: [u8] = frame.pixels
+    // 배율이 1이면 섞는 비율이 모두 0이라 그대로 베낀 것과 같다.
+    if scale == 1.0 {
+        out.pixels.clear()
+        out.pixels.reserve(row * height)
+        for y in 0..height {
+            let start: u64 = first + y * stride
+            out.pixels.push_bytes(src[start..start + row])
+        }
+        return
+    }
+    resize(mut out.pixels, row * height)
+    let dst: [u8] = out.pixels.view_of_mut()
+    // 가로 위치마다 (왼쪽 칸, 오른쪽 칸, 오른쪽 비율 0~256). 힙을 쓰지 않으려고 64칸씩 끊어 구한다.
+    let columns: [(u64, u64, u32); 64] = [(0u64, 0u64, 0u32); 64]
+    let done: u64 = 0
+    while done < width {
+        let count: u64 = std.num.min<u64>(64, width - done)
+        for i in 0..count { columns[i] = between(done + i, cw, scale) }
+        for y in 0..height {
+            let (ya, yb, fy) = between(y, ch, scale)
+            let top: u64 = first + ya * stride
+            let bottom: u64 = first + yb * stride
+            let line: u64 = y * row + done * 4
+            for i in 0..count {
+                let (xa, xb, fx) = columns[i]
+                let left: u64 = xa * 4
+                let right: u64 = xb * 4
+                let to: u64 = line + i * 4
+                for c in 0u64..4 {
+                    let upper: u32 = src[top + left + c].to_u32() * (256 - fx) + src[top + right + c].to_u32() * fx
+                    let lower: u32 = src[bottom + left + c].to_u32() * (256 - fx) + src[bottom + right + c].to_u32() * fx
+                    dst[to + c] = ((upper * (256 - fy) + lower * fy) >> 16).to_u8()
+                }
+            }
+        }
+        done += count
+    }
+}
+
+/// 새 그림의 `i`번째 점이 놓이는 원래 두 칸과, 뒤쪽 칸의 비율(0~256).
+@inline
+priv fn between(i: u64, count: u64, scale: f32) -> (u64, u64, u32) {
+    let p: f32 = std.f32.clamp((i.to_f32() + 0.5) / scale - 0.5, 0.0, count.to_f32() - 1.0)
+    let a: u64 = p.to_u64()
+    (a, std.num.min<u64>(a + 1, count - 1), ((p - a.to_f32()) * 256.0).to_u32())
+}
+
+/// 길이만 맞춘다. 내용은 부른 쪽이 모두 덮어쓴다.
+priv fn resize(mut bytes: Vec<u8>, len: u64) {
+    if bytes.len() >= len {
+        bytes.truncate(len)
+        return
+    }
+    if bytes.cap() < len {
+        bytes = Vec.filled<u8>(len, 0)
+        return
+    }
+    while bytes.len() < len { bytes.push(0) }
+}

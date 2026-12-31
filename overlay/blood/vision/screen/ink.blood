@@ -1,0 +1,258 @@
+/// 점의 색을 다루는 것들. 읽기 전에 글자만 도드라지게 바꾸고, 어떤 색이 얼마나 있는지 센다.
+/// 점은 파랑, 초록, 빨강, 투명도 차례다.
+namespace vision.screen
+
+/// 읽기 전에 글자만 도드라지게 바꾸는 방법.
+@derive(Copy, Eq)
+priv enum Ink {
+    /// 가장 센 색만 보고 키운다. 새빨갛거나 새파란 글자는 그대로 두면 어둡게만 보인다.
+    Vivid,
+    /// 살짝 흐리게.
+    Soft,
+    /// 그대로.
+    Plain,
+    /// 가장 밝은 곳이 하얘지게 키운다.
+    Bright,
+    /// 파란빛만 보고 키운다. 주황 바탕의 흰 글자.
+    Blue,
+    /// 빨간빛만 보고 키운다. 청록 바탕에 비치는 갈색 글자.
+    Red,
+    /// 노란 정도만 남긴다. 그림 위의 샛노란 글자.
+    Yellow,
+    /// 진한 빨간 글자에 가까운 것만 남긴다. 불꽃과 영문 로고가 겹친 헬스 치킨.
+    Ruby,
+    /// 새빨간 짧은 글만 남겨 글자 높이의 이만큼(%) 띄워 세 번 늘어놓는다. 검붉은 영문 로고와 겹친 교본.
+    /// 앞의 값이 참이면 새빨간 글 대신 보라색 글이다. 로고와 겹친 5호선.
+    Thrice(bool, u64),
+    /// 인격 이름의 글자색에 가까운 것만 남기고, 넓적한 글꼴이라 세로로 이만큼(%) 늘린다.
+    Name(u16),
+}
+
+/// 화면에서 알아보는 색.
+@derive(Copy, Eq)
+priv enum Tint {
+    /// 합성 창의 밝은 「조합식」 단추.
+    Button,
+    /// 고른 탭의 주황 테두리.
+    Orange,
+    /// 붉은 「보유 중」 꼬리표. 바탕이 적어도 이만큼은 붉다.
+    Tag(u8),
+    /// 구획 이름의 갈색 띠.
+    Tan,
+    /// 「구매 완료」의 진한 노랑.
+    Sold,
+    /// 합성창의 갈색 「보유 E.G.O 기프트」.
+    Brown,
+    /// 합성창의 노란 「합성 가능」.
+    Fusible,
+    /// 샛노란 등급 숫자.
+    Grade,
+}
+
+@inline
+priv fn is_tint(tint: Tint, b: u8, g: u8, r: u8) -> bool {
+    match tint {
+        .Button => r > 200 && g > 170 && b > 120,
+        .Orange => r > 210 && g >= 100 && g < 190 && b < 90,
+        .Tag(red) => r > red && g < 40 && b < 40,
+        .Tan => r >= 130 && r < 175 && g >= 90 && g < 130 && b >= 35 && b < 80,
+        .Sold => r > 200 && g >= 90 && g < 215 && b < 90,
+        .Brown => r >= 110 && r < 215 && r.to_i32() > b.to_i32() + 55 && g >= 70 && g < 125,
+        .Fusible => r > 190 && g > 145 && b < 60,
+        .Grade => r > 200 && g >= 130 && g < 225 && b < 90,
+    }
+}
+
+/// 버퍼는 그대로 두고 이 크기의 빈 그림으로 만든다.
+priv fn wipe(mut f: vision.frame.Frame, width: u64, height: u64) {
+    f.width = width.to_u32()
+    f.height = height.to_u32()
+    f.pixels.clear()
+    f.pixels.resize_u8(width * height * 4, 0)
+}
+
+priv fn whole(f: vision.frame.Frame) -> vision.frame.Area {
+    vision.frame.Area.new(0, 0, f.width.to_i32(), f.height.to_i32())
+}
+
+/// 그림 밖으로 나간 부분을 뺀다. `Frame.crop`이 자르는 자리와 같다.
+priv fn clip(f: vision.frame.Frame, a: vision.frame.Area) -> vision.frame.Area {
+    let w = f.width.to_i32()
+    let h = f.height.to_i32()
+    let left = std.num.clamp(a.x, 0, w)
+    let top = std.num.clamp(a.y, 0, h)
+    let right = std.num.clamp(a.x + a.width, left, w)
+    let bottom = std.num.clamp(a.y + a.height, top, h)
+    vision.frame.Area.new(left, top, right - left, bottom - top)
+}
+
+/// 창 픽셀로 잰 자리에서 그 색인 점의 수와 모든 점의 수. 그림을 따로 잘라 내지 않는다.
+priv fn count_tint(f: vision.frame.Frame, area: vision.frame.Area, tint: Tint) -> (u64, u64) {
+    let a = clip(f, area)
+    let px: [u8] = f.pixels
+    let stride = f.width.to_u64() * 4
+    let (wide, tall) = (a.width.to_u64(), a.height.to_u64())
+    let hits: u64 = 0
+    for y in 0..tall {
+        let at = (a.y.to_u64() + y) * stride + a.x.to_u64() * 4
+        for _ in 0..wide {
+            if is_tint(tint, px[at], px[at + 1], px[at + 2]) { hits += 1 }
+            at += 4
+        }
+    }
+    (hits, wide * tall)
+}
+
+/// 그 자리에서 가장 밝은 1%의 밝기 (0~255). 확인 창 뒤로 물러난 화면은 어둡게 깔린다.
+priv fn brightness(f: vision.frame.Frame, area: vision.frame.Area) -> u8 {
+    let a = clip(f, area)
+    let px: [u8] = f.pixels
+    let stride = f.width.to_u64() * 4
+    let (wide, tall) = (a.width.to_u64(), a.height.to_u64())
+    let counts: [u64; 256] = [0; 256]
+    for y in 0..tall {
+        let at = (a.y.to_u64() + y) * stride + a.x.to_u64() * 4
+        for _ in 0..wide {
+            let v = std.num.max(std.num.max(px[at], px[at + 1]), px[at + 2])
+            counts[v.to_u64()] += 1
+            at += 4
+        }
+    }
+    let left = wide * tall / 100
+    for i in 0u64..256 {
+        let value = 255 - i
+        if counts[value] > left { return value.to_u8() }
+        left -= counts[value]
+    }
+    0
+}
+
+@inline
+priv fn farthest(a: i32, b: i32, c: i32) -> i32 {
+    std.num.max(std.num.max(a.abs(), b.abs()), c.abs())
+}
+
+/// 점 하나에서 글자다운 정도. 0~255 밖은 부르는 쪽에서 자른다.
+@inline
+priv fn grey(ink: Ink, b: i32, g: i32, r: i32) -> i32 {
+    match ink {
+        .Vivid => std.num.max(std.num.max(b, g), r),
+        .Blue => b,
+        .Red => r,
+        // 글자는 거의 한 색이고, 테두리 장식은 더 밝거나 어둡다.
+        .Name(_) => 255 - 3 * farthest(b - 1, g - 198, r - 252),
+        .Ruby => 255 - 4 * farthest(b - 33, g - 45, r - 197),
+        .Yellow => std.num.min(g, r) - b - 40,
+        .Thrice(purple, _) => if purple {
+            (std.num.min(r, b) - g - 40) * 6
+        } else {
+            (r - std.num.max(b, g) - 80) * 3
+        },
+        .Soft | .Plain | .Bright => 0,
+    }
+}
+
+priv fn apply(ink: Ink, mut piece: vision.frame.Frame) {
+    if ink is .Plain | .Soft { return }
+    if !(ink is .Bright) {
+        let px: [u8] = piece.pixels.view_of_mut()
+        for i in 0..px.len() / 4 {
+            let at = i * 4
+            let raw = grey(ink, px[at].to_i32(), px[at + 1].to_i32(), px[at + 2].to_i32())
+            let v = std.num.clamp(raw, 0, 255).to_u8()
+            px[at] = v
+            px[at + 1] = v
+            px[at + 2] = v
+        }
+    }
+    if ink is .Thrice(_, _) { return }
+    // 글자가 없는 어두운 칸까지 키우면 잡음이 글자로 읽힌다.
+    let top = brightness(piece, whole(piece)).to_u32()
+    if top < 40 || top >= 230 { return }
+    let brighter: [u8; 256] = [0; 256]
+    for i in 0u64..256 {
+        brighter[i] = std.num.min(i.to_u32() * 250 / top, 255).to_u8()
+    }
+    let px: [u8] = piece.pixels.view_of_mut()
+    for i in 0..px.len() {
+        px[i] = brighter[px[i].to_u64()]
+    }
+}
+
+/// 세로로만 `percent`%로 늘려 `out`에 담는다.
+priv fn taller(piece: vision.frame.Frame, percent: u16, mut out: vision.frame.Frame) {
+    let line = piece.width.to_u64() * 4
+    let rows = piece.height.to_u64()
+    let height = rows * percent.to_u64() / 100
+    wipe(mut out, piece.width.to_u64(), height)
+    let from: [u8] = piece.pixels
+    let to: [u8] = out.pixels.view_of_mut()
+    for y in 0..height {
+        let spot = (y.to_f32() + 0.5) * 100.0 / percent.to_f32() - 0.5
+        let at = spot.clamp(0.0, rows.to_f32() - 1.0)
+        let above = at.to_u64()
+        let part = at.fract()
+        let below = std.num.min(above + 1, rows - 1)
+        for x in 0..line {
+            let a = from[above * line + x].to_f32()
+            let b = from[below * line + x].to_f32()
+            to[y * line + x] = (a * (1.0 - part) + b * part).to_u8()
+        }
+    }
+}
+
+/// 가운데의 짧은 글이 있는 자리 (왼쪽, 위, 너비, 높이). 글이 없거나 길면 `None`.
+priv fn short_text(piece: vision.frame.Frame) -> Option<(u64, u64, u64, u64)> {
+    let w = piece.width.to_u64()
+    let h = piece.height.to_u64()
+    let px: [u8] = piece.pixels
+    let columns: Vec<u64> = Vec.filled(w, 0)
+    let top = h
+    let bottom: u64 = 0
+    for y in 0..h {
+        let row: u64 = 0
+        for x in 0..w {
+            if px[(y * w + x) * 4 + 2] > 128 {
+                row += 1
+                columns[x] += 1
+            }
+        }
+        // 줄도 칸처럼 그림 높이에 견준다.
+        if row * 16 > h {
+            if top == h { top = y }
+            bottom = y + 1
+        }
+    }
+    let left = w
+    let right: u64 = 0
+    for x in 0..w {
+        if columns[x] * 16 > h {
+            if left == w { left = x }
+            right = x + 1
+        }
+    }
+    if right == 0 || bottom == 0 { return .None }
+    let wide = right - left
+    let tall = bottom - top
+    if wide < tall || wide > tall * 4 { return .None }
+    .Some((left, top, wide, tall))
+}
+
+/// 가운데의 짧은 글을 세 번 늘어놓은 그림. 두 글자뿐인 줄은 글자 읽기가 글로 보지 않는다.
+/// 짧은 글이 없으면 `out`을 건드리지 않고 거짓을 준다.
+priv fn thrice(piece: vision.frame.Frame, gap: u64, mut out: vision.frame.Frame) -> bool {
+    let .Some(place) = short_text(piece) else { return false }
+    let (left, top, wide, tall) = place
+    let space = tall * gap / 100
+    let width = (wide + space) * 3 + space
+    wipe(mut out, width, tall + space * 2)
+    let stride = piece.width.to_u64()
+    for copy in 0u64..3 {
+        for y in 0..tall {
+            let from = ((top + y) * stride + left) * 4
+            let to = ((space + y) * width + space + copy * (wide + space)) * 4
+            out.pixels.copy_from_slice(to, piece.pixels, from, wide * 4)
+        }
+    }
+    true
+}

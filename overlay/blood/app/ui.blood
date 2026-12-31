@@ -1,0 +1,320 @@
+/// 패널과 본 창이 같이 쓰는 작은 그리기 도구.
+///
+/// 그릴 때마다 눌리는 자리를 새로 적는다. 그래서 보이는 것과 눌리는 것이 어긋날 수 없다.
+namespace app.ui
+
+pub const MINT: win.paint.Color = win.paint.Color { rgb: 0x3D_DBB4, alpha: 1.0 }
+/// 마우스를 올린 단추. `MINT`에 흰색을 8% 섞었다.
+pub const MINT_OVER: win.paint.Color = win.paint.Color { rgb: 0x4D_DEBA, alpha: 1.0 }
+pub const GREY: win.paint.Color = win.paint.Color { rgb: 0xA9_B4BE, alpha: 1.0 }
+pub const RED: win.paint.Color = win.paint.Color { rgb: 0xFF_4D4F, alpha: 1.0 }
+pub const YELLOW: win.paint.Color = win.paint.Color { rgb: 0xF2_C14E, alpha: 1.0 }
+/// 판의 바탕. 뒤의 게임 화면이 살짝 비친다.
+pub const BACK: win.paint.Color = win.paint.Color { rgb: 0x12_1923, alpha: 0.88 }
+/// 필수.
+pub const TIER_S: win.paint.Color = win.paint.Color { rgb: 0xF0_814E, alpha: 1.0 }
+pub const TIER_A: win.paint.Color = win.paint.Color { rgb: 0x6B_A0FA, alpha: 1.0 }
+pub const TIER_B: win.paint.Color = win.paint.Color { rgb: 0x9F_B0C0, alpha: 1.0 }
+pub const INK: win.paint.Color = win.paint.Color { rgb: 0x08_1410, alpha: 1.0 }
+pub const TEXT: win.paint.Color = win.paint.Color { rgb: 0xEE_F3F6, alpha: 1.0 }
+pub const DIM: win.paint.Color = win.paint.Color { rgb: 0xA3_B0BA, alpha: 1.0 }
+pub const WHITE: win.paint.Color = win.paint.Color { rgb: 0xFF_FFFF, alpha: 1.0 }
+
+pub const TITLE: win.paint.Font = win.paint.Font { size: 20, weight: .Bold }
+pub const HEAD: win.paint.Font = win.paint.Font { size: 14, weight: .Bold }
+pub const NAME: win.paint.Font = win.paint.Font { size: 14, weight: .Medium }
+pub const BODY: win.paint.Font = win.paint.Font { size: 13, weight: .Regular }
+pub const STRONG: win.paint.Font = win.paint.Font { size: 13, weight: .Medium }
+pub const SMALL: win.paint.Font = win.paint.Font { size: 12, weight: .Regular }
+pub const TINY: win.paint.Font = win.paint.Font { size: 10, weight: .Medium }
+pub const SYMBOL: win.paint.Font = win.paint.Font { size: 12, weight: .Symbol }
+
+@derive(Copy, Eq)
+pub enum Page {
+    Guides
+    Run
+    Settings
+}
+
+@derive(Copy, Eq)
+pub enum Tab {
+    Now
+    Gifts
+    Crafts
+}
+
+/// 누르면 일어나는 일.
+@derive(Copy, Eq)
+pub enum Act {
+    Choose(u64)
+    /// 고르지 않고 내용만 본다.
+    Look(u64)
+    /// 원본 공략 글을 편다.
+    Read(u64)
+    /// 글에서 정리한 것만 본다.
+    Digest
+    /// 공략 글의 몇 번째 제목으로 간다.
+    Jump(u8)
+    /// 글 속 인터넷 주소를 연다.
+    Browse(u16)
+    Zoom(u16)
+    Unzoom
+    Plan(u8)
+    /// 덱 키워드 4단계를 전부 합성할지, 공략 것만 할지.
+    FuseAll(bool)
+    FloorDown
+    FloorUp
+    Toggle(u16)
+    Tab(Tab)
+    Fold
+    Page(Page)
+    OpenHome
+    NewRun
+    Misread
+    /// 이 칸을 잘못 읽었다.
+    Wrong(u8)
+    /// 실제로는 이것이다.
+    Answer(u16)
+    /// 보기에 없거나, 화면 전체가 틀렸다.
+    NoAnswer
+    CancelFix
+    ResetPlace
+    ShowMarks
+    ShowPanel
+    ShowCapture
+    /// 창을 닫아도 알림 영역에 남을지.
+    Stay
+    ChangeKey
+    Update
+    OpenReleases
+    OpenFolder
+    /// 본 창을 다른 창보다 항상 위에 둘지.
+    Pin
+    Minimise
+    Close
+    Quit
+}
+
+@derive(Copy, Eq)
+pub enum Style {
+    Main
+    Quiet
+    Danger
+}
+
+pub struct Ui {
+    pub pen: win.paint.Painter
+    /// 기프트 그림을 처음 그릴 때 읽어 올 곳.
+    pub source: app.supply.Source
+    pub mouse: Option<(f32, f32)>
+    /// 키보드로 고른 순서.
+    pub focus: Option<u64>
+    pub hot: Vec<(win.paint.Rect, Act)>
+    /// 이 밖의 것은 눌리지 않는다. 스크롤되는 곳에서 쓴다.
+    pub limit: Option<win.paint.Rect>
+    /// 이보다 위에서 구르면 본문이 움직인다. 본문 전체 높이를 적어 둔다.
+    pub tall: f32
+    /// 마우스가 올라간 기프트와 그 자리.
+    pub over: Option<(u16, win.paint.Rect)>
+    /// 펼쳐 둔 공략 글. 다음에 그릴 때 다시 넣어 주면 새로 놓지 않는다.
+    pub reader: Option<app.reader.Reader>
+}
+
+/// 한 번 그리고 나서 돌려받는 것.
+pub struct Drawn {
+    pub pen: win.paint.Painter
+    pub hot: Vec<(win.paint.Rect, Act)>
+    pub tall: f32
+    pub over: Option<(u16, win.paint.Rect)>
+    pub reader: Option<app.reader.Reader>
+}
+
+pub fn Ui.new(move pen: win.paint.Painter, source: app.supply.Source, mouse: Option<(f32, f32)>) -> Ui {
+    Ui {
+        pen: move pen,
+        source: source.clone(),
+        mouse,
+        focus: .None,
+        hot: [],
+        limit: .None,
+        tall: 0.0,
+        over: .None,
+        reader: .None,
+    }
+}
+
+pub fn Ui.finish(move ui: Ui) -> Drawn {
+    let Ui { pen, hot, tall, over, reader, .. } = move ui
+    Drawn { pen: move pen, hot: move hot, tall, over, reader: move reader }
+}
+
+/// 마우스가 여기 있는지.
+pub fn Ui.hovered(ui: Ui, area: win.paint.Rect) -> bool {
+    let .Some(m) = ui.mouse else { return false }
+    if !area.contains(m) { return false }
+    if ui.limit is .Some(l) { l.contains(m) } else { true }
+}
+
+/// 눌리는 자리로 적고, 강조해서 그려야 하는지 돌려준다.
+pub fn Ui.touch(mut ui: Ui, area: win.paint.Rect, act: Act) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let seen: win.paint.Rect = area
+    let limit: Option<win.paint.Rect> = ui.limit
+    if limit is .Some(l) {
+        if area.bottom() <= l.y + 4.0 || area.y >= l.bottom() - 4.0 { return false }
+        // 잘려서 안 보이는 부분은 눌리지 않는다.
+        let y = area.y.max(l.y)
+        seen = win.paint.Rect.new(area.x, y, area.w, area.bottom().min(l.bottom()) - y)
+    }
+    let focused = ui.focus is .Some(n) && n == ui.hot.len()
+    ui.hot.push((seen, act))
+    if focused {
+        ui.pen.stroke(area.inset(-3.0), 10.0, 2.0, .Flat(MINT.fade(0.9)))
+    }
+    focused || ui.hovered(area)
+}
+
+/// 누른 자리의 일. 겹치면 나중에 그린 것이 이긴다.
+pub fn Ui.hit(hot: [(win.paint.Rect, Act)], at: (f32, f32)) -> Option<Act> {
+    let i: u64 = hot.len()
+    while i > 0 {
+        i -= 1
+        if hot[i].0.contains(at) { return .Some(hot[i].1) }
+    }
+    .None
+}
+
+pub fn Ui.text(mut ui: Ui, area: win.paint.Rect, text: str, font: win.paint.Font, color: win.paint.Color) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    ui.pen.text(area, text, font, .Left, color)
+}
+
+/// 여러 줄 글. 쓴 만큼 `area`를 위에서 깎는다.
+pub fn Ui.para(mut ui: Ui, mut area: win.paint.Rect, text: str, font: win.paint.Font, color: win.paint.Color) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let (_, h) = ui.pen.measure(text, font, area.w)
+    let line = area.cut_top(h)
+    // 잰 높이 그대로면 마지막 줄이 반올림 때문에 잘릴 수 있다.
+    line.h += 1.0
+    ui.pen.text(line, text, font, .Left, color)
+}
+
+pub fn Ui.button(mut ui: Ui, area: win.paint.Rect, label: str, act: Act, style: Style) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let over = ui.touch(area, act)
+    let r = area.h / 2.0
+    let ink: win.paint.Color = TEXT
+    match style {
+        .Main => {
+            ink = INK
+            ui.pen.fill(area, r, .Flat(if over { MINT_OVER } else { MINT }))
+        }
+        .Quiet => {
+            ui.pen.fill(area, r, .Flat(WHITE.fade(if over { 0.14 } else { 0.08 })))
+            ui.pen.stroke(area.inset(0.5), r, 1.0, .Flat(WHITE.fade(0.10)))
+        }
+        .Danger => {
+            ui.pen.fill(area, r, .Flat(RED.fade(if over { 0.35 } else { 0.18 })))
+            ui.pen.stroke(area.inset(0.5), r, 1.0, .Flat(RED.fade(0.5)))
+        }
+    }
+    ui.pen.text(area, label, STRONG, .Centre, ink)
+}
+
+/// 그림 글자 하나짜리 둥근 단추.
+pub fn Ui.round(mut ui: Ui, area: win.paint.Rect, symbol: str, act: Act) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let over = ui.touch(area, act)
+    ui.pen.fill(area, area.h / 2.0, .Flat(WHITE.fade(if over { 0.26 } else { 0.10 })))
+    ui.pen.text(area, symbol, SYMBOL, .Centre, TEXT)
+}
+
+pub fn Ui.switch(mut ui: Ui, area: win.paint.Rect, on: bool, act: Act) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let over = ui.touch(area, act)
+    let r = area.h / 2.0
+    let back: win.paint.Color = if on { MINT.fade(0.85) } else { WHITE.fade(if over { 0.25 } else { 0.15 }) }
+    ui.pen.fill(area, r, .Flat(back))
+    ui.pen.stroke(area.inset(0.5), r, 1.0, .Flat(WHITE.fade(0.25)))
+    let x = if on { area.right() - area.h } else { area.x }
+    ui.pen.fill(win.paint.Rect.new(x, area.y, area.h, area.h).inset(3.0), r, .Flat(WHITE))
+}
+
+/// 얇은 띠의 바탕. 종류는 왼쪽의 가는 막대 색으로만 알린다.
+pub fn Ui.plate(mut ui: Ui, area: win.paint.Rect, edge: win.paint.Color) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    ui.pen.fill(area, 16.0, .Flat(BACK))
+    ui.pen.stroke(area.inset(0.5), 16.0, 1.0, .Flat(WHITE.fade(0.10)))
+    // 둥근 모서리에 걸리지 않게 위아래를 띄운다.
+    let gap = (area.h * 0.25).min(14.0)
+    ui.pen.fill(win.paint.Rect.new(area.x + 4.0, area.y + gap, 3.0, area.h - gap * 2.0), 1.5, .Flat(edge))
+}
+
+/// 등급 글자가 든 네모.
+pub fn Ui.badge(mut ui: Ui, area: win.paint.Rect, letter: str, color: win.paint.Color) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    ui.pen.fill(area, area.h * 0.28, .Flat(color.fade(0.17)))
+    // "2/3"처럼 길면 조금 작게.
+    let size: f32 = if letter.char_count() > 1 { 0.38 } else { 0.45 }
+    let font = win.paint.Font { size: (area.h * size).round().to_u16(), weight: .Bold }
+    ui.pen.text(area, letter, font, .Centre, color)
+}
+
+/// 두세 글자가 든 네모. 층을 적는다.
+pub fn Ui.badge_wide(mut ui: Ui, area: win.paint.Rect, label: str) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    ui.pen.fill(area, 11.0, .Flat(MINT.fade(0.15)))
+    ui.pen.stroke(area.inset(0.5), 11.0, 1.0, .Flat(MINT.fade(0.35)))
+    ui.pen.text(area, label, HEAD, .Centre, MINT)
+}
+
+/// 이름 옆에 붙는 "추천" 알약. 차지한 너비를 돌려준다.
+pub fn Ui.pill(mut ui: Ui, x: f32, middle: f32, label: str, color: win.paint.Color) -> f32 needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let w = ui.pen.measure(label, TINY, 200.0).0 + 13.0
+    let area = win.paint.Rect.new(x, middle - 8.5, w, 17.0)
+    ui.pen.fill(area, 8.5, .Flat(color))
+    ui.pen.text(area, label, TINY, .Centre, INK)
+    w
+}
+
+/// 작은 알약 모양 글. 차지한 너비를 돌려준다.
+pub fn Ui.chip(mut ui: Ui, x: f32, y: f32, label: str, color: win.paint.Color) -> f32 needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let w = ui.pen.measure(label, TINY, 400.0).0 + 16.0
+    let area = win.paint.Rect.new(x, y, w, 20.0)
+    ui.pen.fill(area, 10.0, .Flat(color.fade(0.16)))
+    ui.pen.stroke(area.inset(0.5), 10.0, 1.0, .Flat(color.fade(0.35)))
+    ui.pen.text(area, label, TINY, .Centre, color)
+    w
+}
+
+/// 유리판. 고른 옅은 흰색에 가는 테두리 하나뿐이다.
+pub fn Ui.glass(mut ui: Ui, area: win.paint.Rect, radius: f32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    ui.pen.fill(area, radius, .Flat(WHITE.fade(0.04)))
+    ui.rim(area, radius)
+}
+
+/// 유리 테두리. 위가 조금 더 밝다.
+pub fn Ui.rim(mut ui: Ui, area: win.paint.Rect, radius: f32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    ui.pen.stroke(area.inset(0.5), radius, 1.0, .Down(WHITE.fade(0.22), WHITE.fade(0.06)))
+}
+
+/// 기프트 그림. `faded`면 흐리게.
+pub fn Ui.gift(mut ui: Ui, area: win.paint.Rect, id: u16, faded: bool) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    ui.pen.fill(area, area.h * 0.2, .Flat(win.paint.Color { rgb: 0x05_070B, alpha: 0.75 }))
+    let key = id.to_u32()
+    if !ui.pen.has_picture(key) {
+        let bytes: Vec<u8> = app.supply.picture(ui.source, id)
+        let frame: Option<vision.frame.Frame> = try { .Some(win.image.unpack(bytes)?) } catch { _ => .None }
+        if frame is .Some(f) { ui.pen.keep_picture(key, f) }
+    }
+    ui.pen.picture(key, area.inset(1.0), if faded { 0.35 } else { 1.0 })
+}
+
+/// 그림 글자 (Segoe MDL2 Assets).
+namespace app.ui.sign
+
+pub const CLOSE: str = "\u{E8BB}"
+pub const MINIMISE: str = "\u{E921}"
+pub const PIN: str = "\u{E718}"
+pub const DOWN: str = "\u{E70D}"
+pub const UP: str = "\u{E70E}"
+pub const CHECK: str = "\u{E73E}"
+pub const HOME: str = "\u{E80F}"
+pub const BOOK: str = "\u{E8F1}"
+pub const FLAG: str = "\u{E7C1}"
+pub const GEAR: str = "\u{E713}"
+pub const EYE: str = "\u{E890}"
+pub const MINUS: str = "\u{E738}"
+pub const BACK: str = "\u{E72B}"
+pub const PLUS: str = "\u{E710}"

@@ -1,0 +1,30 @@
+namespace vision.tail
+
+/// 무늬를 `wide` 너비로 그린 이름 줄. `flip`이면 좌우를 뒤집어 다른 글자로 만든다.
+priv fn line(wide: u64, shift: u64, flip: bool) -> vision.frame.Frame {
+    let w: u64 = SIZE.0.to_u64()
+    let h: u64 = SIZE.1.to_u64()
+    let tall: u64 = wide * 32 / 148
+    let left: u64 = BEFORE.to_u64() + END + shift - wide
+    let top: u64 = (h - tall) / 2 + 3
+    let pixels: Vec<u8> = Vec.filled<u8>(w * h * 4, 40)
+    for y in 0..tall {
+        for x in 0..wide {
+            let plain: u64 = x * COLUMNS / wide
+            let column: u64 = if flip { COLUMNS - 1 - plain } else { plain }
+            let ink: u8 = SHAPE[y * ROWS / tall][column] - 48
+            // 파란 글자.
+            pixels[((top + y) * w + left + x) * 4] = 40 + ink * 20
+        }
+    }
+    vision.frame.Frame { width: w.to_u32(), height: h.to_u32(), pixels: move pixels }
+}
+
+test "the tail is found at any size" {
+    for wide in [90u64, 98, 118, 148] {
+        let start: i32 = find(line(wide, 4, false)) ?? 1000
+        let real: i32 = (END + 4 - wide).to_i32()
+        assert (start - real).abs() <= 6
+        assert find(line(wide, 4, true)).is_none()
+    }
+}

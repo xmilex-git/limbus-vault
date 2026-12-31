@@ -1,0 +1,14 @@
+namespace win.paint
+
+test "words of hangul are glued but spaces still break" {
+    assert keep_words("3회 (가나), a") == "3\u{2060}회 (\u{2060}가\u{2060}나\u{2060}), a"
+    assert keep_words("ab cd") == "ab cd"
+}
+
+test "cutting a rect leaves the rest" {
+    let r = Rect.new(0.0, 0.0, 100.0, 50.0)
+    assert r.cut_top(10.0) == Rect.new(0.0, 0.0, 100.0, 10.0)
+    assert r.cut_left(20.0) == Rect.new(0.0, 10.0, 20.0, 40.0)
+    assert r.cut_right(30.0) == Rect.new(70.0, 10.0, 30.0, 40.0)
+    assert r == Rect.new(20.0, 10.0, 50.0, 40.0)
+}

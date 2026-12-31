@@ -1,0 +1,421 @@
+/// 편성, 시작 키워드, 이벤트, 스킬 교체처럼 한 화면에만 쓰는 읽기.
+namespace vision.screen
+
+/// 이름을 줄마다 따로 읽은 것들.
+priv struct NameReads {
+    top: Vec<str>,
+    middle: Vec<str>,
+    bottom: Vec<str>,
+}
+
+/// 획이 굵고 줄이 바짝 붙어 있어 통째로는 못 읽는 이름이 있다. 한 줄씩 따로 읽고, 시도마다 잘
+/// 읽힌 줄이 다르니 줄끼리 골라 맞춘다.
+priv fn names_by_line(
+    look: Look,
+    mut desk: Desk,
+    slots: [vision.layout.Slot],
+    mut found: Vec<Option<Found>>,
+) needs { Ocr } {
+    let reads: Vec<NameReads> = []
+    for _ in 0..slots.len() { reads.push(NameReads { top: [], middle: [], bottom: [] }) }
+    let views: [(f32, u16); 4] = [(1.2, 130), (1.5, 150), (0.7, 115), (1.2, 150)]
+    for v in views {
+        let (zoom, percent) = v
+        let left = unsure(found)
+        if left.len() == 0 { break }
+        let lines: Vec<vision.frame.Area> = []
+        for i in left {
+            let three = vision.layout.name_lines(slots[i])
+            for a in three { lines.push(a) }
+        }
+        let texts = read_cells(look, mut desk, lines, zoom, .Name(percent))
+        for k in 0..left.len() {
+            let i = left[k]
+            reads[i].top.push(std.mem.take(mut texts[k * 3]))
+            reads[i].middle.push(std.mem.take(mut texts[k * 3 + 1]))
+            reads[i].bottom.push(std.mem.take(mut texts[k * 3 + 2]))
+            for a in reads[i].top {
+                for b in reads[i].middle {
+                    for c in reads[i].bottom {
+                        let text = "$a $b $c"
+                        if identity_named(look.known.identities, i, text) is .Some(m) && is_better(m, found[i]) {
+                            found[i] = .Some(Found { hit: m, read: text })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 그 수감자의 인격 중 이름이 가장 비슷한 것.
+priv fn identity_named(all: [IdentityKey], sinner: u64, text: str) -> Option<guide.names.Match> {
+    let key = guide.names.Key.new(text)
+    let best: Option<guide.names.Match> = .None
+    let second: f32 = 0.0
+    for i in 0..all.len() {
+        if all[i].sinner.to_u64() != sinner { continue }
+        let whole_name = guide.names.similarity(all[i].title, key)
+        let score = whole_name.max(guide.names.contained(all[i].title, key) - 0.08)
+        if best is .Some(b) && b.score >= score {
+            second = second.max(score)
+            continue
+        }
+        if best is .Some(b) { second = b.score }
+        best = .Some(guide.names.Match { id: i.to_u16(), score, margin: 0.0 })
+    }
+    let .Some(m) = best else { return .None }
+    .Some(guide.names.Match { id: m.id, score: m.score, margin: m.score - second })
+}
+
+priv fn formation(look: Look, mut desk: Desk) -> Vec<Item> needs { Ocr } {
+    let slots = vision.layout.formation()
+    let views: [(f32, Ink); 7] = [
+        (1.6, .Yellow),
+        (1.3, .Plain),
+        (1.0, .Yellow),
+        (1.0, .Bright),
+        (2.2, .Yellow),
+        (2.0, .Plain),
+        (0.8, .Yellow),
+    ]
+    let found = names(look, mut desk, slots, views, { i, t => identity_named(look.known.identities, i, t) })
+    names_by_line(look, mut desk, slots, mut found)
+    let items: Vec<Item> = []
+    for i in 0..slots.len() {
+        let .Some(f) = std.mem.take(mut found[i]) else { continue }
+        if !f.hit.plausible() { continue }
+        items.push(Item {
+            area: look.layout.area(slots[i].frame),
+            what: .Identity(f.hit.id),
+            sure: f.hit.sure(),
+            read: move f.read,
+        })
+    }
+    items
+}
+
+/// 던전에 들어가기 전의 편성인지. 그때만 "별빛 보너스"가 있다.
+priv fn is_entry(look: Look, mut desk: Desk) -> bool needs { Ocr } {
+    let known = guide.names.Key.new("보너스")
+    let zooms: [f32; 2] = [2.0, 1.0]
+    for zoom in zooms {
+        let text = read_cell(look, mut desk, vision.layout.STARLIGHT, zoom, .Bright)
+        if guide.names.contained(known, guide.names.Key.new(text)) > 0.8 { return true }
+    }
+    false
+}
+
+priv fn refresh_keywords(look: Look) -> Vec<Item> {
+    let items: Vec<Item> = []
+    let places = vision.layout.refresh_keywords()
+    for i in 0..places.len() {
+        items.push(Item { area: look.layout.area(places[i]), what: .Keyword(i.to_u8()), sure: true, read: "" })
+    }
+    items
+}
+
+priv fn keywords(look: Look, mut desk: Desk) -> Vec<Item> needs { Ocr } {
+    let slots = vision.layout.keywords()
+    let views: [(f32, Ink); 2] = [(1.4, .Plain), (2.0, .Bright)]
+    let found = names(look, mut desk, slots, views, { _i, t => look.known.keywords.find(t) })
+    // 순서가 정해져 있으니 몇 칸만 읽혀도 나머지를 안다. 내려 봤으면 첫 칸이 화상이 아니다.
+    let votes: [u64; 10] = [0; 10]
+    for i in 0..found.len() {
+        if found[i] is .Some(f) && f.hit.sure() && f.hit.id.to_u64() >= i { votes[f.hit.id.to_u64() - i] += 1 }
+    }
+    let first: u64 = 0
+    for i in 0..votes.len() {
+        // 같으면 뒤의 것.
+        if votes[i] >= votes[first] { first = i }
+    }
+    if votes[first] < 3 { return [] }
+    let items: Vec<Item> = []
+    for i in 0..slots.len() {
+        if first + i >= KEYWORDS.len() { break }
+        let text = if found[i] is .Some(f) { f.read.clone() } else { "" }
+        items.push(Item {
+            area: look.layout.area(slots[i].frame),
+            what: .Keyword((first + i).to_u8()),
+            sure: true,
+            read: text,
+        })
+    }
+    items
+}
+
+/// 이름만 적힌 자리들의 기프트. 확실한 것만.
+priv fn picked(look: Look, mut desk: Desk, areas: [vision.frame.Area]) -> Vec<u16> needs { Ocr } {
+    let slots: Vec<vision.layout.Slot> = []
+    for a in areas { slots.push(vision.layout.Slot { name: a, frame: a }) }
+    let items = gifts(look, mut desk, slots, 1.6)
+    let out: Vec<u16> = []
+    for i in items {
+        if !i.sure { continue }
+        if gift_of(i) is .Some(id) { out.push(id) }
+    }
+    out
+}
+
+/// 셋 다 고를 수 있으면(별의 가호) 보여 주는 셋이 다 내 것이 된다. 덜 고르는 판이면 무엇을
+/// 골랐는지 모르므로 획득 창에 맡긴다.
+priv fn start_gifts(look: Look, mut desk: Desk) -> Vec<u16> needs { Ocr } {
+    let text = read_cell(look, mut desk, vision.layout.START_COUNT, 1.0, .Bright)
+    let .Some(count) = count_of(text) else { return [] }
+    if count.1 < 3 { return [] }
+    picked(look, mut desk, vision.layout.START_GIFTS)
+}
+
+priv fn refresh(look: Look, mut desk: Desk) -> Option<(u8, vision.frame.Area)> needs { Ocr } {
+    let a = vision.layout.REFRESH
+    let text = vision.frame.Area.new(a.x + 66, a.y + 12, a.width - 72, a.height - 24)
+    let zooms: [f32; 3] = [0.6, 1.0, 1.4]
+    for zoom in zooms {
+        let middle = read_spot(look, mut desk, look.layout.area(text), zoom, .Bright)
+        if count_of(middle) is .Some(n) { return .Some((n.0, look.layout.area(a))) }
+        // 위쪽 막대가 창 위에 붙는지 가운데 배치를 따라가는지는 창 비율에 따라 다르다.
+        if look.layout.top.abs() < 4.0 { continue }
+        let upper = read_spot(look, mut desk, look.layout.pinned(text), zoom, .Bright)
+        if count_of(upper) is .Some(n) { return .Some((n.0, look.layout.pinned(a))) }
+    }
+    .None
+}
+
+/// "획득했습니다" 창. 이름은 아이콘 아래 색 상자에 있다.
+priv fn acquired(look: Look, mut desk: Desk) -> Vec<Item> needs { Ocr } {
+    let slots: [vision.layout.Slot; 1] = [vision.layout.Slot {
+        name: vision.frame.Area.new(640, 805, 360, 100),
+        frame: vision.frame.Area.new(640, 440, 360, 470),
+    }]
+    gifts(look, mut desk, slots, 1.3)
+}
+
+/// 누구의 스킬을 바꾸는지와 지금 개수, 읽은 제목. 못 읽은 쪽은 비운다.
+priv fn skills(look: Look, mut desk: Desk) -> (Option<u8>, Option<[u8; 3]>, str) needs { Ocr } {
+    let views: [(f32, Ink); 6] = [
+        (0.8, .Bright),
+        (1.2, .Bright),
+        (0.6, .Bright),
+        (1.0, .Plain),
+        (0.8, .Soft),
+        (1.6, .Bright),
+    ]
+    let read: Vec<str> = []
+    let sinner: Option<u8> = .None
+    for v in views {
+        let (zoom, ink) = v
+        let text = read_cell(look, mut desk, vision.layout.SWAP_TITLE, zoom, ink)
+        sinner = sinner_of(text)
+        read.push(text)
+        if sinner.is_some() { break }
+    }
+    let zoom = 2.0 / look.layout.scale
+    let counts: [vision.frame.Frame; 3] = [
+        look.frame.crop(look.layout.area(vision.layout.SWAP_COUNTS[0]), zoom),
+        look.frame.crop(look.layout.area(vision.layout.SWAP_COUNTS[1]), zoom),
+        look.frame.crop(look.layout.area(vision.layout.SWAP_COUNTS[2]), zoom),
+    ]
+    (sinner, vision.digits.six(counts), std.text.join(read, " "))
+}
+
+/// 숫자 위아래의 바탕을 볼 자리.
+priv const GROUND: [(i32, i32); 6] = [(-7, -17), (0, -18), (7, -17), (-7, 17), (0, 18), (7, 17)]
+
+/// 아래에 늘어선 수감자들의 정신력. 숫자 바탕이 회색이면 0, 파랑이면 그보다 높다.
+priv fn sanity(look: Look) -> [Option<i8>; 12] {
+    let out: [Option<i8>; 12] = [.None; 12]
+    for i in 0..out.len() {
+        out[i] = sanity_at(look, 185 + (i.to_f32() * 138.4).to_i32(), 1285)
+    }
+    out
+}
+
+priv fn sanity_at(look: Look, cx: i32, cy: i32) -> Option<i8> {
+    let tint: Vec<i32> = []
+    for i in 0..GROUND.len() {
+        let (dx, dy) = GROUND[i]
+        let (b, g, r) = pixel(look, cx + dx, cy + dy)
+        if b > 60 || g > 60 || r > 60 { tint.push(b.to_i32() - r.to_i32()) }
+    }
+    if tint.len() < 4 { return .None }
+    tint.sort()
+    let middle = tint[tint.len() / 2]
+    if middle >= -20 && middle <= 20 { return .Some(0) }
+    if middle < 50 { return .None }
+    let area = look.layout.area(vision.frame.Area.new(cx - 15, cy - 15, 31, 30))
+    let .Some(value) = vision.digits.read(look.frame.crop(area, 2.0 / look.layout.scale)) else { return .None }
+    if value >= 1 && value <= 45 { .Some(value.to_i8()) } else { .None }
+}
+
+/// 이만큼 비슷하면 그 선택지로 본다.
+priv const SURE_CHOICE: f32 = 0.7
+
+/// 화면에서 읽은 선택지 제목.
+priv struct Title {
+    y: i32,
+    /// 여러 번 읽은 것.
+    reads: Vec<str>,
+}
+
+/// 제목 하나에 가장 잘 맞는 선택지.
+@derive(Copy)
+priv struct Hit {
+    choice: u16,
+    score: f32,
+}
+
+/// 제목들에 가장 잘 맞는 이벤트.
+priv struct EventMatch {
+    event: u16,
+    /// 그 단계에 있는 선택지. 화면에 나오는 차례다.
+    options: Vec<u16>,
+    /// 제목마다 하나.
+    hits: Vec<Hit>,
+}
+
+/// 그 단계의 선택지를 모두 알아봤는지.
+priv fn is_whole(m: EventMatch) -> bool {
+    m.hits.len() == m.options.len() && m.hits.all({ h => h.score >= SURE_CHOICE })
+}
+
+/// 선택지가 모두 가장 잘 맞는 이벤트와 단계를 고른다. 같은 문장을 쓰는 이벤트가 있어 왼쪽
+/// 이야기도 조금 본다.
+priv fn match_event(events: [EventKeys], titles: [Title], story: guide.names.Key) -> Option<EventMatch> {
+    if titles.len() == 0 { return .None }
+    let keys: Vec<Vec<guide.names.Key>> = []
+    for t in titles {
+        let reads: Vec<guide.names.Key> = []
+        for r in t.reads { reads.push(guide.names.Key.new(r)) }
+        keys.push(reads)
+    }
+    let best: Option<EventMatch> = .None
+    let best_total: f32 = 0.0
+    for e in 0..events.len() {
+        let choices: [ChoiceKey] = events[e].choices
+        let last: u8 = 0
+        for c in choices { last = std.num.max(last, c.step) }
+        if last == 0 { continue }
+        let told = 0.1 * guide.names.contained(events[e].first_line, story)
+        for step in 1..=last.to_u64() {
+            let options: Vec<u16> = []
+            for i in 0..choices.len() {
+                if choices[i].step.to_u64() == step { options.push(i.to_u16()) }
+            }
+            let hits: Vec<Hit> = []
+            let sum: f32 = 0.0
+            for reads in keys {
+                let hit = best_choice(choices, options, reads)
+                sum += hit.score
+                hits.push(hit)
+            }
+            let total = sum / hits.len().to_f32() + told
+            if best.is_none() || total > best_total {
+                best = .Some(EventMatch { event: e.to_u16(), options: move options, hits: move hits })
+                best_total = total
+            }
+        }
+    }
+    let .Some(found) = best else { return .None }
+    settle(mut found)
+    .Some(found)
+}
+
+/// 여러 번 읽은 제목 하나에 가장 가까운 선택지. 같으면 뒤의 것.
+priv fn best_choice(choices: [ChoiceKey], options: [u16], reads: [guide.names.Key]) -> Hit {
+    let best = Hit { choice: 0, score: 0.0 }
+    for o in options {
+        let score: f32 = 0.0
+        for k in reads { score = score.max(guide.names.similarity(k, choices[o.to_u64()].text)) }
+        if score >= best.score { best = Hit { choice: o, score } }
+    }
+    best
+}
+
+/// 선택지는 늘 같은 차례로 나온다. 수가 맞고 알아본 것들이 제자리면 나머지도 정해진다.
+priv fn settle(mut found: EventMatch) {
+    if found.hits.len() != found.options.len() { return }
+    let any = false
+    for i in 0..found.hits.len() {
+        if found.hits[i].score < SURE_CHOICE { continue }
+        if found.hits[i].choice != found.options[i] { return }
+        any = true
+    }
+    if !any { return }
+    for i in 0..found.hits.len() {
+        let score = found.hits[i].score.max(SURE_CHOICE)
+        found.hits[i] = Hit { choice: found.options[i], score }
+    }
+}
+
+priv fn event(look: Look, mut desk: Desk) -> Vec<Item> needs { Ocr } {
+    let story = read_story(look, mut desk)
+    // 배율에 따라 못 읽는 글자가 다르다. 다 알아볼 때까지만 다시 읽는다.
+    let titles: Vec<Title> = []
+    let best: Option<EventMatch> = .None
+    let zooms: [f32; 3] = [1.0, 0.7, 1.4]
+    for zoom in zooms {
+        read_titles(look, mut desk, mut titles, zoom)
+        best = match_event(look.known.events, titles, story)
+        if best is .Some(m) && is_whole(m) { break }
+    }
+    let .Some(found) = best else { return [] }
+    let items: Vec<Item> = []
+    for i in 0..found.hits.len() {
+        let hit = found.hits[i]
+        if hit.score < 0.45 { continue }
+        items.push(Item {
+            area: look.layout.area(vision.frame.Area.new(1376, titles[i].y - 64, 956, 212)),
+            what: .Choice { event: found.event, choice: hit.choice },
+            sure: hit.score >= SURE_CHOICE,
+            read: std.text.join(titles[i].reads, " | "),
+        })
+    }
+    items
+}
+
+/// 왼쪽에 적힌 이야기.
+priv fn read_story(look: Look, mut desk: Desk) -> guide.names.Key needs { Ocr } {
+    let area = vision.frame.Area.new(140, 610, 1100, 360)
+    look.frame.crop_into(look.layout.area(area), 1.0 / look.layout.scale, mut desk.spare)
+    let lines = Ocr.read(desk.spare)
+    let texts: Vec<str> = []
+    for l in move lines { texts.push(move l.text) }
+    guide.names.Key.new(std.text.join(texts, " "))
+}
+
+/// 선택지 제목을 읽어 `titles`에 보탠다. 제목은 굵고 큰 글씨, 그 아래 설명은 작은 글씨다.
+priv fn read_titles(look: Look, mut desk: Desk, mut titles: Vec<Title>, zoom: f32) needs { Ocr } {
+    let area = vision.frame.Area.new(1440, 340, 1000, 660)
+    look.frame.crop_into(look.layout.area(area), zoom / look.layout.scale, mut desk.spare)
+    let read = Ocr.read(desk.spare)
+    let lines: Vec<(i32, str)> = []
+    for l in move read {
+        if l.height / zoom >= 32.0 && l.x / zoom < 120.0 {
+            lines.push((area.y + (l.y / zoom).to_i32(), move l.text))
+        }
+    }
+    lines.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+    // 긴 제목은 두 줄이 된다. 선택지끼리는 훨씬 멀다.
+    let fresh: Vec<Title> = []
+    let last: i32 = 0
+    for line in move lines {
+        let (y, text) = move line
+        let n = fresh.len()
+        if n > 0 && y - last < 80 {
+            fresh[n - 1].reads[0].push(" ")
+            fresh[n - 1].reads[0].push(text)
+        } else {
+            fresh.push(Title { y, reads: [text] })
+        }
+        last = y
+    }
+    for t in move fresh {
+        let y = t.y
+        if titles.find_index({ o => (o.y - y).abs() < 80 }) is .Some(i) {
+            titles[i].reads.append_move(move t.reads)
+        } else {
+            titles.push(move t)
+        }
+    }
+    titles.sort_by { a, b => std.Ord.cmp(a.y, b.y) }
+}

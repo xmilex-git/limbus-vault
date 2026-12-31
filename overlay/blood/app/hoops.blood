@@ -1,0 +1,232 @@
+/// 추천에 두르는 가는 유리 고리. 뒤의 게임 화면이 살짝 휘어 비치고, 옅은 광택 하나가 천천히 돈다.
+///
+/// 비치는 색은 화면이 바뀔 때 한 번만 구해 둔다. 움직이는 동안에는 광택만 더하므로 점마다
+/// 곱셈 몇 번이면 된다. 창 그림판에 바로 써서 따로 들고 있는 그림이 없다.
+namespace app.hoops
+
+/// 그림판의 메모리와 줄 단위로 주고받는다.
+pub shareable extern service Rows {
+    fn read(@ptr mut to: [u32], from: Option<win.sys.Raw>, bytes: u64) = "RtlMoveMemory"
+    fn write(to: Option<win.sys.Raw>, @ptr from: [u32], bytes: u64) = "RtlMoveMemory"
+}
+
+/// 고리에 드는 점.
+@derive(Copy)
+struct Dot {
+    /// 광택이 없을 때의 색 (곱해 둔 BGRA).
+    base: u32
+    /// 고리 한가운데에서 이 점으로 가는 방향 (127이 1).
+    way_x: i8
+    way_y: i8
+    /// 광택이 맺히는 정도.
+    crest: u8
+}
+
+/// 한 줄에서 이어지는 점들. 자리는 창 그림판 기준이다.
+@derive(Copy)
+struct Run {
+    x: i32
+    y: i32
+    first: u32
+    count: u32
+}
+
+pub struct Hoops {
+    /// 게임 창 안에서의 자리 (픽셀).
+    pub area: vision.frame.Area
+    places: Vec<app.marks.Hoop>
+    dots: Vec<Dot>
+    runs: Vec<Run>
+    /// 고리마다 `runs`의 끝.
+    ends: Vec<u64>
+    line: Vec<u32>
+    pub canvas: win.gdi.Canvas
+}
+
+/// 다음 장까지 쉴 시간 (밀리초). 광택이 느려서 이 정도면 매끈하다.
+pub const PACE: u32 = 50
+
+/// 창이 차지할 자리. 그릴 것이 없거나 다 창 밖이면 `None`.
+pub fn bounds(places: [app.marks.Hoop], game: (i32, i32)) -> Option<vision.frame.Area> {
+    if places.len() == 0 { return .None }
+    let left = game.0
+    let top = game.1
+    let right: i32 = 0
+    let bottom: i32 = 0
+    for p in places {
+        left = std.num.min(left, p.area.x)
+        top = std.num.min(top, p.area.y)
+        right = std.num.max(right, p.area.x + p.area.width)
+        bottom = std.num.max(bottom, p.area.y + p.area.height)
+    }
+    left = std.num.max(left, 0)
+    top = std.num.max(top, 0)
+    right = std.num.min(right, game.0)
+    bottom = std.num.min(bottom, game.1)
+    if right <= left || bottom <= top { return .None }
+    .Some(vision.frame.Area.new(left, top, right - left, bottom - top))
+}
+
+pub fn Hoops.new(move places: Vec<app.marks.Hoop>, area: vision.frame.Area) -> Hoops
+    needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let canvas = win.gdi.Canvas.new(area.width, area.height)?
+    let h = Hoops {
+        area, places,
+        dots: [], runs: [], ends: [],
+        line: Vec.filled(area.width.to_u64(), 0),
+        canvas,
+    }
+    h.shape(.None)
+    h
+}
+
+pub fn Hoops.is_at(h: Hoops, places: [app.marks.Hoop]) -> bool {
+    if h.places.len() != places.len() { return false }
+    for i in 0..places.len() {
+        if h.places[i] != places[i] { return false }
+    }
+    true
+}
+
+/// 고리에 비칠 게임 화면을 알려 준다.
+pub fn Hoops.set_back(mut h: Hoops, frame: vision.frame.Frame) {
+    h.shape(.Some(frame))
+}
+
+/// 점마다 색을 구해 둔다. 화면을 모르면 맑은 유리로 그린다.
+fn Hoops.shape(mut h: Hoops, back: Option<view vision.frame.Frame>) {
+    h.dots.clear()
+    h.runs.clear()
+    h.ends.clear()
+    for i in 0..h.places.len() {
+        let p = h.places[i]
+        for y in 0..p.area.height {
+            let py = p.area.y + y - h.area.y
+            if py < 0 || py >= h.area.height { continue }
+            let started: bool = false
+            for x in 0..p.area.width {
+                let px = p.area.x + x - h.area.x
+                if px < 0 || px >= h.area.width { continue }
+                let fx = x.to_f32() + 0.5
+                let fy = y.to_f32() + 0.5
+                let (deep, nx, ny) = app.lens.depth(p.ring, p.radius, fx, fy)
+                // `depth`는 안쪽이 양수다. 관은 선의 양쪽에 걸친다.
+                let out = - deep
+                let cover = std.f32.clamp(p.tube - out.abs() + 0.5, 0.0, 1.0)
+                if cover == 0.0 {
+                    started = false
+                    continue
+                }
+                let slope = std.f32.clamp(out / p.tube, -1.0, 1.0)
+                let dot = glass(p, back, fx, fy, nx, ny, slope, cover)
+                if !started {
+                    started = true
+                    h.runs.push(Run { x: px, y: py, first: h.dots.len().to_u32(), count: 0 })
+                }
+                h.dots.push(dot)
+                let last = h.runs.len() - 1
+                h.runs[last].count += 1
+            }
+        }
+        h.ends.push(h.runs.len())
+    }
+}
+
+fn glass(p: app.marks.Hoop, back: Option<view vision.frame.Frame>, x: f32, y: f32, nx: f32, ny: f32, slope: f32, cover: f32) -> Dot {
+    // 볼록한 관을 지나면 뒤가 뒤집혀 보인다. 가운데는 거의 그대로다.
+    let push = - slope * slope.abs() * p.tube * 1.8
+    // 관의 양 끝은 옆면이라 어둡다. 밝은 화면에서도 테두리가 보인다.
+    let side = slope * slope
+    let shade = 1.0 - 0.34 * side * side * side
+    let key = app.lens.facing(nx * slope, ny * slope)
+    let light = 0.09 + 0.46 * key * side
+    let alpha = cover
+    let b: f32 = 0.62
+    let g: f32 = 0.62
+    let r: f32 = 0.62
+    if back is .Some(frame) {
+        let (sb, sg, sr) = see(frame, p.area.x.to_f32() + x + nx * push, p.area.y.to_f32() + y + ny * push)
+        b = sb
+        g = sg
+        r = sr
+    } else {
+        alpha = cover * (0.26 + 0.30 * side)
+    }
+    let wx = (x - p.ring.x) / p.ring.w - 0.5
+    let wy = (y - p.ring.y) / p.ring.h - 0.5
+    let far = (wx * wx + wy * wy).sqrt().max(0.001)
+    // 바깥 어깨에만 맺힌다.
+    let from_top = (slope - 0.38) / 0.34
+    let crest = (- from_top * from_top).exp() * cover
+    Dot {
+        base: part(b, shade, light, alpha) | part(g, shade, light, alpha) << 8 | part(r, shade, light, alpha) << 16 | (alpha * 255.0).to_u32() << 24,
+        way_x: (wx / far * 127.0).round().to_i8(),
+        way_y: (wy / far * 127.0).round().to_i8(),
+        crest: (crest * 255.0).to_u8(),
+    }
+}
+
+/// 유리를 지난 색 하나 (0에서 255, 투명도를 곱한 값).
+fn part(c: f32, shade: f32, light: f32, alpha: f32) -> u32 {
+    (std.f32.clamp(c * shade * (1.0 - light) + light, 0.0, 1.0) * alpha * 255.0).to_u32()
+}
+
+/// 게임 화면의 한 자리 (B, G, R). 네 점의 평균이라 휘어도 거칠지 않다.
+fn see(frame: vision.frame.Frame, x: f32, y: f32) -> (f32, f32, f32) {
+    let w = frame.width.to_i32()
+    let h = frame.height.to_i32()
+    if w == 0 || h == 0 { return (0.5, 0.5, 0.5) }
+    let px: [u8] = frame.pixels
+    let b: u32 = 0
+    let g: u32 = 0
+    let r: u32 = 0
+    for i in 0i32..4 {
+        let sx = std.num.clamp((x - 1.0).to_i32() + (i % 2) * 2, 0, w - 1)
+        let sy = std.num.clamp((y - 1.0).to_i32() + (i / 2) * 2, 0, h - 1)
+        let at = (sy.to_u64() * w.to_u64() + sx.to_u64()) * 4
+        b += px[at].to_u32()
+        g += px[at + 1].to_u32()
+        r += px[at + 2].to_u32()
+    }
+    (b.to_f32() / 1020.0, g.to_f32() / 1020.0, r.to_f32() / 1020.0)
+}
+
+/// 광택을 더한 색. `sin`과 `cos`는 광택이 있는 쪽이다.
+@inline
+pub fn lit(base: u32, way_x: i8, way_y: i8, crest: u8, sin: f32, cos: f32) -> u32 {
+    if crest < 4 { return base }
+    let near = (way_x.to_f32() * cos + way_y.to_f32() * sin) / 127.0
+    if near <= 0.0 { return base }
+    // 여섯제곱. 좁게 뭉치지 않고 넓게 번진다.
+    let two = near * near
+    let add = (two * two * two * crest.to_f32() * 0.42).to_u32()
+    let alpha = base >> 24
+    let b = std.num.min((base & 255) + add, alpha)
+    let g = std.num.min((base >> 8 & 255) + add, alpha)
+    let r = std.num.min((base >> 16 & 255) + add, alpha)
+    b | g << 8 | r << 16 | alpha << 24
+}
+
+/// `time`초일 때의 모습을 창 그림판에 그린다. 고리 밖은 처음부터 비어 있다.
+pub fn Hoops.paint(mut h: Hoops, time: f32) needs { Rows } {
+    let ring: u64 = 0
+    for i in 0..h.runs.len() {
+        while i >= h.ends[ring] { ring += 1 }
+        // 여럿이면 광택이 차례로 돈다. 한 바퀴에 10초쯤이다.
+        let (sin, cos) = (time * 0.62 + ring.to_f32() * 0.5).sin_cos()
+        let run = h.runs[i]
+        let first = run.first.to_u64()
+        let count = run.count.to_u64()
+        for k in 0..count {
+            let d = h.dots[first + k]
+            h.line[k] = lit(d.base, d.way_x, d.way_y, d.crest, sin, cos)
+        }
+        let at = (run.y.to_u64() * h.canvas.width.to_u64() + run.x.to_u64()) * 4
+        Rows.write(win.sys.raw(h.canvas.bits + at), h.line.view_of()[0..count], count * 4)
+    }
+}
+
+pub fn Hoops.close(move h: Hoops) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let Hoops { canvas, .. } = move h
+    win.gdi.Canvas.close(move canvas)
+}

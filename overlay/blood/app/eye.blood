@@ -1,0 +1,601 @@
+/// 게임 화면을 지켜보는 스레드.
+///
+/// 창 캡처를 켜 두고 1초에 열몇 번 축소판(64×36)만 비교한다. 달라졌을 때만 원본을 한 장 꺼내
+/// 제목 무늬로 화면 종류를 보고, 새 화면이거나 내용이 바뀌었을 때만 글자를 읽는다.
+/// 표시를 지울지는 얼마나 바뀌었는지가 아니라 제목이 바뀌었는지로 정한다. 테마팩처럼
+/// 흔들리는 화면에서 표시가 깜빡이지 않게 하기 위해서다.
+namespace app.eye
+
+// 시간은 모두 밀리초다.
+priv const TICK: u64 = 50
+/// 도울 것이 없는 화면(전투)과 게임이 뒤에 있을 때는 뜸하게 본다.
+priv const LAZY: u64 = 150
+/// 창 캡처를 못 쓰는 PC. 한 번 볼 때마다 바탕화면을 붙잡으므로 자주 못 본다.
+priv const HEAVY: u64 = 250
+/// 이보다 오래 쉬면 글자 읽기 도구를 버린다.
+priv const DROP_READER: u64 = 60_000
+/// 읽은 뒤로 이만큼 바뀌면 다른 화면일 수 있다.
+priv const OTHER: u64 = 90
+/// 한 칸짜리 변화(상점에서 하나 팔림)도 놓치지 않는 값.
+priv const SLIGHT: u64 = 6
+/// 나타나는 중인 화면을 이 간격으로 읽어 본다.
+priv const EAGER: u64 = 120
+/// 같은 화면에서 다시 읽는 간격. 결과가 그대로면 점점 늘린다.
+priv const SOON: u64 = 200
+/// 계속 움직이는 화면은 이 간격으로 본다.
+priv const RESTLESS: u64 = 2000
+priv const SLOWEST: u64 = 4000
+/// 추천을 누르고 이만큼 지나도 화면이 그대로면 안 눌린 것이다. 표시를 되돌린다.
+priv const CLICKED: u64 = 600
+/// 이만큼 지나도 안 멈추면 원래 움직이는 화면이다.
+priv const NEVER_STILL: u64 = 700
+
+/// 소식이 왔다고 화면 스레드를 깨우는 메시지.
+pub const WM_MAIL: u32 = win.sys.WM_APP + 1
+
+/// 화면 스레드가 시키는 일.
+pub enum Order {
+    /// 이 창을 지켜본다. `keen`이면 앞에 없어도 자주 본다. 시험할 때 쓴다.
+    Watch { game: u64, keen: bool }
+    Rest
+    /// 화면이 그대로여도 다시 읽는다.
+    Again
+    /// 추천한 것을 눌러 곧 다른 화면이 된다. 바뀌는 대로 읽는다.
+    Leaving
+    /// 지금 화면을 달라고 한다.
+    Picture
+    /// 데이터가 바뀌었다. 여기서 다시 읽는다.
+    Supply(app.supply.Source)
+}
+
+/// 화면 스레드에 알리는 것.
+pub enum News {
+    Seen {
+        screen: vision.screen.Screen
+        area: vision.frame.Area
+        /// 아는 화면이면 읽은 그림도 준다. 추천에 두른 유리 고리에 비친다.
+        back: Option<vision.frame.Frame>
+    }
+    /// 읽었던 화면이 사라졌다. 표시를 바로 치운다.
+    Gone
+    /// 창이나 그 안의 게임 화면이 움직였거나 크기가 바뀌었다.
+    Moved(vision.frame.Area)
+    /// 게임 화면 안의 이 자리(픽셀)를 눌렀다.
+    Pressed { x: i32, y: i32 }
+    Picture(Option<vision.frame.Frame>)
+    /// 한국어 글자 읽기가 이 PC에 없다.
+    NoReader
+}
+
+/// 다른 스레드가 화면 스레드에 보내는 것.
+pub enum Mail {
+    Eye(News)
+    Data(app.supply.Fresh)
+    NewVersion(Option<str>)
+}
+
+/// 보내고 화면 스레드를 깨운다.
+pub fn send(out: std.sync.Sink<Mail>, main: u64, move mail: Mail) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if out.try_send(move mail) is .Ok(_) {
+        let _ = win.sys.Win.post_message(main, WM_MAIL, 0, 0)
+    }
+}
+
+/// 켠 뒤로 흐른 시간 (밀리초).
+fn now() -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } { win.sys.micros() / 1000 }
+
+/// 마지막으로 읽은 것.
+struct Seen {
+    thumb: vision.change.Thumb
+    screen: vision.screen.Screen
+    /// 화면이 멈춘 다음에 읽었다. 나타나는 중에 읽은 것은 멈추면 다시 읽는다.
+    settled: bool
+}
+
+/// 게임이 켜져 있는 동안만 있다.
+struct Watch {
+    game: u64
+    keen: bool
+    /// 게임 화면을 뜨는 방법. `live`가 없으면 옛 Windows라 `copy`로 화면을 복사한다.
+    live: Option<win.live.Live>
+    copy: Option<win.gdi.Canvas>
+    /// 창 안쪽 전체. 검은 띠도 들어 있다.
+    area: Option<vision.frame.Area>
+    border: vision.bars.Border
+    /// 검은 띠를 뺀, 마지막으로 알린 자리.
+    inside: Option<vision.frame.Area>
+    motion: vision.change.Motion
+    seen: Option<Seen>
+    read_at: u64
+    /// 다시 읽기까지 기다릴 시간.
+    wait: u64
+    /// 표시를 치워 둔 상태가 언제부터인지. 표시가 떠 있으면 `None`.
+    gone: Option<u64>
+    /// 제목이 달라 보인 횟수. 한 번은 마우스나 효과가 가린 것일 수 있다.
+    doubt: u8
+    /// 화면이 크게 바뀌어서 다시 읽어야 한다.
+    stirred: bool
+    /// 결과가 그대로여도 한 번 더 알려야 한다.
+    confirm: bool
+    glanced_at: u64
+    /// 추천한 것을 누른 때와 그때의 축소판. 화면이 바뀌기 전에 옛 화면을 다시 읽지 않는다.
+    left: Option<(u64, vision.change.Thumb)>
+    held: bool
+    last: Option<vision.change.Thumb>
+    /// 방금 표시를 그렸다. 다음 축소판에는 그 표시가 들어 있다.
+    drawn: bool
+    failures: u8
+    /// 화면 복사로 뜬 축소판 버퍼.
+    pixels: Vec<u8>
+}
+
+fn Watch.start(game: u64, keen: bool) -> Option<Watch> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let at = now()
+    let w = Watch {
+        game, keen,
+        live: .None, copy: .None,
+        area: .None,
+        border: vision.bars.Border.new(),
+        inside: .None,
+        motion: vision.change.Motion.new(),
+        seen: .None,
+        read_at: at,
+        wait: 0,
+        gone: .Some(at),
+        doubt: 0,
+        stirred: false,
+        confirm: false,
+        glanced_at: at,
+        left: .None,
+        held: false,
+        last: .None,
+        drawn: false,
+        failures: 0,
+        pixels: [],
+    }
+    w.open(true)
+    if w.live.is_none() && w.copy.is_none() { return .None }
+    .Some(w)
+}
+
+/// 뜨는 방법을 새로 만든다. 다 실패하면 쓰던 것을 그대로 둔다.
+fn Watch.open(mut w: Watch, live: bool) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if live {
+        if (try win.live.Live.new(w.game)) is .Ok(fresh) {
+            w.shut()
+            w.live = .Some(fresh)
+            return
+        }
+    }
+    let size = (vision.change.THUMB_W.to_i32(), vision.change.THUMB_H.to_i32())
+    if (try win.gdi.Canvas.new(size.0, size.1)) is .Ok(fresh) {
+        w.shut()
+        w.copy = .Some(fresh)
+    }
+}
+
+fn Watch.shut(mut w: Watch) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let live = std.mem.take(mut w.live)
+    if move live is .Some(l) { win.live.Live.close(move l) }
+    let copy = std.mem.take(mut w.copy)
+    if move copy is .Some(c) { win.gdi.Canvas.close(move c) }
+}
+
+fn Watch.front(w: Watch) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    win.sys.Win.get_foreground_window() == w.game
+}
+
+fn Watch.pace(w: Watch) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if w.live.is_none() { return HEAVY }
+    if w.gone.is_none() {
+        if w.seen is .Some(s) {
+            if s.settled && s.screen.kind == vision.screen.Kind.Other { return LAZY }
+        }
+    }
+    if !w.keen && !w.front() { LAZY } else { TICK }
+}
+
+/// 지금 모습의 축소판. 담을 것이 없으면 `.Ok(.None)`.
+fn Watch.thumb(mut w: Watch, area: vision.frame.Area) -> Option<vision.change.Thumb>
+    needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed }
+{
+    let live = std.mem.take(mut w.live)
+    if move live is .Some(l) {
+        let got: Result<Option<vision.change.Thumb>, win.com.Failed> = try {
+            if l.look(area)? {
+                let small = l.thumb(vision.change.THUMB_W, vision.change.THUMB_H)?
+                .Some(vision.change.Thumb.from_bgra(small))
+            } else {
+                .None
+            }
+        }
+        w.live = .Some(l)
+        return got?
+    }
+    let copy = std.mem.take(mut w.copy)
+    let .Some(c) = move copy else { return .None }
+    let done = try c.grab(area)
+    c.load(mut w.pixels)
+    w.copy = .Some(c)
+    done?
+    .Some(vision.change.Thumb.from_bgra(w.pixels))
+}
+
+/// 방금 본 모습의 원본에서 게임이 그려진 자리만.
+fn Watch.picture(mut w: Watch, area: vision.frame.Area) -> Option<vision.frame.Frame> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let got: Option<vision.frame.Frame> = .None
+    let live = std.mem.take(mut w.live)
+    if move live is .Some(l) {
+        got = (try l.picture()).ok()
+        w.live = .Some(l)
+    } else {
+        got = (try win.gdi.capture(area)).ok()
+        // 화면 복사가 검게 나오는 PC도 있다.
+        let blank = if got is .Some(f) { f.is_blank() } else { true }
+        if blank { got = (try win.live.capture(w.game, area)).ok() }
+    }
+    let .Some(frame) = move got else { return .None }
+    w.border.add(frame)
+    let inside = w.border.inside(area)
+    frame.keep(vision.frame.Area.new(inside.x - area.x, inside.y - area.y, inside.width, inside.height))
+    .Some(frame)
+}
+
+/// 게임이 앞에 있을 때 새로 누른 자리. 게임이 아니라 Windows에 물어본다.
+fn Watch.press(mut w: Watch, area: vision.frame.Area) -> Option<(i32, i32)> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    // 아래 비트는 지난번에 물어본 뒤로 눌린 적이 있는지다.
+    let state = win.sys.Win.get_async_key_state(win.sys.VK_LBUTTON).to_u16()
+    let down = (state & 0x8000) != 0
+    let fresh = !w.held && (down || (state & 1) != 0)
+    w.held = down
+    if !fresh || !w.front() { return .None }
+    let at = win.sys.Point { x: 0, y: 0 }
+    if win.sys.Win.get_cursor_pos(mut at) == 0 { return .None }
+    let x = at.x - area.x
+    let y = at.y - area.y
+    if x < 0 || y < 0 || x >= area.width || y >= area.height { return .None }
+    .Some((x, y))
+}
+
+fn Watch.forget(mut w: Watch, at: u64) {
+    w.left = .None
+    w.motion = vision.change.Motion.new()
+    w.seen = .None
+    w.wait = 0
+    w.doubt = 0
+    w.gone = .Some(at)
+}
+
+fn Watch.unsettle(mut w: Watch) {
+    let seen = std.mem.take(mut w.seen)
+    if move seen is .Some(s) {
+        s.settled = false
+        w.seen = .Some(s)
+    }
+}
+
+struct Eye {
+    source: app.supply.Source
+    seer: Option<vision.screen.Seer>
+    reader: Option<win.ocr.Reader>
+    watch: Option<Watch>
+    no_reader: bool
+    /// 우리 표시가 화면 갈무리에 같이 찍히는 PC(옛 Windows)인지.
+    mirrored: bool
+    main: u64
+}
+
+/// 시키는 것이 끊길 때까지 돈다. 스레드 하나를 통째로 쓴다.
+pub fn run(
+    orders: std.sync.Channel<Order>, move out: std.sync.Sink<Mail>, main: u64, move source: app.supply.Source, mirrored: bool,
+) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let _ = win.com.start()
+    let e = Eye { source, seer: .None, reader: .None, watch: .None, no_reader: false, mirrored, main }
+    while true {
+        let rest: u64 = if e.watch is .Some(w) { w.pace() } else { DROP_READER }
+        let got = orders.recv_timeout(rest * 1_000_000)
+        match move got {
+            .Ok(order) => e.obey(move order, out)
+            .Err(why) => {
+                if why is .Closed { break }
+                if e.watch.is_some() {
+                    e.tick(out)
+                } else {
+                    e.drop_reader()
+                    e.seer = .None
+                }
+            }
+        }
+    }
+    e.rest()
+    e.drop_reader()
+    std.sync.Sink.release(move out)
+}
+
+fn Eye.drop_reader(mut e: Eye) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if e.reader is .Some(r) { win.ocr.Reader.close(r) }
+    e.reader = .None
+}
+
+fn Eye.rest(mut e: Eye) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let watch = std.mem.take(mut e.watch)
+    if move watch is .Some(w) { w.shut() }
+}
+
+fn Eye.obey(mut e: Eye, move order: Order, out: std.sync.Sink<Mail>) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    match move order {
+        .Watch { game, keen } => {
+            e.rest()
+            e.watch = Watch.start(game, keen)
+            e.tick(out)
+        }
+        .Rest => e.rest()
+        .Supply(source) => {
+            e.source = source
+            e.seer = .None
+            let watch = std.mem.take(mut e.watch)
+            if move watch is .Some(w) {
+                w.seen = .None
+                e.watch = .Some(w)
+            }
+        }
+        .Again => {
+            let watch = std.mem.take(mut e.watch)
+            if move watch is .Some(w) {
+                w.confirm = true
+                w.unsettle()
+                e.watch = .Some(w)
+            }
+        }
+        .Leaving => {
+            let watch = std.mem.take(mut e.watch)
+            if move watch is .Some(w) {
+                let at = now()
+                w.left = if w.last is .Some(t) { .Some((at, t)) } else { .None }
+                w.gone = .Some(at)
+                w.wait = 0
+                w.doubt = 0
+                w.unsettle()
+                e.watch = .Some(w)
+            }
+        }
+        .Picture => {
+            let frame: Option<vision.frame.Frame> = .None
+            let watch = std.mem.take(mut e.watch)
+            if move watch is .Some(w) {
+                // 우리 창과 남의 창이 안 찍히는 방식으로 뜬다.
+                if w.area is .Some(area) {
+                    if w.live.is_some() {
+                        frame = w.picture(area)
+                    } else {
+                        frame = (try win.live.capture(w.game, w.border.inside(area))).ok()
+                    }
+                }
+                e.watch = .Some(w)
+            }
+            send(out, e.main, .Eye(.Picture(frame)))
+        }
+    }
+}
+
+/// 읽는 데 필요한 것을 미리 만든다.
+fn Eye.ready(mut e: Eye, out: std.sync.Sink<Mail>) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    if e.seer.is_none() { e.seer = (try e.source.seer()).ok() }
+    if e.reader.is_none() {
+        let made: Option<win.ocr.Reader> = win.ocr.Reader.new() catch { win.com.Failed { .. } => .None }
+        e.reader = made
+        if made.is_none() && !e.no_reader {
+            e.no_reader = true
+            send(out, e.main, .Eye(.NoReader))
+        }
+    }
+}
+
+fn Eye.tick(mut e: Eye, out: std.sync.Sink<Mail>) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    e.ready(out)
+    let watch = std.mem.take(mut e.watch)
+    let .Some(w) = move watch else { return }
+    let seer = std.mem.take(mut e.seer)
+    if move seer is .Some(s) {
+        look(mut w, mut s, e.reader, e.mirrored, e.main, out)
+        e.seer = .Some(s)
+    }
+    e.watch = .Some(w)
+}
+
+/// 한 번 본다.
+fn look(
+    mut w: Watch, mut seer: vision.screen.Seer, reader: Option<win.ocr.Reader>, mirrored: bool, main: u64, out: std.sync.Sink<Mail>,
+) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let at = now()
+    let .Some(area) = win.window.client_area(w.game) else {
+        if w.gone.is_none() {
+            w.forget(at)
+            send(out, main, .Eye(.Gone))
+        }
+        return
+    }
+    if w.area != .Some(area) {
+        // 크기를 바꾸는 순간에는 늘어난 그림이 찍힌다. 한 번 쉬고 본다.
+        w.area = .Some(area)
+        w.border = vision.bars.Border.new()
+        w.inside = .None
+        w.forget(at)
+        send(out, main, .Eye(.Moved(area)))
+        return
+    }
+    let game = w.border.inside(area)
+    if w.press(game) is .Some(p) { send(out, main, .Eye(.Pressed { x: p.0, y: p.1 })) }
+    // 화면을 그대로 뜨면 위에 덮인 창을 게임으로 잘못 읽는다.
+    if w.live.is_none() && !w.front() && win.window.is_covered(w.game, area) {
+        w.motion = vision.change.Motion.new()
+        return
+    }
+    let thumb: vision.change.Thumb = match try w.thumb(area) {
+        .Ok(.Some(t)) => t
+        .Ok(.None) => return
+        .Err(_) => {
+            // 그래픽 드라이버가 다시 시작하면 여기로 온다. 거듭 안 되면 화면 복사로 바꾼다.
+            w.failures = w.failures.saturating_add(1)
+            let live = w.failures < 4
+            w.open(live)
+            return
+        }
+    }
+    w.motion.add(thumb)
+    w.last = .Some(thumb)
+    if w.left is .Some(l) {
+        if at - l.0 < CLICKED && l.1.changed_cells(thumb) < OTHER { return }
+        w.left = .None
+    }
+    let drawn = w.drawn
+    w.drawn = false
+    if drawn && w.live.is_none() && w.seen.is_some() {
+        // 우리가 그린 것을 화면이 바뀐 것으로 여기면 끝없이 깜빡인다.
+        w.restamp(thumb, .None)
+        return
+    }
+    if w.motion.jumped() { w.stirred = true }
+    let changed: u64 = std.u64.MAX
+    let settled = false
+    let kind: Option<vision.screen.Kind> = .None
+    if w.seen is .Some(s) {
+        changed = s.thumb.changed_cells(thumb)
+        settled = s.settled
+        kind = .Some(s.screen.kind)
+    }
+    if changed < SLIGHT && settled {
+        w.stirred = false
+        return
+    }
+
+    // 여기부터는 원본이 필요하다.
+    let frame: Option<vision.frame.Frame> = .None
+    // 늘 흔들리는 화면이 그대로 흔들리는 동안에는 제목도 가끔만 본다.
+    let glancing = w.gone.is_some()
+        || (changed >= OTHER && (w.doubt > 0 || w.motion.jumped() || at - w.glanced_at >= SOON))
+    if glancing {
+        w.glanced_at = at
+        let got = w.picture(area)
+        let .Some(f) = move got else { return }
+        let inside = w.border.inside(area)
+        let before = w.inside ?? area
+        w.inside = .Some(inside)
+        if before != inside {
+            // 띠를 처음 봤거나, 게임 안에서 해상도를 바꿨다.
+            w.forget(at)
+            send(out, main, .Eye(.Moved(inside)))
+        }
+        let glance = seer.glance(f)
+        frame = .Some(f)
+        let left = false
+        if glance is .Some(seen) {
+            if kind == .Some(seen) {
+                w.doubt = 0
+            } else if seen == vision.screen.Kind.Other {
+                w.doubt = w.doubt.saturating_add(1)
+                left = w.doubt >= 2
+            } else {
+                left = true
+            }
+        } else {
+            // 무늬로는 모르는 화면이다. 크게 바뀐 순간만 떠난 것으로 본다.
+            left = w.motion.jumped()
+        }
+        if left && w.gone.is_none() {
+            w.gone = .Some(at)
+            w.wait = 0
+            w.doubt = 0
+            send(out, main, .Eye(.Gone))
+        }
+        if w.gone.is_some() { kind = glance }
+    }
+
+    let since = at - w.read_at
+    let still = w.motion.still()
+    let jumped = w.motion.jumped()
+    let restless = if w.gone is .Some(g) { at - g >= NEVER_STILL } else { false }
+    let titled = if kind is .Some(k) { k != vision.screen.Kind.Other } else { false }
+    let due = if w.gone.is_some() {
+        // 새 화면. 제목이 보이면 다 멈추기 전에도 읽어 본다.
+        if still {
+            since >= w.wait
+        } else if titled {
+            since >= EAGER
+        } else {
+            restless && since >= std.num.max(NEVER_STILL, w.wait)
+        }
+    } else if still {
+        // 보고 있던 화면의 내용이 바뀌었다.
+        since >= std.num.max(w.wait, SOON) || (w.stirred && since >= EAGER)
+    } else if w.stirred && !jumped {
+        since >= SOON
+    } else {
+        since >= std.num.max(w.wait, RESTLESS)
+    }
+    if !due { return }
+
+    let back: Option<vision.frame.Frame> = .None
+    let screen = vision.screen.Screen.empty()
+    if kind == .Some(vision.screen.Kind.Other) && w.gone.is_some() {
+        // 제목이 하나도 없다. 글자를 읽을 것도 없다.
+        screen.size = (area.width.to_u32(), area.height.to_u32())
+    } else {
+        let .Some(eyes) = reader else {
+            w.read_at = at
+            return
+        }
+        if frame.is_none() { frame = w.picture(area) }
+        let .Some(whole) = move frame else { return }
+        screen = eyes.see(mut seer, mut whole)
+        if screen.kind != vision.screen.Kind.Other { back = .Some(whole) }
+    }
+    w.read_at = now()
+    settled = still || restless || w.gone.is_none()
+    // 스킬 교체는 목록이 없다. 누구 것이고 몇 개인지만 읽히면 된다.
+    let whole = if screen.skills is .Some(k) { k.0.is_some() && k.1.is_some() } else { false }
+    let sure = true
+    for i in screen.items { if !i.sure { sure = false } }
+    let clear = screen.kind != vision.screen.Kind.Other && (whole || !screen.items.is_empty()) && sure
+    // 아직 흐리다. 조금 뒤에 다시 읽는다.
+    if !settled && !clear { return }
+    let same = false
+    let worse = false
+    if w.gone.is_none() {
+        if w.seen is .Some(s) {
+            same = s.screen.agrees(screen)
+            // 흔들리는 동안 덜 읽힌 것으로 잘 읽힌 것을 덮지 않는다.
+            worse = (!still || screen.kind == vision.screen.Kind.Packs)
+                && !w.stirred
+                && s.screen.kind == screen.kind
+                && s.screen.known() >= screen.known()
+        }
+    }
+    w.stirred = false
+    // 흔들리는 테마팩이나 전투처럼 결과가 그대로면 점점 뜸하게 본다.
+    w.wait = if same || worse { std.num.clamp(w.wait * 2, SOON * 2, SLOWEST) } else { SOON }
+    let confirm = w.confirm
+    if same || worse {
+        w.confirm = false
+        if !confirm {
+            w.restamp(thumb, .Some(settled))
+            return
+        }
+    }
+    w.gone = .None
+    w.doubt = 0
+    w.confirm = false
+    w.drawn = mirrored
+    w.seen = .Some(Seen { thumb, screen: screen.clone(), settled })
+    send(out, main, .Eye(.Seen { screen, area: w.border.inside(area), back }))
+}
+
+/// 읽은 결과는 그대로 두고 지금 모습만 새로 적는다.
+fn Watch.restamp(mut w: Watch, thumb: vision.change.Thumb, settled: Option<bool>) {
+    let seen = std.mem.take(mut w.seen)
+    if move seen is .Some(s) {
+        s.thumb = thumb
+        if settled is .Some(b) { s.settled = b }
+        w.seen = .Some(s)
+    }
+}

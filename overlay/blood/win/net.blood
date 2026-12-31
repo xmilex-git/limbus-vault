@@ -1,0 +1,46 @@
+/// HTTPS로 파일 하나 받기. Windows에 들어 있는 WinHTTP를 쓴다.
+/// 보내는 것은 주소와 앱 이름뿐이다.
+namespace win.net
+
+priv fn shut(handle: u64) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let _ = win.sys.Win.win_http_close_handle(handle)
+}
+
+/// `https://host/path`를 받는다. `limit`바이트를 넘으면 오류다.
+pub fn get(host: str, path: str, limit: u64) -> Vec<u8> needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let agent = win.sys.wide("mephistopheles")
+    let session = win.com.must_have(win.sys.Win.win_http_open(
+        agent, win.sys.WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 0, 0, 0,
+    ))?
+    defer shut(session)
+    win.com.must(win.sys.Win.win_http_set_timeouts(session, 5_000, 5_000, 10_000, 10_000))?
+    let server = win.sys.wide(host)
+    let connection = win.com.must_have(win.sys.Win.win_http_connect(
+        session, server, win.sys.INTERNET_DEFAULT_HTTPS_PORT, 0,
+    ))?
+    defer shut(connection)
+    let verb = win.sys.wide("GET")
+    let place = win.sys.wide(path)
+    let request = win.com.must_have(win.sys.Win.win_http_open_request(
+        connection, verb, place, 0, 0, 0, win.sys.WINHTTP_FLAG_SECURE,
+    ))?
+    defer shut(request)
+    win.com.must(win.sys.Win.win_http_send_request(request, 0, 0, 0, 0, 0, 0))?
+    win.com.must(win.sys.Win.win_http_receive_response(request, 0))?
+
+    let status: u32 = 0
+    let size: u32 = 4
+    let what = win.sys.WINHTTP_QUERY_STATUS_CODE | win.sys.WINHTTP_QUERY_FLAG_NUMBER
+    win.com.must(win.sys.Win.win_http_query_headers(request, what, 0, mut status, mut size, 0))?
+    if status != 200 { fail win.com.Failed { code: win.sys.E_FAIL, what: "서버 응답 $status" } }
+
+    let body: Vec<u8> = []
+    let chunk: Vec<u8> = Vec.filled<u8>(16 * 1024, 0)
+    loop {
+        let got: u32 = 0
+        win.com.must(win.sys.Win.win_http_read_data(request, mut chunk.view_of_mut(), 16 * 1024, mut got))?
+        if got == 0 { return body }
+        body.push_bytes(chunk.view_of()[0..got.to_u64()])
+        if body.len() > limit { fail win.com.Failed { code: win.sys.E_FAIL, what: "받는 파일이 너무 큼" } }
+    }
+}

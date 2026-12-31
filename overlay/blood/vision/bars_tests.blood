@@ -1,0 +1,121 @@
+namespace vision.bars
+
+priv const WINDOW: vision.frame.Area = vision.frame.Area { x: 10, y: 20, width: 200, height: 60 }
+
+priv fn area(x: i32, y: i32, width: i32, height: i32) -> vision.frame.Area {
+    vision.frame.Area.new(x, y, width, height)
+}
+
+/// `[x0, x1)`×`[y0, y1)` 안쪽만 거의 까맣게 칠한 화면.
+priv fn painted(w: u64, h: u64, xs: (u64, u64), ys: (u64, u64)) -> vision.frame.Frame {
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let inner: bool = x >= xs.0 && x < xs.1 && y >= ys.0 && y < ys.1
+            pixels.push(if inner { 1 } else { 0 })
+            pixels.push(0)
+            pixels.push(0)
+            pixels.push(255)
+        }
+    }
+    vision.frame.Frame { width: w.to_u32(), height: h.to_u32(), pixels: move pixels }
+}
+
+/// 양쪽과 위아래를 비우고 나머지를 칠한 화면.
+priv fn screen(sides: (u64, u64), ends: (u64, u64)) -> vision.frame.Frame {
+    painted(200, 60, (sides.0, 200 - sides.1), (ends.0, 60 - ends.1))
+}
+
+/// 띠 위에 다른 프로그램이 글자를 쓴 화면.
+priv fn scribble(mut frame: vision.frame.Frame, xs: (u64, u64), ys: (u64, u64)) {
+    let w: u64 = frame.width.to_u64()
+    for y in ys.0..ys.1 {
+        for x in xs.0..xs.1 { frame.pixels[(y * w + x) * 4 + 1] = 200 }
+    }
+}
+
+priv fn inside(frame: vision.frame.Frame, window: vision.frame.Area) -> vision.frame.Area {
+    let border = Border.new()
+    border.add(frame)
+    border.inside(window)
+}
+
+test "even black bars are not the game" {
+    assert inside(screen((30, 30), (0, 0)), WINDOW) == area(40, 20, 140, 60)
+    assert inside(screen((0, 0), (9, 10)), WINDOW) == area(10, 29, 200, 42)
+}
+
+// 3440×1440에서 오른쪽 위 띠에 FPS가 떠 있던 화면을 20분의 1로 줄인 비율이다.
+test "a frame counter on a bar is not the game" {
+    let side: u64 = (200 - 60 * 16 / 9) / 2
+    let clean = inside(screen((side, side), (0, 0)), WINDOW)
+    let right = screen((side, side), (0, 0))
+    scribble(mut right, (190, 198), (1, 5))
+    assert inside(right, WINDOW) == clean
+    let left = screen((side, side), (0, 0))
+    scribble(mut left, (2, 30), (1, 12))
+    assert inside(left, WINDOW) == clean
+    // 띠 자리에 길게 그려진 것은 게임이다.
+    let long = screen((side, side), (0, 0))
+    scribble(mut long, (190, 198), (0, 40))
+    assert inside(long, WINDOW) == WINDOW
+}
+
+priv fn wide_shot(dark: u64, note: bool) -> vision.frame.Area {
+    let frame = painted(860, 360, (0, 860), (dark, 360 - dark))
+    if note { scribble(mut frame, (845, 858), (1, 4)) }
+    inside(frame, area(0, 0, 860, 360))
+}
+
+test "a wide screen keeps its slim bars under a frame counter" {
+    assert wide_shot(9, true) == area(0, 9, 860, 342)
+    assert wide_shot(9, false) == area(0, 9, 860, 342)
+    // 두꺼우면 그냥 어두운 화면이다.
+    assert wide_shot(60, true) == area(0, 0, 860, 360)
+}
+
+priv fn tall_shot(note: bool) -> vision.frame.Area {
+    let frame = painted(160, 110, (0, 160), (10, 100))
+    if note { scribble(mut frame, (140, 158), (1, 5)) }
+    inside(frame, area(0, 0, 160, 110))
+}
+
+test "a frame counter on the top bar is not the game" {
+    assert tall_shot(true) == area(0, 10, 160, 90)
+    assert tall_shot(false) == area(0, 10, 160, 90)
+}
+
+// 2560×1369 창의 이벤트 화면을 5분의 1로 줄인 비율. 양쪽 가장자리가 거의 까맣다.
+test "dim edges of a maximized window are the game" {
+    let frame = painted(512, 274, (18, 494), (0, 274))
+    scribble(mut frame, (497, 506), (10, 40))
+    let window = area(0, 0, 512, 274)
+    assert inside(frame, window) == window
+}
+
+test "dark edges are the game" {
+    assert inside(screen((23, 0), (0, 0)), WINDOW) == WINDOW
+    assert inside(screen((40, 9), (0, 0)), WINDOW) == WINDOW
+    assert inside(screen((30, 0), (0, 20)), WINDOW) == WINDOW
+    assert inside(screen((3, 3), (0, 0)), WINDOW) == WINDOW
+    assert inside(screen((100, 100), (0, 0)), WINDOW) == WINDOW
+}
+
+test "a dim screen does not widen the bars but a new resolution does" {
+    let usual = screen((30, 30), (0, 0))
+    let dim = screen((50, 50), (0, 0))
+    let border = Border.new()
+    border.add(usual)
+    border.add(dim)
+    border.add(dim)
+    assert border.inside(WINDOW) == inside(usual, WINDOW)
+    let changed = Border.new()
+    changed.add(usual)
+    for _ in 0..REPEAT { changed.add(dim) }
+    assert changed.inside(WINDOW) == inside(dim, WINDOW)
+    // 띠가 있던 자리에 뭔가 그려지면 바로 안다.
+    let opened = Border.new()
+    opened.add(usual)
+    opened.add(screen((0, 0), (0, 0)))
+    assert opened.inside(WINDOW) == WINDOW
+}

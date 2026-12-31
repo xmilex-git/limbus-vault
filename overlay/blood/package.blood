@@ -1,0 +1,26 @@
+/// 메피스토펠레스. 거울 던전에서 고른 공략에 맞는 선택지를 게임 위에 표시한다.
+Package {
+    name: "mephistopheles"
+    version: "0.2.0"
+    toolchain: "0.0.28"
+    entry: "app.main.main"
+    windows: Windows {
+        icon: "icon.ico"
+        product: "메피스토펠레스"
+        description: "메피스토펠레스"
+        copyright: "MIT"
+    }
+    deps: [Dep { name: "md", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        windows: Link {
+            libs: [
+                "user32", "gdi32", "dwmapi", "shell32", "ole32", "d2d1", "dwrite", "d3d11", "dxgi",
+                "windowscodecs", "winhttp", "windowsapp", "winsqlite3",
+                // C 런타임을 exe 안에 넣는다. Visual C++ 재배포 패키지가 없는 PC에서도 켜진다.
+                "libcmt", "libvcruntime", "libucrt",
+            ]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

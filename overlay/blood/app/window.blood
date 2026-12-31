@@ -1,0 +1,565 @@
+/// 본 창과 창 함수들.
+namespace app.shell
+
+/// 가장자리를 잡는 폭.
+priv const EDGE: f32 = 6.0
+/// 모서리는 둥글게 깎여 있어 넉넉히 잡는다.
+priv const CORNER: f32 = 18.0
+
+fn client_size(hwnd: u64) -> (i32, i32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let r: win.sys.Rect = std.Default.default()
+    let _ = win.sys.Win.get_client_rect(hwnd, mut r)
+    (r.right, r.bottom)
+}
+
+fn scale_of(hwnd: u64) -> f32 needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    std.num.max(win.sys.Win.get_dpi_for_window(hwnd), 96).to_f32() / 96.0
+}
+
+/// 제목 줄이 지금 있는 모니터에 걸쳐 있는지. 모니터를 뗐으면 창을 끌어올 수 없다.
+fn on_screen(a: vision.frame.Area) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let caption = win.sys.Rect { left: a.x + a.width / 4, top: a.y, right: a.x + a.width * 3 / 4, bottom: a.y + 30 }
+    win.sys.Win.monitor_from_rect(caption, win.sys.MONITOR_DEFAULTTONULL) != 0
+}
+
+/// 본 창을 만든다. 아직 안 보인다. `last`는 지난번에 있던 자리다.
+fn create_home(last: Option<vision.frame.Area>, cell: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com, Procs } fails { win.com.Failed } {
+    // `WS_THICKFRAME`이 있어야 가장자리를 끌어 크기를 바꿀 수 있다. 보이는 테두리와 그림자,
+    // Windows 11의 둥근 네모는 아래에서 끈다.
+    let style = win.sys.WS_POPUP | win.sys.WS_THICKFRAME | win.sys.WS_MINIMIZEBOX
+    let hwnd = create(HOME, style, win.sys.WS_EX_APPWINDOW | win.sys.WS_EX_LAYERED)?
+    let _ = Procs.set_window_long_ptr(hwnd, GWLP_USERDATA, cell.to_i64())
+    for pair in [
+        (win.sys.DWMWA_NCRENDERING_POLICY, win.sys.DWMNCRP_DISABLED),
+        (win.sys.DWMWA_WINDOW_CORNER_PREFERENCE, win.sys.DWMWCP_DONOTROUND),
+        (win.sys.DWMWA_BORDER_COLOR, win.sys.DWMWA_COLOR_NONE),
+    ] {
+        let value: [u32; 1] = [pair.1]
+        let _ = win.sys.Win.dwm_set_window_attribute(hwnd, pair.0, value, 4)
+    }
+    let s = std.num.max(win.sys.Win.get_dpi_for_system(), 96).to_f32() / 96.0
+    let screen_w = win.sys.Win.get_system_metrics(win.sys.SM_CXSCREEN)
+    let screen_h = win.sys.Win.get_system_metrics(win.sys.SM_CYSCREEN)
+    let w = std.num.min((app.home.SIZE.0 * s).to_i32(), screen_w - 40)
+    let h = std.num.min((app.home.SIZE.1 * s).to_i32(), screen_h - 80)
+    let at = vision.frame.Area.new((screen_w - w) / 2, (screen_h - h) / 2, w, h)
+    if last is .Some(l) {
+        if on_screen(l) { at = l }
+    }
+    let flags = win.sys.SWP_NOZORDER | win.sys.SWP_FRAMECHANGED | win.sys.SWP_NOACTIVATE
+    // 배율이 다른 모니터로 가면 Windows가 크기를 바꾼다. 원래 크기로 되돌린다.
+    for _ in 0..2u64 {
+        win.com.must(win.sys.Win.set_window_pos(hwnd, 0, at.x, at.y, at.width, at.height, flags))?
+    }
+    hwnd
+}
+
+/// 창 뒤의 화면을 뜬다. 바뀐 것이 없으면 거짓.
+fn Home.look(mut h: Home) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+    let .Some(area) = win.window.client_area(h.hwnd) else { return false }
+    if h.exposed {
+        let _ = try win.layered.hide_from_capture(h.hwnd)
+        h.exposed = false
+        // 숨긴 것이 화면에 반영된 다음에 떠야 우리 창이 안 들어간다.
+        for _ in 0..2u64 { let _ = win.sys.Win.dwm_flush() }
+    }
+    let lens = std.mem.take(mut h.lens)
+    let .Some(l) = move lens else { return false }
+    let back = std.mem.take(mut h.back)
+    let changed = false
+    if move back is .Some(b) {
+        if l.fits((area.width, area.height)) {
+            if (try b.grab(area)) is .Ok(_) {
+                let count = b.width.to_u64() * b.height.to_u64()
+                if h.from.len() < count { h.from = Vec.filled(count, 0) }
+                app.hoops.Rows.read(mut h.from, win.sys.raw(b.bits), count * 4)
+                changed = l.look(h.from.view_of()[0..count])
+            }
+        }
+        h.back = .Some(b)
+    }
+    h.lens = .Some(l)
+    changed
+}
+
+/// 곧 다시 그린다. 여러 번 불러도 한 번만 그린다.
+fn Home.redraw(mut h: Home) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if h.hwnd == 0 || h.dirty { return }
+    h.dirty = true
+    let _ = win.sys.Win.post_message(h.hwnd, WM_DRAW, 0, 0)
+}
+
+/// 유리 위에 글과 단추를 얹어 창에 올린다.
+fn Home.show(mut h: Home) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+    let .Some(area) = win.window.client_area(h.hwnd) else { return }
+    let .Some(layer) = h.layer else { return }
+    // 그리는 사이에 크기가 바뀌었으면 곧 새 크기로 다시 그린다.
+    if layer.width != area.width || layer.height != area.height { return }
+    if h.lens is .Some(lens) {
+        if h.done is .Some(done) {
+            if done.width == layer.width && done.height == layer.height && lens.fits((area.width, area.height)) {
+                let wide = layer.width.to_u64()
+                if h.from.len() < wide { h.from = Vec.filled(wide, 0) }
+                if h.to.len() != wide { h.to = Vec.filled(wide, 0) }
+                win.gdi.flush()
+                for y in 0..layer.height.to_u64() {
+                    let skip = y * wide * 4
+                    app.hoops.Rows.read(mut h.from, win.sys.raw(layer.bits + skip), wide * 4)
+                    lens.row(y, h.from, mut h.to)
+                    app.hoops.Rows.write(win.sys.raw(done.bits + skip), h.to, wide * 4)
+                }
+                let _ = try win.layered.show(h.hwnd, done, area.x, area.y)
+                return
+            }
+        }
+    }
+    let _ = try win.layered.show(h.hwnd, layer, area.x, area.y)
+}
+
+fn close_canvas(move c: Option<win.gdi.Canvas>) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if move c is .Some(old) { win.gdi.Canvas.close(move old) }
+}
+
+/// 크기가 바뀐 그림판과 유리를 버린다.
+fn Home.drop_boards(mut h: Home) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    close_canvas(std.mem.take(mut h.layer))
+    close_canvas(std.mem.take(mut h.back))
+    close_canvas(std.mem.take(mut h.done))
+    h.lens = .None
+}
+
+fn App.open_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+    if a.home.hwnd != 0 {
+        let _ = win.sys.Win.show_window(a.home.hwnd, win.sys.SW_RESTORE)
+        let _ = win.sys.Win.set_foreground_window(a.home.hwnd)
+        return
+    }
+    let .Ok(hwnd) = try create_home(a.state.settings.window, a.cell) else { return }
+    a.home.hwnd = hwnd
+    a.home.solid = (try win.layered.hide_from_capture(hwnd)) is .Err(_)
+    a.home.showing = a.showing()
+    a.pin_home()
+    a.paint_home()
+    let _ = win.sys.Win.show_window(hwnd, win.sys.SW_SHOW)
+    let _ = win.sys.Win.set_foreground_window(hwnd)
+    let _ = win.sys.Win.set_timer(hwnd, LOOK, SOON, 0)
+}
+
+fn App.showing(a: App) -> (app.ui.Page, Option<u64>, bool) { (a.state.page, a.state.looking, a.state.reading) }
+
+/// 본 창을 다른 창보다 항상 위에 두거나, 보통 창처럼 둔다.
+fn App.pin_home(a: App) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if a.home.hwnd == 0 { return }
+    let after = if a.state.settings.pinned { win.sys.HWND_TOPMOST } else { win.sys.HWND_NOTOPMOST }
+    let flags = win.sys.SWP_NOMOVE | win.sys.SWP_NOSIZE | win.sys.SWP_NOACTIVATE
+    let _ = win.sys.Win.set_window_pos(a.home.hwnd, after, 0, 0, 0, 0, flags)
+}
+
+/// 본 창의 자리와 크기를 적어 둔다. 프로그램이 갑자기 꺼져도 남게 때때로 부른다.
+fn App.remember_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+    let hwnd = a.home.hwnd
+    // 최소화한 창은 화면 밖에 있는 것으로 나온다.
+    if hwnd == 0 || win.sys.Win.is_iconic(hwnd) != 0 { return }
+    let r: win.sys.Rect = std.Default.default()
+    if win.sys.Win.get_window_rect(hwnd, mut r) == 0 { return }
+    let now: Option<vision.frame.Area> = .Some(vision.frame.Area.new(r.left, r.top, r.right - r.left, r.bottom - r.top))
+    if a.state.settings.window != now { a.state.change_settings { mut s => s.window = now } }
+}
+
+fn App.close_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+    a.remember_home()
+    if a.home.hwnd != 0 {
+        a.home.drop_boards()
+        let reader = std.mem.take(mut a.home.reader)
+        if move reader is .Some(r) {
+            if a.take_painter() is .Some(pen) {
+                app.reader.Reader.close(move r, mut pen)
+                a.painter = .Some(pen)
+            }
+        }
+        let _ = win.sys.Win.destroy_window(a.home.hwnd)
+        a.home = Home.closed()
+    }
+    a.state.capturing = false
+    a.state.looking = .None
+    a.state.zoom = .None
+    a.listen_hotkey()
+    if a.game.is_none() { a.drop_painter() }
+}
+
+fn App.paint_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+    let hwnd = a.home.hwnd
+    if hwnd == 0 { return }
+    a.home.dirty = false
+    if win.sys.Win.is_iconic(hwnd) != 0 { return }
+    let (cw, ch) = client_size(hwnd)
+    let w = std.num.max(cw, 1)
+    let height = std.num.max(ch, 1)
+    let s = scale_of(hwnd)
+    let size = (w.to_f32() / s, height.to_f32() / s)
+    let showing = a.showing()
+    if a.home.showing != showing {
+        a.home.showing = showing
+        a.home.scroll = 0.0
+    }
+    let fits = if a.home.layer is .Some(c) { c.width == w && c.height == height } else { false }
+    if !fits {
+        a.home.drop_boards()
+        a.home.layer = (try win.gdi.Canvas.new(w, height)).ok()
+        if !a.home.solid {
+            // 새 크기로 뒤를 본다.
+            let few = app.lens.small((w, height))
+            a.home.back = (try win.gdi.Canvas.new(few.0, few.1)).ok()
+            a.home.done = (try win.gdi.Canvas.new(w, height)).ok()
+            let panes: Vec<app.lens.Pane> = []
+            for r in app.home.panes(size) {
+                panes.push(app.lens.Pane {
+                    area: win.paint.Rect.new(r.x * s, r.y * s, r.w * s, r.h * s),
+                    radius: app.home.RADIUS * s,
+                })
+            }
+            a.home.lens = .Some(app.lens.Lens.new((w, height), s, panes))
+            a.home.wait = SOON
+            let _ = a.home.look()
+            let _ = win.sys.Win.set_timer(hwnd, LOOK, SOON, 0)
+        }
+    }
+    if a.take_painter() is .Some(pen) {
+        // 내용이 줄어 스크롤이 남으면 줄여서 한 번 더 그린다.
+        for _ in 0..2u64 {
+            a.draw_home(mut pen, size, s)
+            let deepest = app.home.deepest(size, a.home.tall)
+            if a.home.scroll <= deepest { break }
+            a.home.scroll = deepest
+        }
+        a.painter = .Some(pen)
+    }
+    a.home.show()
+}
+
+fn App.draw_home(mut a: App, mut pen: win.paint.Painter, size: (f32, f32), s: f32) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+    let .Some(layer) = a.home.layer else { return }
+    if (try pen.begin(layer, s)) is .Err(_) { return }
+    let ui = app.ui.Ui.new(move pen, a.state.supply.source, a.home.mouse)
+    ui.focus = a.home.focus
+    ui.reader = std.mem.take(mut a.home.reader)
+    app.home.paint(mut ui, a.state, size, a.home.scroll, a.home.solid)
+    let left = app.ui.Ui.finish(move ui)
+    a.home.tall = left.tall
+    a.home.hot = left.hot
+    a.home.reader = left.reader
+    pen = left.pen
+    let _ = try pen.end()
+}
+
+/// 창 뒤를 다시 본다. `moved`면 바로, 아니면 타이머가 부른 것이다.
+fn App.refresh_home(mut a: App, moved: bool) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+    let hwnd = a.home.hwnd
+    if hwnd == 0 || a.home.solid || a.home.lens.is_none() { return }
+    let still = a.options.visible || a.state.settings.capture
+    if still && !moved {
+        // 다 옮겼다. 이제 스크린샷에 나와도 된다.
+        a.home.exposed = (try win.layered.show_in_capture(hwnd)) is .Ok(_)
+        let _ = win.sys.Win.kill_timer(hwnd, LOOK)
+        return
+    }
+    let changed = a.home.look()
+    if changed { a.home.show() }
+    let front = win.sys.Win.get_foreground_window() == hwnd
+    a.home.wait = if !front {
+        2 * LATER
+    } else if changed {
+        SOON
+    } else {
+        std.num.min(a.home.wait * 2, LATER)
+    }
+    if a.playing() {
+        // 게임하는 동안에는 본 창에 아무것도 쓰지 않는다.
+        let _ = win.sys.Win.kill_timer(hwnd, LOOK)
+    } else {
+        let _ = win.sys.Win.set_timer(hwnd, LOOK, a.home.wait, 0)
+    }
+}
+
+/// 본 창의 마우스와 글쇠. 처리했으면 참.
+fn App.home_input(mut a: App, message: u32, wparam: u64, lparam: i64) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+    let hwnd = a.home.hwnd
+    if hwnd == 0 { return false }
+    if message == win.sys.WM_KEYDOWN || message == win.sys.WM_SYSKEYDOWN { return a.home_key(wparam.to_u16().to_i32()) }
+    let s = scale_of(hwnd)
+    let here = (low(lparam).to_f32() / s, high(lparam).to_f32() / s)
+    let act: Option<app.ui.Act> = .None
+    if message == win.sys.WM_MOUSEMOVE {
+        if a.home.mouse.is_none() { watch_leaving(hwnd) }
+        // 눌리는 곳 사이를 움직이거나, 설명이 뜨는 그림 위를 지날 때만 다시 그린다.
+        let before = spot(a.home.hot, a.home.mouse)
+        let explains = a.state.page == app.ui.Page.Run || a.state.looking.is_some()
+        a.home.mouse = .Some(here)
+        a.home.focus = .None
+        if !explains && before == spot(a.home.hot, .Some(here)) { return true }
+    } else if message == win.sys.WM_MOUSELEAVE {
+        a.home.mouse = .None
+    } else if message == win.sys.WM_LBUTTONDOWN {
+        a.home.pressed = app.ui.Ui.hit(a.home.hot, here)
+    } else if message == win.sys.WM_LBUTTONUP {
+        let up = app.ui.Ui.hit(a.home.hot, here)
+        if up.is_some() && up == a.home.pressed { act = up }
+        a.home.pressed = .None
+    } else if message == win.sys.WM_MOUSEWHEEL {
+        if a.state.zoom.is_some() { return true }
+        let (w, height) = client_size(hwnd)
+        let turned = high(wparam.to_i64()).to_f32() / win.sys.WHEEL_DELTA.to_f32()
+        let deepest = app.home.deepest((w.to_f32() / s, height.to_f32() / s), a.home.tall)
+        a.home.scroll = std.f32.clamp(a.home.scroll - turned * 84.0, 0.0, deepest)
+    } else {
+        return false
+    }
+    if act is .Some(todo) { a.perform(todo) } else { a.home.redraw() }
+    true
+}
+
+fn is_down(key: i32) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } { win.sys.Win.get_key_state(key) < 0 }
+
+fn App.home_key(mut a: App, key: i32) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+    if a.state.capturing {
+        if key != win.sys.VK_ESCAPE {
+            let mods: u32 = 0
+            if is_down(win.sys.VK_CONTROL) { mods |= app.settings.MOD_CONTROL }
+            if is_down(win.sys.VK_MENU) { mods |= app.settings.MOD_ALT }
+            if is_down(win.sys.VK_SHIFT) { mods |= app.settings.MOD_SHIFT }
+            let hotkey = app.settings.Hotkey { mods, key: key.to_u32() }
+            if !hotkey.usable() { return true }
+            a.state.change_settings { mut s => s.hotkey = hotkey }
+        }
+        a.state.capturing = false
+        a.listen_hotkey()
+        a.draw()
+        return true
+    }
+    let count = a.home.hot.len()
+    if key == win.sys.VK_TAB && count > 0 {
+        let step: u64 = if is_down(win.sys.VK_SHIFT) { count - 1 } else { 1 }
+        a.home.focus = .Some(if a.home.focus is .Some(f) { (f + step) % count } else { 0 })
+    } else if key == win.sys.VK_RETURN || key == win.sys.VK_SPACE {
+        if a.home.focus is .Some(f) {
+            if f < count {
+                let act = a.home.hot[f].1
+                a.perform(act)
+                return true
+            }
+        }
+    } else if key == win.sys.VK_ESCAPE {
+        if a.state.zoom.is_some() {
+            a.perform(.Unzoom)
+        } else if a.state.looking.is_some() {
+            a.perform(.Page(.Guides))
+        }
+        // 앱까지 꺼질 수 있어 Esc로는 창을 닫지 않는다.
+        return true
+    } else {
+        return false
+    }
+    a.draw()
+    true
+}
+
+// 창 함수
+
+/// 창에 적어 둔 상자에서 앱을 꺼낸다. 이미 꺼내 쓰는 중이면 `None`.
+fn borrow(hwnd: u64) -> Option<App> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let cell = win.sys.Win.get_window_long_ptr(hwnd, GWLP_USERDATA).to_u64()
+    if cell == 0 { return .None }
+    std.hot.try_box_take<App>(cell)
+}
+
+fn give_back(move a: App) { std.hot.box_put<App>(a.cell, move a) }
+
+/// 다른 창이 앞으로 나왔다. 어느 창인지는 그때 다시 본다.
+@c_fn("mephistopheles_front")
+pub fn on_front(_hook: u64, _event: u32, _hwnd: u64, _object: i32, _child: i32, _thread: u32, _time: u32) {
+    provide { std.Unsafe, win.sys.Win, win.com.Com } {
+        let main = win.sys.Win.find_window(win.sys.wide(CLASS), 0)
+        if main != 0 { let _ = win.sys.Win.post_message(main, WM_FRONT, 0, 0) }
+    }
+}
+
+@c_fn("mephistopheles_main")
+pub fn main_window(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.SystemFs } {
+        on_main(hwnd, message, wparam, lparam)
+    }
+}
+
+fn on_main(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+    if message == WM_TRAY {
+        // 메뉴가 떠 있는 동안 다른 메시지도 돌아야 해서 앱을 꺼내지 않고 띄운다.
+        if app.tray.clicked(hwnd, lparam) is .Some(act) {
+            if borrow(hwnd) is .Some(a) {
+                a.perform(act)
+                give_back(move a)
+            }
+        }
+        return 0
+    }
+    let ours = message == WM_FRONT || message == WM_OPEN || message == win.sys.WM_HOTKEY || message == win.sys.WM_TIMER
+    if !ours {
+        // 0xC000부터는 이름으로 등록한 메시지다. 탐색기가 다시 켜지면 아이콘을 다시 단다.
+        if message >= 0xC000 && message == win.sys.Win.register_window_message(win.sys.wide("TaskbarCreated")) {
+            if borrow(hwnd) is .Some(a) {
+                a.tray.show()
+                give_back(move a)
+            }
+        }
+        return win.sys.Win.def_window_proc(hwnd, message, wparam, lparam)
+    }
+    let once = message == win.sys.WM_TIMER && (wparam == QUIET || wparam == NOTICE)
+    if once { let _ = win.sys.Win.kill_timer(hwnd, wparam) }
+    let held = borrow(hwnd)
+    let .Some(a) = move held else { return 0 }
+    if message == WM_FRONT {
+        a.front()
+        a.refresh_home(true)
+    } else if message == WM_OPEN {
+        a.open_home()
+    } else if message == win.sys.WM_HOTKEY {
+        a.hotkey()
+    } else if wparam == CHECK {
+        a.remember_home()
+        a.front()
+    } else if wparam == SPIN {
+        // 다른 창을 쓰는 동안에는 멈춘다.
+        if a.playing() { let _ = a.turn_hoops() }
+    } else if once {
+        if wparam == QUIET { a.quiet = true } else { a.state.notice = .None }
+        a.draw()
+    }
+    give_back(move a)
+    0
+}
+
+@c_fn("mephistopheles_overlay")
+pub fn overlay_window(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.SystemFs } {
+        on_overlay(hwnd, message, wparam, lparam)
+    }
+}
+
+fn on_overlay(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+    // 눌러도 게임이 앞에 남는다.
+    if message == win.sys.WM_MOUSEACTIVATE { return win.sys.MA_NOACTIVATE }
+    let mouse = message == win.sys.WM_MOUSEMOVE || message == win.sys.WM_LBUTTONDOWN
+        || message == win.sys.WM_LBUTTONUP || message == win.sys.WM_MOUSELEAVE
+    if mouse {
+        if borrow(hwnd) is .Some(a) {
+            a.band_mouse(message, lparam)
+            give_back(move a)
+            return 0
+        }
+    }
+    win.sys.Win.def_window_proc(hwnd, message, wparam, lparam)
+}
+
+@c_fn("mephistopheles_home")
+pub fn home_window(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.SystemFs } {
+        on_home(hwnd, message, wparam, lparam)
+    }
+}
+
+fn on_home(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+    // 테두리와 제목 표시줄이 없다. 창 전체가 우리 그림이다.
+    if (message == win.sys.WM_NCCALCSIZE && wparam != 0) || message == win.sys.WM_NCPAINT { return 0 }
+    // -1이면 Windows가 켜지고 꺼진 제목 표시줄을 그리지 않는다.
+    if message == win.sys.WM_NCACTIVATE { return win.sys.Win.def_window_proc(hwnd, message, wparam, -1) }
+    if message == win.sys.WM_ERASEBKGND { return 1 }
+    if message == win.sys.WM_NCHITTEST { return touched(hwnd, lparam) }
+    if message == win.sys.WM_GETMINMAXINFO {
+        let s = scale_of(hwnd)
+        // `ptMinTrackSize`는 네 번째 점이다.
+        let least = std.ffi.MutPtr.from_raw<i32>(lparam.to_u64() + 24)
+        least.write_at(0, (app.home.SMALLEST.0 * s).to_i32())
+        least.write_at(1, (app.home.SMALLEST.1 * s).to_i32())
+        return 0
+    }
+    if message == win.sys.WM_DPICHANGED {
+        let r = std.ffi.Ptr.from_raw<i32>(lparam.to_u64())
+        let left = r.read_at(0)
+        let top = r.read_at(1)
+        let flags = win.sys.SWP_NOZORDER | win.sys.SWP_NOACTIVATE
+        let _ = win.sys.Win.set_window_pos(hwnd, 0, left, top, r.read_at(2) - left, r.read_at(3) - top, flags)
+        return 0
+    }
+    let input = message == win.sys.WM_MOUSEMOVE || message == win.sys.WM_MOUSELEAVE
+        || message == win.sys.WM_LBUTTONDOWN || message == win.sys.WM_LBUTTONUP
+        || message == win.sys.WM_MOUSEWHEEL || message == win.sys.WM_KEYDOWN || message == win.sys.WM_SYSKEYDOWN
+    let own = message == WM_DRAW || message == win.sys.WM_TIMER || message == win.sys.WM_CLOSE
+    let moving = message == win.sys.WM_SIZE || message == win.sys.WM_MOVE
+    if input || own || moving {
+        let handled = own
+        if borrow(hwnd) is .Some(a) {
+            if input {
+                handled = a.home_input(message, wparam, lparam)
+            } else if message == WM_DRAW {
+                a.paint_home()
+            } else if message == win.sys.WM_TIMER {
+                a.refresh_home(false)
+            } else if message == win.sys.WM_CLOSE {
+                a.perform(.Close)
+            } else if message == win.sys.WM_SIZE {
+                a.home.redraw()
+            } else {
+                a.refresh_home(true)
+            }
+            give_back(move a)
+        }
+        if handled { return 0 }
+    }
+    win.sys.Win.def_window_proc(hwnd, message, wparam, lparam)
+}
+
+/// 마우스가 창의 어디에 있는지. 뚫린 곳은 여기까지 오지 않는다.
+fn touched(hwnd: u64, lparam: i64) -> i64 needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let at = win.sys.Point { x: low(lparam), y: high(lparam) }
+    let _ = win.sys.Win.screen_to_client(hwnd, mut at)
+    let s = scale_of(hwnd)
+    let here = (at.x.to_f32() / s, at.y.to_f32() / s)
+    let (w, h) = client_size(hwnd)
+    let edge = grip(here, (w.to_f32() / s, h.to_f32() / s))
+    if edge != 0 { return edge }
+    if here.1 >= app.home.CAPTION { return win.sys.HTCLIENT }
+    let button = false
+    if borrow(hwnd) is .Some(a) {
+        button = app.ui.Ui.hit(a.home.hot, here).is_some()
+        give_back(move a)
+    }
+    if button { win.sys.HTCLIENT } else { win.sys.HTCAPTION }
+}
+
+/// 잡아서 창 크기를 바꾸는 가장자리. 아니면 0.
+pub fn grip(at: (f32, f32), size: (f32, f32)) -> i64 {
+    let (x, y) = at
+    let (w, h) = size
+    let left = x < CORNER
+    let right = x >= w - CORNER
+    let top = y < CORNER
+    let bottom = y >= h - CORNER
+    let near = x < EDGE || y < EDGE || x >= w - EDGE || y >= h - EDGE
+    if !near && !((left || right) && (top || bottom)) { return 0 }
+    if left && top {
+        win.sys.HTTOPLEFT
+    } else if right && top {
+        win.sys.HTTOPRIGHT
+    } else if left && bottom {
+        win.sys.HTBOTTOMLEFT
+    } else if right && bottom {
+        win.sys.HTBOTTOMRIGHT
+    } else if left {
+        win.sys.HTLEFT
+    } else if right {
+        win.sys.HTRIGHT
+    } else if top {
+        win.sys.HTTOP
+    } else {
+        win.sys.HTBOTTOM
+    }
+}

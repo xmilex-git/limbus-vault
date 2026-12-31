@@ -1,0 +1,245 @@
+/// 제목을 보고 화면 종류와 층을 정한다.
+namespace vision.screen
+
+/// 제목이 나오는 자리. 자리마다 따로 읽어야 옆의 큰 숫자나 무늬에 방해받지 않는다.
+@derive(Copy)
+priv struct Place {
+    area: vision.frame.Area,
+    /// 창 맨 위에 붙는 자리인지. 아니면 가운데에 붙는다.
+    pinned: bool = false,
+    ink: Ink = .Bright,
+    zoom: f32,
+    /// 여기 나올 수 있는 제목. `TITLES[from..to]`.
+    from: u64,
+    to: u64,
+}
+
+priv const TITLES: [(str, Kind); 19] = [
+    // 0..6: 가운데 제목.
+    ("E.G.O 기프트 합성", .Fuse),
+    ("E.G.O 기프트 강화", .Upgrade),
+    ("E.G.O 기프트 판매", .Sell),
+    ("E.G.O 기프트", .GiftList),
+    ("층 테마팩 선택", .Packs),
+    ("층 선택", .Packs),
+    // 6..9
+    ("전투 보상 카드 선택", .BattleReward),
+    ("상점 - 키워드 새로고침", .Keyword),
+    ("층 테마팩 관측", .PackObserve),
+    // 9, 10
+    ("스킬 교체", .SkillSwap),
+    ("E.G.O 기프트를 획득했습니다", .Acquired),
+    // 11..13
+    ("E.G.O 기프트 구매", .Buy),
+    ("층 테마팩 관측", .PackObserve),
+    // 13부터는 하나씩.
+    ("특별한 상점 등장 확률", .Shop),
+    ("선택지", .Event),
+    ("선택한 E.G.O 기프트", .StartKeyword),
+    ("SIN COST", .Formation),
+    ("E.G.O 기프트 관측", .Observe),
+    ("층 탐사 중", .Map),
+]
+
+priv const PLACES: [Place; 17] = [
+    // 가운데 제목은 바탕 무늬 때문에 끝 글자가 잘 깨진다. 크기를 바꿔 세 번 읽고 가장 잘 맞는 것을 쓴다.
+    Place { area: vision.frame.Area.new(960, 140, 660, 116), zoom: 0.7, from: 0, to: 6 },
+    Place { area: vision.frame.Area.new(980, 150, 640, 100), zoom: 1.0, from: 0, to: 6 },
+    Place { area: vision.frame.Area.new(900, 130, 780, 130), zoom: 0.5, from: 0, to: 6 },
+    Place { area: vision.frame.Area.new(740, 150, 680, 104), zoom: 0.8, from: 6, to: 9 },
+    Place { area: vision.frame.Area.new(440, 200, 700, 80), zoom: 0.8, from: 9, to: 10 },
+    Place { area: vision.frame.Area.new(440, 285, 1220, 90), zoom: 0.7, from: 10, to: 11 },
+    Place { area: vision.frame.Area.new(860, 266, 480, 70), zoom: 0.9, from: 11, to: 13 },
+    Place { area: vision.frame.Area.new(640, 185, 380, 72), zoom: 0.8, from: 12, to: 13 },
+    Place { area: vision.frame.Area.new(1310, 246, 350, 44), zoom: 1.2, from: 13, to: 14 },
+    Place { area: vision.frame.Area.new(1390, 172, 260, 100), ink: .Blue, zoom: 0.8, from: 14, to: 15 },
+    Place { area: vision.frame.Area.new(1405, 180, 220, 80), ink: .Blue, zoom: 1.2, from: 14, to: 15 },
+    Place { area: vision.frame.Area.new(1350, 165, 340, 110), ink: .Blue, zoom: 0.55, from: 14, to: 15 },
+    Place { area: vision.frame.Area.new(1560, 245, 440, 84), zoom: 0.8, from: 15, to: 16 },
+    Place { area: vision.frame.Area.new(2140, 206, 150, 52), zoom: 1.2, from: 16, to: 17 },
+    Place { area: vision.frame.Area.new(280, 40, 440, 100), zoom: 0.8, from: 17, to: 18 },
+    // 와이드 화면에서는 이 제목만 창 맨 위에 붙는다.
+    Place { area: vision.frame.Area.new(280, 40, 440, 100), pinned: true, zoom: 0.8, from: 17, to: 18 },
+    Place { area: vision.frame.Area.new(70, 160, 340, 90), pinned: true, ink: .Red, zoom: 0.8, from: 18, to: 19 },
+]
+
+/// 합성·강화·판매 화면의 아래쪽 단추. 제목 끝이 안 읽혔을 때 이걸로 가린다.
+priv const BUTTON: vision.frame.Area = vision.frame.Area.new(1470, 1096, 260, 80)
+
+/// 카드마다 위에 붙은 작은 글씨가 있는 줄.
+priv const CARD_LABELS: vision.frame.Area = vision.frame.Area.new(440, 262, 1880, 50)
+
+/// 제목이 `kind`인 자리들.
+priv fn places_of(kind: Kind) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for i in 0..PLACES.len() {
+        let place = PLACES[i]
+        for t in place.from..place.to {
+            if TITLES[t].1 == kind {
+                out.push(place)
+                break
+            }
+        }
+    }
+    out
+}
+
+/// 층 번호가 제목에 적힌 화면.
+priv fn has_floor(kind: Kind) -> bool { kind is .Packs | .PackObserve | .Map }
+
+/// 제목 자리들을 읽어 화면 종류와 층을 정한다. 둘 이상 맞으면 위에 뜬 창이 이긴다.
+priv fn classify(look: Look, mut desk: Desk) -> (Kind, Option<u8>) needs { Ocr } {
+    let .Some(kind) = kind_by_title(look) else { return classify_by_reading(look, mut desk) }
+    if !has_floor(kind) { return (kind, .None) }
+    let scale = look.layout.scale
+    let places = places_of(kind)
+    let cells: Vec<Cell> = []
+    for p in places { cells.push(Cell { area: spot(look, p), zoom: p.zoom, ink: p.ink }) }
+    let floor: Option<u8> = .None
+    let texts = read_sheet(look.frame, scale, mut desk, cells)
+    for t in texts {
+        floor = floor_of(t)
+        if floor.is_some() { break }
+    }
+    if kind == Kind.Packs && floor.is_none() && look.layout.top < 0.0 {
+        // 제목 위가 잘리면 "층"이 "송"이나 "용"으로 읽힌다. 숫자는 그대로다.
+        let place = spot(look, places[0])
+        let half = vision.frame.Area { width: place.width / 2, ..place }
+        let zooms: [f32; 4] = [0.5, 0.7, 0.8, 1.0]
+        cells.clear()
+        for zoom in zooms { cells.push(Cell { area: half, zoom, ink: .Bright }) }
+        let again = read_sheet(look.frame, scale, mut desk, cells)
+        floor = leading_floor(again)
+    }
+    if kind == Kind.Map && floor.is_none() { floor = map_floor(look, mut desk) }
+    (kind, floor)
+}
+
+/// 지도 글자는 비쳐 보여서 뒤 그림에 따라 읽히는 크기가 다르다. 크기를 바꿔 다시 읽는다.
+priv fn map_floor(look: Look, mut desk: Desk) -> Option<u8> needs { Ocr } {
+    let area = spot(look, places_of(.Map)[0])
+    let zooms: [f32; 4] = [1.3, 2.0, 0.6, 1.0]
+    for zoom in zooms {
+        let floor = floor_of(read_spot(look, mut desk, area, zoom, .Red))
+        if floor.is_some() { return floor }
+    }
+    .None
+}
+
+/// 제목 무늬만으로 본 화면 종류.
+priv fn kind_by_title(look: Look) -> Option<Kind> {
+    match look.known.titles.find(look.frame, look.layout) {
+        .Nothing => .Some(.Other),
+        // 확인 창이 뜨면 뒤 화면의 제목은 그대로 보이지만 어두워진다.
+        .Sure(kind) => if is_behind(look, kind) { .Some(.Other) } else { .Some(kind) },
+        .Unclear => .None,
+    }
+}
+
+priv fn is_behind(look: Look, kind: Kind) -> bool {
+    if kind == Kind.Map { return false }
+    let places = places_of(kind)
+    for p in places {
+        if spot(look, p).height > 0 { return is_dimmed(look, p) }
+    }
+    false
+}
+
+/// 제목 자리의 창 픽셀.
+priv fn spot(look: Look, place: Place) -> vision.frame.Area {
+    let area = look.layout.area(place.area)
+    if place.pinned {
+        area.y -= look.layout.top.round().to_i32()
+    } else if look.layout.top < 0.0 {
+        // 와이드 화면 위쪽의 까만 띠가 끼면 글자가 안 읽힌다.
+        let dark = std.num.max(vision.title.dark_above(look.frame, area), area.y)
+        area.height -= dark - area.y
+        area.y = dark
+    }
+    area
+}
+
+priv fn is_dimmed(look: Look, place: Place) -> bool {
+    // 와이드 화면에서는 제목이 맨 위로 밀려 가장자리의 어둠에 물든다. 합성창이 118, 그 위에 창이 뜨면 60이다.
+    let least: u8 = if look.layout.top < 0.0 { 90 } else { 120 }
+    brightness(look.frame, spot(look, place)) < least
+}
+
+priv fn classify_by_reading(look: Look, mut desk: Desk) -> (Kind, Option<u8>) needs { Ocr } {
+    let cells: Vec<Cell> = []
+    for i in 0..PLACES.len() {
+        let p = PLACES[i]
+        cells.push(Cell { area: spot(look, p), zoom: p.zoom, ink: p.ink })
+    }
+    let button = cells.len()
+    cells.push(Cell { area: look.layout.area(BUTTON), zoom: 0.9, ink: .Bright })
+    cells.push(Cell { area: look.layout.area(CARD_LABELS), zoom: 1.2, ink: .Bright })
+    cells.push(Cell { area: look.layout.area(CARD_LABELS), zoom: 0.8, ink: .Bright })
+    let texts = read_sheet(look.frame, look.layout.scale, mut desk, cells)
+    let best = Kind.Other
+    let best_score: f32 = 0.0
+    let best_at: u64 = 0
+    for i in 0..PLACES.len() {
+        let place = PLACES[i]
+        // 이 글꼴의 E와 O는 자주 "티"와 "0"으로 읽힌다.
+        let fixed = texts[i].replace("티I", "테").replace("티l", "테").replace("티G", "EG").replace("0", "O")
+        let (kind, score, long) = title_in(place, guide.names.Key.new(fixed))
+        let has_number = floor_of(texts[i]).is_some()
+        let enough: f32 = if kind == Kind.Map && has_number {
+            // 지도 글자는 흐려서 층 번호만 읽히면 된다.
+            0.0
+        } else if kind == Kind.Packs && !has_number {
+            2.0
+        } else if long < 12 {
+            0.72
+        } else {
+            0.64
+        }
+        if score < enough { continue }
+        // 상점과 편성 위에 확인 창이 뜨면 제목은 그대로 보이지만 어두워진다.
+        if kind != Kind.Map && is_dimmed(look, place) { continue }
+        // 지도 위에 창이 뜨면 창이 이긴다.
+        if score > best_score + 0.05 || best == Kind.Other {
+            best = kind
+            best_score = score
+            best_at = i
+        }
+    }
+    if best == Kind.GiftList {
+        let read = guide.names.Key.new(texts[button])
+        let buttons: [(str, Kind); 3] = [("합성", .Fuse), ("강화", .Upgrade), ("판매", .Sell)]
+        for i in 0..buttons.len() {
+            if guide.names.contained(guide.names.Key.new(buttons[i].0), read) > 0.8 { best = buttons[i].1 }
+        }
+    }
+    if best == Kind.Other {
+        let label = guide.names.Key.new("획득 E.G.O 기프트")
+        for i in (button + 1)..texts.len() {
+            if guide.names.contained(label, guide.names.Key.new(texts[i])) > 0.65 {
+                best = .Cards
+                break
+            }
+        }
+    }
+    let floor: Option<u8> = if has_floor(best) { floor_of(texts[best_at]) } else { .None }
+    if best == Kind.Map && floor.is_none() { floor = map_floor(look, mut desk) }
+    (best, floor)
+}
+
+/// 한 자리에서는 들어맞는 제목 중 가장 긴 것을 고른다. "E.G.O 기프트"는 "합성"에도 들어 있다.
+/// 화면 종류, 들어맞는 정도, 제목의 길이를 준다.
+priv fn title_in(place: Place, read: guide.names.Key) -> (Kind, f32, u64) {
+    let best = (Kind.Other, 0.0f32, 0u64)
+    let top: f32 = -1.0
+    for t in place.from..place.to {
+        let title = guide.names.Key.new(TITLES[t].0)
+        let score = guide.names.contained(title, read)
+        let value = score + 0.035 * title.len().to_f32()
+        // 같으면 뒤의 것.
+        if value >= top {
+            top = value
+            best = (TITLES[t].1, score, title.len())
+        }
+    }
+    best
+}

@@ -1,0 +1,97 @@
+namespace app.lens
+
+priv fn whole(w: i32, h: i32) -> Vec<Pane> {
+    [Pane { area: win.paint.Rect.new(0.0, 0.0, w.to_f32(), h.to_f32()), radius: 0.0 }]
+}
+
+priv fn looked(mut l: Lens, w: i32, h: i32, colour: u32) -> bool {
+    let (sw, sh) = small((w, h))
+    let back: Vec<u32> = Vec.filled(sw.to_u64() * sh.to_u64(), colour)
+    l.look(back)
+}
+
+test "outside the panes is a hole and corners are soft" {
+    let panes: Vec<Pane> = [Pane { area: win.paint.Rect.new(10.0, 0.0, 30.0, 20.0), radius: 8.0 }]
+    let l = Lens.new((40, 20), 0.5, panes)
+    let _ = looked(mut l, 40, 20, 0x005A_5A5A)
+    let over: Vec<u32> = Vec.filled(40, 0)
+    let out: Vec<u32> = Vec.filled(40, 7)
+    l.row(10, over, mut out)
+    assert out[5] >> 24 == 0
+    assert out[25] >> 24 == 255
+    l.row(0, over, mut out)
+    assert out[10] >> 24 == 0
+    l.row(2, over, mut out)
+    let soft = out[12] >> 24
+    assert soft > 0 && soft < 255
+}
+
+test "a flat screen stays flat away from the edges" {
+    let l = Lens.new((61, 61), 0.5, whole(61, 61))
+    assert looked(mut l, 61, 61, 0x00C8_C8C8)
+    assert !looked(mut l, 61, 61, 0x00C8_C8C8)
+    let over: Vec<u32> = Vec.filled(61, 0)
+    let out: Vec<u32> = Vec.filled(61, 0)
+    l.row(30, over, mut out)
+    let want = tone(200).to_i32()
+    let got = (out[30] & 255).to_i32()
+    assert (got - want).abs() <= 2
+}
+
+test "solid drawing hides the glass" {
+    let l = Lens.new((40, 40), 0.5, whole(40, 40))
+    let _ = looked(mut l, 40, 40, 0x00FF_FFFF)
+    let over: Vec<u32> = Vec.filled(40, 0xFF03_0201)
+    let out: Vec<u32> = Vec.filled(40, 0)
+    l.row(20, over, mut out)
+    assert out[20] == 0xFF03_0201
+}
+
+test "edges look inward and the middle does not bend" {
+    let p = Pane { area: win.paint.Rect.new(10.0, 10.0, 100.0, 60.0), radius: 12.0 }
+    let .Some(left) = bend(p, 10.5, 40.0, 1.0) else { fail std.NotFound {} }
+    assert left.dx > 16 && left.dy == 0
+    let .Some(bottom) = bend(p, 60.0, 69.5, 1.0) else { fail std.NotFound {} }
+    assert bottom.dy < -16 && bottom.dx == 0
+    let .Some(middle) = bend(p, 60.0, 40.0, 1.0) else { fail std.NotFound {} }
+    assert middle.dx == 0 && middle.dy == 0 && middle.clear == 0
+    assert bend(p, 10.5, 10.5, 1.0) is .None
+}
+
+test "white text stays readable on white" {
+    for v in 1..256i32 {
+        assert tone(v) >= tone(v - 1)
+    }
+    assert tone(255) < 100
+}
+
+test "every pixel of a row belongs to one run" {
+    let l = Lens.new((200, 80), 1.0, whole(200, 80))
+    for y in 0..80u64 {
+        let next: u32 = 0
+        for i in l.rows[y].to_u64()..l.rows[y + 1].to_u64() {
+            assert l.runs[i].from == next
+            next = l.runs[i].to
+        }
+        assert next == 200
+    }
+}
+
+test "blur keeps a flat picture and turns it" {
+    let from: Vec<u32> = Vec.filled(12, 0x0010_2030)
+    let to: Vec<u32> = Vec.filled(12, 0)
+    blur_and_turn(from, mut to, 4, 3, 2)
+    for c in to { assert c == 0x0010_2030 }
+}
+
+test "seeing the same screen again keeps it blurred" {
+    let l = Lens.new((200, 80), 1.0, whole(200, 80))
+    let (w, h) = small((200, 80))
+    let back: Vec<u32> = []
+    // 글자처럼 촘촘한 흑백 줄.
+    for i in 0..(w * h).to_u64() { back.push(if i % 2 == 0 { 0x00FF_FFFF } else { 0 }) }
+    assert l.look(back)
+    let blurred = l.soft.clone()
+    assert !l.look(back)
+    assert l.soft == blurred && l.soft != l.clear
+}

@@ -1,0 +1,768 @@
+/// 눌리는 판. 평소에는 게임 위쪽 빈자리에 얇은 띠로 있고, 누르면 펼쳐진다.
+/// 편성 화면에서는 아래쪽 빈자리에 공략 후보를 가로로 늘어놓는다.
+namespace app.panel
+
+priv const MINT: win.paint.Color = app.ui.MINT
+priv const GREY: win.paint.Color = app.ui.GREY
+priv const RED: win.paint.Color = app.ui.RED
+priv const YELLOW: win.paint.Color = app.ui.YELLOW
+priv const TIER_S: win.paint.Color = app.ui.TIER_S
+priv const TIER_A: win.paint.Color = app.ui.TIER_A
+priv const TIER_B: win.paint.Color = app.ui.TIER_B
+priv const TEXT: win.paint.Color = app.ui.TEXT
+priv const DIM: win.paint.Color = app.ui.DIM
+priv const WHITE: win.paint.Color = app.ui.WHITE
+
+priv const NAME: win.paint.Font = app.ui.NAME
+priv const BODY: win.paint.Font = app.ui.BODY
+priv const STRONG: win.paint.Font = app.ui.STRONG
+priv const SMALL: win.paint.Font = app.ui.SMALL
+priv const TINY: win.paint.Font = app.ui.TINY
+priv const SYMBOL: win.paint.Font = app.ui.SYMBOL
+
+priv const BAR: f32 = 60.0
+priv const OPEN: f32 = 340.0
+priv const PAD: f32 = 12.0
+/// 띠가 이보다 길면 위쪽 단추들과 부딪친다.
+priv const LONGEST: f32 = 780.0
+
+/// 패널이 보여 줄 것.
+pub struct View {
+    pub data: view guide.data.Data
+    pub progress: view guide.progress.Progress
+    pub fits: [guide.advise.Fit]
+    pub kind: vision.screen.Kind
+    pub tips: Option<view app.marks.Tips>
+    /// 화면에 나와 있는 팩.
+    pub packs: [u16]
+    /// 이 화면에서 이미 고른 기프트.
+    pub picked: [u16]
+    pub tab: app.ui.Tab
+    pub open: bool
+    /// 잘못 읽은 것을 고치는 중.
+    pub fix: Option<view app.state.Fix>
+    /// 잠깐 보여 줄 알림.
+    pub notice: Option<view str>
+}
+
+@derive(Copy, Eq)
+pub enum Shape {
+    Bar
+    Open
+    Tray
+}
+
+pub fn View.shape(v: View) -> Shape {
+    if v.open { return .Open }
+    let unset = v.progress.guide is .None
+    // 앱이 정한 덱이면 편성 화면에서 바꿀 수 있게 후보를 같이 보여 준다.
+    let tray = if v.kind is .Formation {
+        unset || !v.progress.by_hand && v.progress.floor == 0
+    } else {
+        v.kind is .StartKeyword | .Observe && unset
+    }
+    if tray { .Tray } else { .Bar }
+}
+
+priv fn View.advisor(v: View) -> Option<guide.advise.Advisor> from { v } {
+    let .Some(at) = v.progress.guide else { return .None }
+    let .Some(chosen) = v.data.guides.get_view(at) else { return .None }
+    .Some(guide.advise.Advisor { data: v.data, guide: chosen, progress: v.progress })
+}
+
+/// 게임 창(픽셀) 안에서 이 판이 놓일 자리. 화면마다 비어 있는 곳이 다르다.
+pub fn View.place(v: View, game: (i32, i32), size: (i32, i32)) -> (i32, i32) {
+    let w = game.0.to_f32()
+    let h = game.1.to_f32()
+    let wide = size.0.to_f32()
+    let k = w / vision.layout.WIDTH
+    // 게임 UI는 가운데에 붙으므로 창이 높으면 위아래로 여백이 생긴다.
+    let top = (h - vision.layout.HEIGHT * k) / 2.0
+    // 가로로 긴 창에서는 위아래가 잘려 맨 위 빈자리가 없어진다.
+    let tight = top < -60.0 * k
+    let shape = v.shape()
+    // 가운데에서 조금 왼쪽. 오른쪽 위에는 새로고침과 코스트가 있다.
+    let x = 1060.0 * k - wide / 2.0
+    let y = 26.0 * k + top.max(0.0) * 0.5
+    if shape is .Tray {
+        x = w / 2.0 - wide / 2.0
+        y = top + (if v.kind is .Formation { 1100.0 } else { 1244.0 }) * k
+    } else if v.kind is .Map {
+        // 지도 위쪽에는 죄악 자원이 있다. 대신 왼쪽 층 이름 밑이 비어 있다.
+        x = 80.0 * k
+        y = 312.0 * k
+    } else if v.kind is .Cards && shape is .Open {
+        // 펼치면 카드를 덮는다. 카드 왼쪽이 비어 있다.
+        x = 60.0 * k
+        y = top + 200.0 * k
+    } else if v.kind is .Cards && tight {
+        // 카드 위의 좁은 틈은 카드마다 붙는 판이 쓴다. 카드 아래 왼쪽이 비어 있다.
+        x = 60.0 * k
+        y = h - size.1.to_f32() - 44.0 * k
+    } else if v.kind is .Shop && shape is .Bar && tight {
+        // 글씨뿐인 "상점" 간판 위.
+        x = 500.0 * k - wide / 2.0
+        y = 20.0 * k
+    } else if v.kind is .Packs && shape is .Bar && tight {
+        x = 720.0 * k - wide / 2.0
+        y = 20.0 * k
+    }
+    (keep_in(x, game.0, size.0), keep_in(y, game.1, size.1))
+}
+
+/// 창 가장자리에서 4픽셀은 띄운다.
+priv fn keep_in(at: f32, room: i32, size: i32) -> i32 {
+    std.num.clamp(at.to_i32(), 4, std.num.max(room - size - 4, 4))
+}
+
+/// 그리고, 차지한 크기를 돌려준다. `size`를 모르는 첫 번째는 재기만 하는 것이다.
+pub fn paint(mut ui: app.ui.Ui, v: View, size: Option<(f32, f32)>) -> (f32, f32) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    match v.shape() {
+        .Bar => bar(mut ui, v)
+        .Tray => tray(mut ui, v)
+        .Open => {
+            let height = if size is .Some(s) { s.1 } else { BAR }
+            ui.plate(win.paint.Rect.new(0.0, 0.0, OPEN, height), GREY)
+            (OPEN, open(mut ui, v))
+        }
+    }
+}
+
+/// 그 층에 들를 팩들의 이름. 셋부터는 둘만 적는다.
+priv fn stop_names(v: View, a: guide.advise.Advisor, floor: u8) -> str {
+    let names: Vec<str> = []
+    let count: u64 = 0
+    for s in a.stops(floor) {
+        if s.spare { continue }
+        count += 1
+        if count <= 2 { names.push(s.name(v.data)) }
+    }
+    let text: str = std.text.join(names, ", ")
+    if count > 2 { text.push(" 외 ${count - 2}개") }
+    text
+}
+
+/// 지금 화면에서 한 줄로 알려 줄 것과 같이 보여 줄 기프트들.
+priv fn summary(v: View, a: guide.advise.Advisor) -> (str, Vec<u16>) {
+    let floor = a.progress.floor
+    let choosing = v.kind is .Packs | .PackObserve
+    if v.tips is .Some(t) && t.say is .Some(say) {
+        let gifts: Vec<u16> = []
+        match v.kind {
+            .Observe => gifts = a.observed().to_vec()
+            .Shop => {
+                for tip in t.list {
+                    if tip.look is .Pick { .. } && v.data.gift_id(tip.name) is .Some(g) { gifts.push(g) }
+                }
+            }
+            .Keyword => {
+                if t.seek is .Some(k) { gifts = k.gifts.clone() }
+            }
+            .Packs | .PackObserve => {
+                if a.quarry(std.num.max(floor, 1)) is .Some(q) { gifts = q.gifts.clone() }
+            }
+            _ => {}
+        }
+        return (say.clone(), gifts)
+    }
+    if v.kind is .Observe { return ("관측: ${a.names(a.observed())}", a.observed().to_vec()) }
+    if v.kind is .StartKeyword | .Formation {
+        return ("시작 키워드 ${a.guide.start_keyword}", a.guide.start_gifts.clone())
+    }
+    if choosing {
+        let names = stop_names(v, a, std.num.max(floor, 1))
+        return (if names.len() == 0 { "이 층은 정해진 팩 없음" } else { "노리는 팩: $names" }, [])
+    }
+    if v.kind is .Sell {
+        let count: u64 = if v.tips is .Some(t) { t.list.len() } else { 0 }
+        return (if count == 0 { "지킬 기프트 안 보임" } else { "공략에 쓰는 기프트 ${count}개. 판매 금지" }, [])
+    }
+    // 이유는 표시에 붙어 있다. 되풀이하지 않는다.
+    if !(v.kind is .Fuse) && v.tips is .Some(t) && t.best() is .Some(b) { return ("추천: ${b.name}", []) }
+    let ready: Vec<u16> = a.ready()
+    if v.kind is .Fuse {
+        if ready.is_empty() { return ("지금 가능한 공략 합성 없음", []) }
+        let gift = v.data.gift(ready[0])
+        return ("${gift.name} 합성 가능", gift.recipe.clone())
+    }
+    if !ready.is_empty() { return ("상점에서 ${v.data.gift(ready[0]).name} 합성", [ready[0]]) }
+    let names = stop_names(v, a, floor + 1)
+    (if names.len() == 0 { "이 화면은 추천 없음" } else { "다음 층: $names" }, [])
+}
+
+pub fn floor_label(p: guide.progress.Progress) -> str {
+    if p.floor == 0 { "시작" } else { "${p.floor}층" }
+}
+
+priv fn bar(mut ui: app.ui.Ui, v: View) -> (f32, f32) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let title: str = "공략 선택 필요"
+    let under: str = "편성 화면을 열면 자동 선택. 눌러서 직접 선택"
+    let gifts: Vec<u16> = []
+    if v.advisor() is .Some(a) {
+        title = a.guide.deck.clone()
+        let (line, list) = summary(v, a)
+        under = line
+        gifts = list
+    }
+    let ink: win.paint.Color = DIM
+    if v.notice is .Some(n) {
+        under = n.to_owned()
+        ink = YELLOW
+    }
+    // 상점에서는 살 것을 하나도 빼지 않는다.
+    let most: u64 = if v.kind is .Shop { 8 } else { 4 }
+    let shown = std.num.min(gifts.len(), most)
+    let fixed = 12.0 + 38.0 + 11.0 + shown.to_f32() * 34.0 + 12.0 + 26.0 + 14.0
+    let long = ui.pen.measure(under, SMALL, 2000.0).0
+    let name = ui.pen.measure(title, NAME, 2000.0).0
+    let text = std.f32.clamp(long.max(name), 120.0, LONGEST - fixed)
+    let area = win.paint.Rect.new(0.0, 0.0, fixed + text, BAR)
+    let over = ui.touch(area, .Fold)
+    ui.plate(area, if over { WHITE } else { GREY })
+
+    ui.badge_wide(win.paint.Rect.new(12.0, 11.0, 38.0, 38.0), floor_label(v.progress))
+    let x: f32 = 61.0
+    ui.text(win.paint.Rect.new(x, 11.0, text, 20.0), title, NAME, TEXT)
+    ui.text(win.paint.Rect.new(x, 31.0, text, 17.0), under, SMALL, ink)
+    for i in 0..shown {
+        let g = gifts[i]
+        let r = win.paint.Rect.new(x + text + 12.0 + i.to_f32() * 34.0, 15.0, 30.0, 30.0)
+        let have = v.progress.owned.contains(g) || app.marks.holds(v.picked, g)
+        ui.gift(r, g, have && !(v.kind is .Fuse))
+    }
+    ui.pen.text(win.paint.Rect.new(area.w - 38.0, 0.0, 26.0, BAR), app.ui.sign.DOWN, SYMBOL, .Centre, DIM)
+    (area.w, BAR)
+}
+
+priv fn tray(mut ui: app.ui.Ui, v: View) -> (f32, f32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let w: f32 = 300.0
+    let gap: f32 = 10.0
+    let count = std.num.min(v.fits.len(), 3)
+    for i in 0..count {
+        let one = v.fits[i]
+        let deck = v.data.guides[one.guide]
+        let area = win.paint.Rect.new(i.to_f32() * (w + gap), 0.0, w, BAR)
+        let over = ui.touch(area, .Choose(one.guide))
+        let (letter, color) = grade(one)
+        ui.plate(area, if over { WHITE } else { color })
+        ui.badge(win.paint.Rect.new(area.right() - 46.0, 13.0, 34.0, 34.0), letter, color)
+        let x = area.x + 16.0
+        let name = ui.pen.measure(deck.deck, NAME, 170.0).0.min(170.0)
+        ui.text(win.paint.Rect.new(x, 11.0, name, 20.0), deck.deck, NAME, TEXT)
+        if v.progress.guide is .Some(g) && g == one.guide {
+            let _ = ui.pill(x + name + 7.0, 21.5, "자동 선택", MINT)
+        }
+        let under = fit_text(mut ui, v.data, v.progress, one, w - 76.0)
+        ui.text(win.paint.Rect.new(x, 31.0, w - 76.0, 17.0), under, SMALL, DIM)
+    }
+    let n = std.num.max(count, 1).to_f32()
+    (n * w + (n - 1.0) * gap, BAR)
+}
+
+/// 편성이 얼마나 맞는지.
+pub fn grade(fit: guide.advise.Fit) -> (str, win.paint.Color) {
+    // 두 배 해도 넘치지 않게 넓혀서 센다.
+    let have = fit.core.0.to_u32()
+    let need = fit.core.1.to_u32()
+    if !fit.crowded() {
+        ("B", TIER_B)
+    } else if have == need {
+        ("S", TIER_S)
+    } else if have * 2 >= need && have > 0 {
+        ("A", TIER_A)
+    } else {
+        ("B", TIER_B)
+    }
+}
+
+/// "핵심 다 있음 · 7/12명". 없는 핵심이 한 명이고 자리가 되면 누구인지까지.
+pub fn fit_text(mut ui: app.ui.Ui, data: guide.data.Data, progress: guide.progress.Progress, fit: guide.advise.Fit, room: f32) -> str needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let deck = data.guides[fit.guide]
+    if deck.crowd is .Some(c) && !fit.crowded() {
+        return "${c.0} 인격 ${fit.crowd.0}/${c.1}명"
+    }
+    let absent: u64 = 0
+    let who: u16 = 0
+    for m in deck.members {
+        if m.core && !progress.lineup.contains(m.identity) {
+            absent += 1
+            who = m.identity
+        }
+    }
+    if absent == 1 {
+        let text: str = "없음: ${data.identities[who].name()}"
+        if ui.pen.measure(text, SMALL, 2000.0).0 <= room { return text }
+    }
+    let total: str = "${fit.all.0}/${fit.all.1}명"
+    if absent == 0 { "핵심 다 있음 · $total" } else { "$total · 핵심 ${absent}명 없음" }
+}
+
+/// 펼친 판. 차지한 높이를 돌려준다.
+priv fn open(mut ui: app.ui.Ui, v: View) -> f32 needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let area = win.paint.Rect.new(PAD, 0.0, OPEN - 2.0 * PAD, 3000.0)
+    header(mut ui, v, area.cut_top(56.0))
+    if v.fix is .Some(fix) {
+        mend(mut ui, v, fix, mut area)
+        return area.y + PAD
+    }
+    if v.advisor() is .Some(a) {
+        tabs(mut ui, v, area.cut_top(32.0))
+        let _ = area.cut_top(10.0)
+        match v.tab {
+            .Now => now(mut ui, v, a, mut area)
+            .Gifts => gift_tab(mut ui, a, mut area)
+            .Crafts => crafts(mut ui, a, mut area)
+        }
+    } else {
+        choose(mut ui, v, mut area)
+    }
+    let _ = area.cut_top(4.0)
+    let foot = area.cut_top(28.0)
+    ui.button(foot.cut_left(88.0), "잘못 읽음", .Misread, .Quiet)
+    let _ = foot.cut_left(8.0)
+    ui.button(foot.cut_left(80.0), "앱 열기", .OpenHome, .Quiet)
+    if v.notice is .Some(n) {
+        let _ = foot.cut_left(10.0)
+        ui.text(foot, n, SMALL, YELLOW)
+    }
+    area.y + PAD
+}
+
+priv fn header(mut ui: app.ui.Ui, v: View, whole: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let area: win.paint.Rect = whole
+    let fold = area.cut_right(28.0)
+    ui.round(win.paint.Rect.new(fold.x, 14.0, 28.0, 28.0), app.ui.sign.UP, .Fold)
+    let _ = area.cut_right(8.0)
+    if v.progress.guide is .Some(_) {
+        ui.round(win.paint.Rect.new(area.x, 16.0, 24.0, 24.0), app.ui.sign.MINUS, .FloorDown)
+        ui.round(win.paint.Rect.new(area.x + 70.0, 16.0, 24.0, 24.0), app.ui.sign.PLUS, .FloorUp)
+        let label = win.paint.Rect.new(area.x + 24.0, 0.0, 46.0, area.h)
+        ui.pen.text(label, floor_label(v.progress), STRONG, .Centre, MINT)
+        let _ = area.cut_left(106.0)
+    }
+    if v.advisor() is .Some(a) {
+        ui.text(area, a.guide.deck, NAME, TEXT)
+    } else {
+        ui.text(area, "공략 선택 필요", NAME, TEXT)
+    }
+}
+
+priv fn tabs(mut ui: app.ui.Ui, v: View, area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    ui.pen.fill(area, 10.0, .Flat(WHITE.fade(0.05)))
+    let w = area.w / 3.0
+    let list: [(app.ui.Tab, str); 3] = [(.Now, "지금"), (.Gifts, "기프트"), (.Crafts, "합성")]
+    for i in 0..list.len() {
+        let tab = list[i].0
+        let r = win.paint.Rect.new(area.x + w * i.to_f32(), area.y, w, area.h).inset(3.0)
+        let over = ui.touch(r, .Tab(tab))
+        let on = tab == v.tab
+        if on || over { ui.pen.fill(r, 8.0, .Flat(WHITE.fade(if on { 0.14 } else { 0.07 }))) }
+        ui.pen.text(r, list[i].1, STRONG, .Centre, if on { TEXT } else { DIM })
+    }
+}
+
+priv fn head(mut ui: app.ui.Ui, mut area: win.paint.Rect, text: str) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    ui.text(area.cut_top(20.0), text, TINY, DIM)
+}
+
+/// 그림, 이름, 이유, 등급이 있는 한 줄. 띠와 같은 모양이다. 이름과 이유가 길면 그만큼 키가 커진다.
+priv fn line(mut ui: app.ui.Ui, mut area: win.paint.Rect, gift: Option<u16>, name: str, why: str, letter: str, color: win.paint.Color) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let icon: f32 = if gift is .Some(_) { 40.0 } else { 0.0 }
+    let badge: f32 = if letter.len() == 0 { 0.0 } else { 34.0 }
+    let room = area.w - 16.0 - icon - badge
+    let name_h = ui.pen.measure(name, STRONG, room).1
+    // 넉 줄이 넘는 것은 앱에서 본다.
+    let why_h: f32 = if why.len() == 0 { 0.0 } else { ui.pen.measure(why, SMALL, room).1.min(64.0) + 2.0 }
+    let tall = (name_h + why_h + 14.0).max(44.0)
+    let whole = area.cut_top(tall)
+    ui.pen.fill(whole, 11.0, .Flat(color.fade(0.07)))
+    let r = win.paint.Rect.new(whole.x + 8.0, whole.y, whole.w - 16.0, whole.h)
+    if gift is .Some(g) {
+        let at = r.cut_left(30.0)
+        ui.gift(win.paint.Rect.new(at.x, r.y + (tall - 30.0) / 2.0, 30.0, 30.0), g, false)
+        let _ = r.cut_left(10.0)
+    }
+    if letter.len() > 0 {
+        let at = r.cut_right(26.0)
+        ui.badge(win.paint.Rect.new(at.x, r.y + (tall - 26.0) / 2.0, 26.0, 26.0), letter, color)
+        let _ = r.cut_right(8.0)
+    }
+    let y = r.y + (tall - name_h - why_h) / 2.0
+    ui.text(win.paint.Rect.new(r.x, y, r.w, name_h + 1.0), name, STRONG, TEXT)
+    if why_h > 0.0 { ui.text(win.paint.Rect.new(r.x, y + name_h + 2.0, r.w, why_h - 1.0), why, SMALL, DIM) }
+    let _ = area.cut_top(5.0)
+}
+
+/// 표시에 붙은 의견 하나를 패널에 옮긴 것.
+priv fn tip_row(mut ui: app.ui.Ui, mut area: win.paint.Rect, tip: app.marks.Tip) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let icon: f32 = if tip.gift is .Some(_) { 42.0 } else { 0.0 }
+    let room = area.w - 16.0 - icon - 34.0
+    let why = ui.pen.measure(tip.why, SMALL, room).1.min(64.0)
+    let tall = (why + 40.0).max(56.0)
+    let whole = area.cut_top(tall)
+    let color = tip.look.color()
+    ui.pen.fill(whole, 11.0, .Flat(color.fade(0.07)))
+    let r = win.paint.Rect.new(whole.x + 8.0, whole.y, whole.w - 16.0, whole.h)
+    if tip.gift is .Some(g) {
+        let at = r.cut_left(32.0)
+        ui.gift(win.paint.Rect.new(at.x, r.y + (tall - 32.0) / 2.0, 32.0, 32.0), g, false)
+        let _ = r.cut_left(10.0)
+    }
+    let at = r.cut_right(26.0)
+    ui.badge(win.paint.Rect.new(at.x, r.y + (tall - 26.0) / 2.0, 26.0, 26.0), tip.look.letter(), color)
+    let _ = r.cut_right(8.0)
+    app.marks.lines(mut ui, r, tip)
+    let _ = area.cut_top(5.0)
+}
+
+priv fn now(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    if v.kind is .StartKeyword | .Observe | .Formation || v.progress.floor == 0 {
+        start(mut ui, a, mut area)
+    }
+    if v.tips is .Some(tips) && !(tips.kind is .StartKeyword) {
+        let count: u64 = 0
+        for tip in tips.list {
+            if tip.look is .Plain && tip.safety is .None { continue }
+            if count == 8 { break }
+            count += 1
+            tip_row(mut ui, mut area, tip)
+        }
+    }
+    if v.kind is .Fuse {
+        for c in a.guide.avoid_crafts {
+            let made = a.data.gift(c.to)
+            let have: u64 = 0
+            for g in made.recipe {
+                if v.progress.owned.contains(g) { have += 1 }
+            }
+            if !made.recipe.is_empty() && have + 1 >= made.recipe.len() {
+                line(mut ui, mut area, .Some(c.to), "${made.name} 제작 금지", c.why, "✕", RED)
+            }
+        }
+    }
+    here(mut ui, v, a, mut area)
+    let choosing = v.kind is .Packs | .PackObserve
+    let floor: u8 = if choosing { v.progress.floor } else { v.progress.floor + 1 }
+    if floor >= 1 && floor <= 15 { stops(mut ui, v, a, mut area, floor, choosing) }
+    limits(mut ui, v, a, mut area, floor)
+}
+
+/// 그 층에서 갈 만한 팩들.
+priv fn stops(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win.paint.Rect, floor: u8, choosing: bool) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    // 꼭 가야 할 팩이 있으면 다른 팩은 늘어놓지 않는다.
+    let must: Vec<u16> = []
+    if a.quarry(floor) is .Some(q) { must = q.packs.clone() }
+    // 다음 층 이야기니 지금 있는 팩은 뺀다.
+    let inside: Option<u16> = if choosing { .None } else { a.here() }
+    let count: u64 = 0
+    for s in a.stops(floor) {
+        let goes: Option<u16> = s.pack
+        if !must.is_empty() {
+            let listed = goes is .Some(p) && must.contains(p)
+            if !listed { continue }
+        }
+        if goes is .Some(p) && inside is .Some(q) && p == q { continue }
+        if count == 0 { head(mut ui, mut area, "${floor}층에서 갈 만한 팩") }
+        if count == 4 { break }
+        count += 1
+        let left: Vec<u16> = []
+        for g in s.gifts {
+            if !v.progress.owned.contains(g) { left.push(g) }
+        }
+        let why: str = if s.why.len() == 0 { a.names(left) } else { s.why.clone() }
+        let seen = goes is .Some(p) && app.marks.holds(v.packs, p)
+        let letter: str = if seen { "S" } else if s.spare { "B" } else { "A" }
+        let color: win.paint.Color = if seen { TIER_S } else if s.spare { TIER_B } else { TIER_A }
+        line(mut ui, mut area, left.get_cloned(0), s.name(v.data), why, letter, color)
+    }
+    if count > 0 && floor > 10 { shunned(mut ui, a, mut area, floor) }
+}
+
+/// 11층부터는 가면 안 되는 팩도 알려 준다. 15층은 갈 팩 말고는 전부다.
+priv fn shunned(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect, floor: u8) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    if floor == 15 {
+        line(mut ui, mut area, .None, "나머지 팩 전부 피하기", "15층은 너무 어려움. 안 뜨면 새로고침", "✕", RED)
+        return
+    }
+    let names: Vec<str> = []
+    for p in a.guide.avoid_packs {
+        if p.floors.contains(floor) { names.push(a.data.pack(p.pack).name.clone()) }
+    }
+    if names.is_empty() { return }
+    line(mut ui, mut area, .None, "피할 팩", std.text.join(names, " · "), "✕", RED)
+}
+
+/// 지금 있는 팩에서만 나오는 것 중 아직 못 얻은 것과 얻는 길.
+priv fn here(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    if v.kind is .Packs | .PackObserve | .Formation { return }
+    let .Some(pack) = a.here() else { return }
+    let left = a.local_goals()
+    if left.is_empty() { return }
+    head(mut ui, mut area, "${a.data.pack(pack).name}에서 먹을 것 ${left.len()}개")
+    for i in 0..std.num.min(left.len(), 6) {
+        let id = left[i].0
+        let must = a.is_must(id)
+        let color: win.paint.Color = if must { TIER_S } else { TIER_A }
+        line(mut ui, mut area, .Some(id), a.data.gift(id).name, left[i].1, if must { "S" } else { "A" }, color)
+    }
+}
+
+/// 11층부터 층에 들어갈 때 고르는 제약. 합에 덜 불리한 것부터.
+priv fn limits(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win.paint.Rect, next: u8) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    // 제약을 고르는 화면은 아직 모른다. 막 들어온 층의 것을 보여 준다.
+    let floor: u8 = next
+    if v.kind is .Other {
+        floor = v.progress.floor
+    } else if !(v.kind is .Packs | .Cards) {
+        return
+    }
+    let list = guide.trial.limits(a.data.identities, v.progress.lineup, floor)
+    if list.is_empty() { return }
+    head(mut ui, mut area, "${floor}층 제약. 합 덜 불리한 순")
+    for i in 0..list.len() {
+        let limit = list[i].0
+        let cost = list[i].1
+        let hit: str = if cost == 0.0 { "합 그대로" } else { "합 -${std.text.fmt_f32_fixed_ties_even(cost, 1)}" }
+        let letter: str = if cost < 0.05 { "A" } else if cost < 1.05 { "B" } else { "✕" }
+        let color: win.paint.Color = if cost < 0.05 { TIER_A } else if cost < 1.05 { TIER_B } else { RED }
+        line(mut ui, mut area, .None, "${limit.name} ${limit.points}점", "$hit · ${limit.note}", letter, color)
+    }
+}
+
+priv fn start(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let plans = a.guide.plans.len()
+    if plans > 1 {
+        head(mut ui, mut area, "관측 세트")
+        let row = area.cut_top(28.0)
+        let n = plans.to_f32()
+        let w = (row.w - 6.0 * (n - 1.0)) / n
+        let chosen = (a.progress.plan ?? 0).to_u64()
+        for i in 0..plans {
+            let r = row.cut_left(w)
+            let _ = row.cut_left(6.0)
+            ui.button(r, a.guide.plans[i].name, .Plan(i.to_u8()), if chosen == i { .Main } else { .Quiet })
+        }
+        let _ = area.cut_top(8.0)
+    }
+    if a.observed().len() > 0 {
+        head(mut ui, mut area, "시작할 때 관측")
+        icons(mut ui, mut area, a, a.observed())
+    }
+    if a.guide.start_keyword.len() > 0 {
+        head(mut ui, mut area, "시작 키워드 ${a.guide.start_keyword}")
+        icons(mut ui, mut area, a, a.guide.start_gifts)
+    }
+}
+
+/// 이름이 붙은 기프트 그림 줄.
+priv fn icons(mut ui: app.ui.Ui, mut area: win.paint.Rect, a: guide.advise.Advisor, gifts: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    for g in gifts {
+        let row = area.cut_top(30.0)
+        ui.gift(row.cut_left(28.0).inset(1.0), g, false)
+        let _ = row.cut_left(8.0)
+        ui.text(row, a.data.gift(g).name, BODY, TEXT)
+    }
+    let _ = area.cut_top(6.0)
+}
+
+priv fn gift_tab(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let must: Vec<u16> = []
+    for w in a.guide.wants {
+        if w.must { must.push(w.gift) }
+    }
+    let current: Vec<u16> = []
+    if a.stop_here() is .Some(s) { current = s.gifts.clone() }
+    // 층마다 먹을 것도 필수지만 다 늘어놓으면 길어서 이 층과 다음 층 것만 따로 보인다.
+    // 이 층 팩에 이미 들어갔으면 이 층의 다른 팩은 못 간다.
+    let near: Vec<u16> = []
+    if a.here() is .None {
+        for s in a.stops(std.num.max(a.progress.floor, 1)) { near.append_copy(s.gifts) }
+    }
+    for s in a.stops(a.progress.floor + 1) { near.append_copy(s.gifts) }
+    near.sort()
+    near.dedup()
+    let due: Vec<u16> = []
+    let rest: Vec<u16> = []
+    for g in near {
+        if must.contains(g) || current.contains(g) { continue }
+        if a.is_must(g) { due.push(g) } else { rest.push(g) }
+    }
+    let parts: Vec<u16> = []
+    for c in a.crafts() {
+        for g in a.data.gift(c.to).recipe {
+            if must.contains(g) || current.contains(g) || due.contains(g) || rest.contains(g) { continue }
+            parts.push(g)
+        }
+    }
+    parts.sort()
+    parts.dedup()
+    gift_group(mut ui, a, mut area, "필수", must)
+    gift_group(mut ui, a, mut area, "이 층 필수", current)
+    gift_group(mut ui, a, mut area, "이 층과 다음 층에 갈 만한 팩의 필수", due)
+    gift_group(mut ui, a, mut area, "이 층과 다음 층에서", rest)
+    gift_group(mut ui, a, mut area, "합성 재료", parts)
+    let over: Option<(u16, win.paint.Rect)> = ui.over
+    if over is .Some(o) {
+        let _ = area.cut_top(6.0)
+        app.card.gift(mut ui, a, o.0, mut area)
+        let _ = area.cut_top(8.0)
+    } else {
+        ui.text(area.cut_top(24.0), "얻은 것은 자동 표시. 눌러서 수정 가능", SMALL, DIM)
+    }
+}
+
+/// 제목과 얻은 수, 그 밑의 그림 표. 많아도 27개까지만 보인다.
+priv fn gift_group(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect, label: str, list: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let count = list.len()
+    if count == 0 { return }
+    let have: u64 = 0
+    for g in list {
+        if a.progress.owned.contains(g) { have += 1 }
+    }
+    head(mut ui, mut area, "$label $have/$count")
+    gift_grid(mut ui, a, mut area, list[0..std.num.min(count, 27)])
+}
+
+/// 눌러서 얻음을 바꾸는 그림 표.
+pub fn gift_grid(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect, list: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let per = ((area.w + 4.0) / 38.0).floor().max(1.0)
+    let cell = (area.w + 4.0) / per
+    let row: win.paint.Rect = area
+    for i in 0..list.len() {
+        if i % per.to_u64() == 0 { row = area.cut_top(38.0) }
+        let g = list[i]
+        let at = row.cut_left(cell)
+        let r = win.paint.Rect.new(at.x, at.y, 34.0, 34.0)
+        let over = ui.touch(r, .Toggle(g))
+        if ui.hovered(r) { ui.over = .Some((g, r)) }
+        let have = a.progress.owned.contains(g)
+        ui.gift(r, g, have)
+        if over { ui.pen.stroke(r, 7.0, 1.5, .Flat(WHITE.fade(0.7))) }
+        if have {
+            ui.pen.stroke(r, 7.0, 1.5, .Flat(MINT.fade(0.7)))
+            ui.pen.text(r, app.ui.sign.CHECK, win.paint.Font { size: 16, weight: .Symbol }, .Centre, MINT)
+        }
+    }
+    let _ = area.cut_top(4.0)
+}
+
+priv fn crafts(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    head(mut ui, mut area, "덱 키워드 4단계 합성")
+    let row = area.cut_top(28.0)
+    let w = (row.w - 6.0) / 2.0
+    let whole = a.fuses_all()
+    ui.button(row.cut_left(w), "전부 합성", .FuseAll(true), if whole { .Main } else { .Quiet })
+    let _ = row.cut_left(6.0)
+    ui.button(row.cut_left(w), "공략 것만", .FuseAll(false), if whole { .Quiet } else { .Main })
+    let _ = area.cut_top(10.0)
+    // (공략의 합성 번호, 없는 재료)
+    let list = a.craftable()
+    let total = list.len()
+    if total == 0 {
+        ui.para(mut area, "이 공략의 합성 전부 완료", BODY, DIM)
+        let _ = area.cut_top(8.0)
+    }
+    for i in 0..std.num.min(total, 5) {
+        let craft = a.guide.crafts[list[i].0]
+        let missing = list[i].1.len()
+        let made = a.data.gift(craft.to)
+        if missing == 0 {
+            line(mut ui, mut area, .Some(craft.to), made.name, "재료 다 있음", "✓", MINT)
+        } else {
+            let need = made.recipe.len()
+            let color: win.paint.Color = if craft.must { TIER_S } else { TIER_B }
+            line(mut ui, mut area, .Some(craft.to), made.name, "남은 재료: ${a.names(list[i].1)}", "${need - missing}/$need", color)
+        }
+    }
+    if total > 5 { ui.text(area.cut_top(18.0), "외 ${total - 5}개는 앱에서 확인", SMALL, DIM) }
+    let goals: Vec<guide.shop.Goal> = a.goals()
+    goals.retain { g => !is_listed(a, list, g.gift) }
+    if !goals.is_empty() { head(mut ui, mut area, "그 밖의 없는 4단계 ${goals.len()}개") }
+    for i in 0..std.num.min(goals.len(), 6) {
+        let g = goals[i]
+        let ready = g.ready()
+        let letter: str = if ready {
+            "✓"
+        } else if g.parts.is_empty() {
+            ""
+        } else {
+            "${g.have()}/${g.parts.len()}"
+        }
+        line(mut ui, mut area, .Some(g.gift), g.name, g.note, letter, if ready { MINT } else { TIER_B })
+    }
+}
+
+/// 위의 합성 목록에 이미 있는 것인지.
+priv fn is_listed(a: guide.advise.Advisor, list: [(u64, Vec<u16>)], id: u16) -> bool {
+    for i in 0..list.len() {
+        if a.guide.crafts[list[i].0].to == id { return true }
+    }
+    false
+}
+
+/// 고칠 것 한 줄. 이름은 두 줄이 될 만큼 긴 것도 있어 한 줄에 하나씩 놓는다.
+priv fn mend_row(mut ui: app.ui.Ui, mut area: win.paint.Rect, data: guide.data.Data, what: vision.screen.What, act: app.ui.Act) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let whole = area.cut_top(32.0)
+    let over = ui.touch(whole, act)
+    ui.pen.fill(whole, 9.0, .Flat(WHITE.fade(if over { 0.14 } else { 0.05 })))
+    let r = win.paint.Rect.new(whole.x + 8.0, whole.y, whole.w - 16.0, whole.h)
+    if what is .Gift(g) {
+        let icon = r.cut_left(24.0)
+        ui.gift(win.paint.Rect.new(icon.x, r.y + 4.0, 24.0, 24.0), g, false)
+        let _ = r.cut_left(8.0)
+    }
+    ui.text(r, app.state.what_name(data, what), BODY, TEXT)
+    let _ = area.cut_top(4.0)
+}
+
+/// 잘못 읽은 칸을 고르고, 맞는 답을 고른다.
+priv fn mend(mut ui: app.ui.Ui, v: View, fix: app.state.Fix, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let last: str = "화면 전체가 틀림"
+    if fix.wrong is .Some(at) && at < fix.screen.items.len() {
+        let item = fix.screen.items[at]
+        head(mut ui, mut area, "${app.state.what_name(v.data, item.what)} → 맞는 것 선택")
+        for i in 0..std.num.min(fix.options.len(), 12) {
+            let n = fix.options[i]
+            mend_row(mut ui, mut area, v.data, app.state.with(item.what, n), .Answer(n))
+        }
+        last = "여기 없음"
+    } else {
+        head(mut ui, mut area, "잘못 읽은 것 선택")
+        for i in 0..std.num.min(fix.screen.items.len(), 14) {
+            mend_row(mut ui, mut area, v.data, fix.screen.items[i].what, .Wrong(i.to_u8()))
+        }
+    }
+    let _ = area.cut_top(6.0)
+    let foot = area.cut_top(28.0)
+    ui.button(foot.cut_right(60.0), "그만", .CancelFix, .Quiet)
+    let _ = foot.cut_right(8.0)
+    ui.button(foot, last, .NoAnswer, .Quiet)
+    let _ = area.cut_top(6.0)
+    ui.text(area.cut_top(18.0), "그 부분 그림과 답은 이 PC에만 저장함", SMALL, DIM)
+}
+
+priv fn choose(mut ui: app.ui.Ui, v: View, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    if v.progress.lineup.is_empty() {
+        head(mut ui, mut area, "편성 화면을 열면 맞는 공략을 자동 선택함")
+        for id in 0..v.data.guides.len() {
+            let deck = v.data.guides[id]
+            choice_row(mut ui, mut area, id, deck.deck, std.text.join(deck.keywords, " · "), "", GREY)
+        }
+        return
+    }
+    head(mut ui, mut area, "내 편성과 맞는 공략")
+    for i in 0..v.fits.len() {
+        let one = v.fits[i]
+        let (letter, color) = grade(one)
+        let under = fit_text(mut ui, v.data, v.progress, one, area.w - 110.0)
+        choice_row(mut ui, mut area, one.guide, v.data.guides[one.guide].deck, under, letter, color)
+    }
+}
+
+/// 누르면 그 공략을 고르는 한 줄.
+priv fn choice_row(mut ui: app.ui.Ui, mut area: win.paint.Rect, id: u64, deck: str, under: str, letter: str, color: win.paint.Color) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+    let top = area.y
+    line(mut ui, mut area, .None, deck, under, letter, color)
+    let r = win.paint.Rect.new(area.x, top, area.w, area.y - top - 5.0)
+    if ui.touch(r, .Choose(id)) { ui.pen.stroke(r.inset(0.5), 11.0, 1.0, .Flat(MINT.fade(0.8))) }
+}

@@ -1,0 +1,20 @@
+namespace win.live
+
+test "shrinking averages each cell" {
+    let px: Vec<u8> = []
+    let values: [u8; 8] = [0, 100, 200, 200, 100, 200, 200, 200]
+    for v in values {
+        for _ in 0..4 { px.push(v) }
+    }
+    let want: [u8; 8] = [100, 100, 100, 100, 200, 200, 200, 200]
+    let got = shrink(px, 4, 2, 2, 1)
+    assert got.len() == 8
+    for i in 0..got.len() { assert got[i] == want[i] }
+}
+
+test "a window smaller than the thumb still fills every cell" {
+    let px: Vec<u8> = Vec.filled<u8>(12, 50)
+    let got = shrink(px, 3, 1, 8, 4)
+    assert got.len() == 8 * 4 * 4
+    for v in got { assert v == 50 }
+}

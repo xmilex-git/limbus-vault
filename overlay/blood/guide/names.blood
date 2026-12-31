@@ -1,0 +1,173 @@
+/// 잘못 읽힌 글자를 공식명에 맞춘다.
+///
+/// 한글을 자모로 풀어서 비교하면 "녹슨 입마개"가 "녹슨 임마개"로 읽혀도 거의 같다고 본다.
+namespace guide.names
+
+/// 비교하기 좋게 다듬은 글. 띄어쓰기와 문장 부호를 버리고 자모로 푼다.
+@derive(Eq, Show, Default)
+pub struct Key { priv chars: Vec<u32> }
+
+pub fn Key.new(text: str) -> Key {
+    let out: Vec<u32> = Vec.with_capacity(text.len())
+    for c in text.chars() {
+        if c >= 0xAC00 && c <= 0xD7A3 {
+            let i: u32 = c - 0xAC00
+            // 초성과 받침은 같은 모양이라도 자리가 다르면 다른 글자로 본다.
+            out.push(0x1100 + i / 588)
+            out.push(0x1161 + i % 588 / 28)
+            if i % 28 != 0 { out.push(0x11A7 + i % 28) }
+        } else if std.text.is_alphanumeric(std.text.Char(c)) {
+            if c == 0x130 {
+                // 소문자가 두 글자인 것은 이것뿐이다.
+                out.push(0x69)
+                out.push(0x307)
+            } else {
+                let low: u32 = std.text.lower_char(std.text.Char(c))
+                out.push(low)
+            }
+        }
+    }
+    Key { chars: out }
+}
+
+pub fn Key.len(k: Key) -> u64 { k.chars.len() }
+
+pub fn Key.is_empty(k: Key) -> bool { k.chars.is_empty() }
+
+priv fn Key.hangul(k: Key) -> u64 {
+    let n: u64 = 0
+    for c in k.chars {
+        if c >= 0x1100 { n += 1 }
+    }
+    n
+}
+
+/// 0(전혀 다름)~1(같음).
+pub fn similarity(a: Key, b: Key) -> f32 {
+    let row: Vec<u16> = []
+    similar(a.chars, b.chars, mut row)
+}
+
+/// `needle`이 `text` 안 어딘가에 들어 있는 정도. 앞뒤에 붙은 군더더기를 봐준다.
+pub fn contained(needle: Key, text: Key) -> f32 {
+    let row: Vec<u16> = []
+    held(needle.chars, text.chars, mut row)
+}
+
+priv fn similar(a: [u32], b: [u32], mut row: Vec<u16>) -> f32 {
+    let longest = std.num.max(a.len(), b.len())
+    if longest == 0 { return 0.0 }
+    row.clear()
+    for j in 0..b.len() + 1 { row.push(j.to_u16()) }
+    fill(a, b, mut row)
+    1.0 - row[b.len()].to_f32() / longest.to_f32()
+}
+
+priv fn held(needle: [u32], text: [u32], mut row: Vec<u16>) -> f32 {
+    if needle.len() == 0 || text.len() == 0 { return 0.0 }
+    // 첫 줄을 0으로 두면 어디서 시작해도 되고, 끝 줄의 최솟값을 쓰면 어디서 끝나도 된다.
+    row.clear()
+    for _ in 0..text.len() + 1 { row.push(0) }
+    fill(needle, text, mut row)
+    let best: u16 = row[0]
+    for n in row {
+        if n < best { best = n }
+    }
+    1.0 - best.to_f32() / needle.len().to_f32()
+}
+
+/// 편집 거리 표를 한 줄씩 채운다. `row`에는 첫 줄이 들어 있고, 끝나면 마지막 줄이 남는다.
+priv fn fill(a: [u32], b: [u32], mut row: Vec<u16>) {
+    for i in 0..a.len() {
+        let x: u32 = a[i]
+        let corner: u16 = row[0]
+        row[0] = i.to_u16() + 1
+        for j in 0..b.len() {
+            let next: u16 = if x != b[j] { corner + 1 } else { corner }
+            corner = row[j + 1]
+            if row[j] + 1 < next { next = row[j] + 1 }
+            if corner + 1 < next { next = corner + 1 }
+            row[j + 1] = next
+        }
+    }
+}
+
+/// 이름 찾기 결과.
+@derive(Copy, Eq, Show)
+pub struct Match {
+    pub id: u16
+    pub score: f32
+    /// 2등과의 차이. 작으면 비슷한 이름이 또 있다는 뜻이다.
+    pub margin: f32
+}
+
+/// 표시해도 될 만큼 확실한지. 아니면 화면에 "?"를 띄운다.
+pub fn Match.sure(m: Match) -> bool {
+    (m.score >= 0.8 && m.margin >= 0.02) || (m.score >= 0.6 && m.margin >= 0.12)
+}
+
+/// 이름이 있긴 한 칸인지. 이보다 낮으면 빈 칸이나 다른 글자로 본다.
+pub fn Match.plausible(m: Match) -> bool { m.score >= 0.45 }
+
+/// 공식명 목록. 켤 때 한 번 만들어 계속 쓴다.
+pub struct Index { priv keys: Vec<Key> }
+
+pub fn Index.new(names: [str]) -> Index {
+    let keys: Vec<Key> = Vec.with_capacity(names.len())
+    for n in names { keys.push(Key.new(n)) }
+    Index { keys: keys }
+}
+
+pub fn Index.find(names: Index, text: str) -> Option<Match> {
+    names.find_in(text, { _ => true })
+}
+
+/// 비슷한 순서로 `n`개까지.
+pub fn Index.nearest(names: Index, text: str, n: u64) -> Vec<u16> {
+    let key = Key.new(text)
+    let row: Vec<u16> = []
+    let all: Vec<(f32, u16)> = Vec.with_capacity(names.keys.len())
+    for i in 0..names.keys.len() {
+        all.push((similar(key.chars, names.keys[i].chars, mut row), i.to_u16()))
+    }
+    all.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<u16> = []
+    for i in 0..std.num.min(n, all.len()) { out.push(all[i].1) }
+    out
+}
+
+/// `allowed`에 드는 이름 중에서만 찾는다.
+pub fn Index.find_in(names: Index, text: str, allowed: u16 -> bool) -> Option<Match> {
+    let key = Key.new(text)
+    if key.len() < 2 { return .None }
+    let hangul = key.hangul()
+    // 이름마다 다시 쓴다.
+    let row: Vec<u16> = Vec.with_capacity(key.len() + 1)
+    let found = false
+    let id: u16 = 0
+    let best: f32 = 0.0
+    let second: f32 = 0.0
+    for i in 0..names.keys.len() {
+        if !allowed(i.to_u16()) { continue }
+        let name: view Key = names.keys[i]
+        let score: f32 = similar(key.chars, name.chars, mut row)
+        // 옆의 테두리가 글자로 읽혀 붙는 일이 잦다. 온전히 들어 있으면 조금만 깎는다.
+        // 테두리는 대개 영문자로 읽히니, 한글이 남으면 더 긴 다른 이름일 수 있다.
+        if name.len() >= 6 && key.len() > name.len() {
+            let own = name.hangul()
+            let left: u64 = if hangul > own { hangul - own } else { 0 }
+            let extra: f32 = (key.len() - name.len()).to_f32() * 0.02 + left.to_f32() * 0.03
+            score = std.f32.max(score, held(name.chars, key.chars, mut row) - 0.05 - extra)
+        }
+        if found && best >= score {
+            second = std.f32.max(second, score)
+        } else {
+            second = if found { best } else { 0.0 }
+            best = score
+            id = i.to_u16()
+            found = true
+        }
+    }
+    if !found { return .None }
+    .Some(Match { id: id, score: best, margin: best - second })
+}

@@ -1,0 +1,627 @@
+/// Windows 함수, 구조체, 상수. 손잡이와 주소는 모두 `u64`이고 0이 "없음"이다.
+///
+/// 문자열은 끝에 0이 붙은 UTF-16이다. `wide`로 만든다.
+namespace win.sys
+
+/// C에 넘기는 주소. LLVM에서 포인터로 나가야 해서 정수와 따로 둔다.
+@derive(Copy)
+@repr(transparent)
+pub struct Raw { priv addr: u64 }
+
+@inline
+pub fn raw(addr: u64) -> Option<Raw> {
+    if addr == 0 { .None } else { .Some(Raw { addr }) }
+}
+
+@derive(Copy, Eq, Show, std.Default)
+@repr(C)
+pub struct Point {
+    pub x: i32
+    pub y: i32
+}
+
+@derive(Copy, Eq, Show, std.Default)
+@repr(C)
+pub struct Size {
+    pub cx: i32
+    pub cy: i32
+}
+
+@derive(Copy, Eq, Show, std.Default)
+@repr(C)
+pub struct Rect {
+    pub left: i32
+    pub top: i32
+    pub right: i32
+    pub bottom: i32
+}
+
+/// `BITMAPINFO` (44바이트). 머리와 안 쓰는 색 하나.
+@derive(Copy)
+@repr(C)
+pub struct BitmapInfo {
+    pub size: u32
+    pub width: i32
+    pub height: i32
+    pub planes: u16
+    pub bit_count: u16
+    pub compression: u32
+    pub size_image: u32
+    pub x_pels: i32
+    pub y_pels: i32
+    pub clr_used: u32
+    pub clr_important: u32
+    pub colors: u32
+}
+
+/// `BLENDFUNCTION`.
+@derive(Copy)
+@repr(C)
+pub struct BlendFunction {
+    pub op: u8
+    pub flags: u8
+    pub source_alpha: u8
+    pub alpha_format: u8
+}
+
+/// `WNDCLASSW` (72바이트). `wnd_proc`은 `@c_symbol`로 얻은 `CFn`의 `.raw()`,
+/// `class_name`은 `keep_wide`로 만든 주소다.
+@derive(Copy)
+@repr(C)
+pub struct WndClass {
+    pub style: u32 = 0
+    pub wnd_proc: u64
+    pub cls_extra: i32 = 0
+    pub wnd_extra: i32 = 0
+    pub instance: u64
+    pub icon: u64 = 0
+    pub cursor: u64 = 0
+    pub background: u64 = 0
+    pub menu_name: u64 = 0
+    pub class_name: u64
+}
+
+/// `MSG` (48바이트).
+@derive(Copy, std.Default)
+@repr(C)
+pub struct Msg {
+    pub hwnd: u64
+    pub message: u32
+    pub wparam: u64
+    pub lparam: i64
+    pub time: u32
+    pub x: i32
+    pub y: i32
+}
+
+/// `TRACKMOUSEEVENT` (24바이트).
+@derive(Copy)
+@repr(C)
+pub struct TrackMouse {
+    pub cb_size: u32
+    pub flags: u32
+    pub hwnd: u64
+    pub hover_time: u32
+}
+
+/// `MINMAXINFO` (40바이트). `WM_GETMINMAXINFO`의 lparam이 가리킨다.
+@derive(Copy)
+@repr(C)
+pub struct MinMaxInfo {
+    pub reserved: Point
+    pub max_size: Point
+    pub max_position: Point
+    pub min_track: Point
+    pub max_track: Point
+}
+
+/// `SYSTEMTIME` (16바이트).
+@derive(Copy, std.Default)
+@repr(C)
+pub struct SystemTime {
+    pub year: u16
+    pub month: u16
+    pub day_of_week: u16
+    pub day: u16
+    pub hour: u16
+    pub minute: u16
+    pub second: u16
+    pub millis: u16
+}
+
+/// `NOTIFYICONDATAW` (976바이트).
+@derive(Copy)
+@repr(C)
+pub struct NotifyIconData {
+    pub cb_size: u32
+    pub hwnd: u64
+    pub id: u32
+    pub flags: u32
+    pub callback_message: u32
+    pub icon: u64
+    pub tip: [u16; 128]
+    pub state: u32
+    pub state_mask: u32
+    pub info: [u16; 256]
+    pub version: u32
+    pub info_title: [u16; 64]
+    pub info_flags: u32
+    pub item_a: u32
+    pub item_b: u32
+    pub item_c: u32
+    pub item_d: u32
+    pub balloon_icon: u64
+}
+
+pub fn NotifyIconData.new(hwnd: u64, id: u32, flags: u32, message: u32, icon: u64) -> NotifyIconData {
+    NotifyIconData {
+        cb_size: std.mem.size_of<NotifyIconData>().to_u32(),
+        hwnd, id, flags,
+        callback_message: message,
+        icon,
+        tip: [0u16; 128],
+        state: 0,
+        state_mask: 0,
+        info: [0u16; 256],
+        version: 0,
+        info_title: [0u16; 64],
+        info_flags: 0,
+        item_a: 0, item_b: 0, item_c: 0, item_d: 0,
+        balloon_icon: 0,
+    }
+}
+
+pub fn NotifyIconData.set_tip(mut d: NotifyIconData, text: str) { put(mut d.tip, text) }
+
+pub fn NotifyIconData.set_info(mut d: NotifyIconData, title: str, text: str) {
+    put(mut d.info_title, title)
+    put(mut d.info, text)
+}
+
+/// 넘치면 자른다. 마지막 칸은 0으로 남긴다.
+priv fn put(mut target: [u16], text: str) {
+    let units = std.utf16.utf8_to_utf16(text)
+    let count = std.num.min<u64>(units.len(), target.len() - 1)
+    for i in 0..count { target[i] = units[i] }
+}
+
+pub shareable extern service Win {
+    // kernel32
+    fn get_last_error() -> u32 = "GetLastError"
+    fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    fn get_current_process_id() -> u32 = "GetCurrentProcessId"
+    fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    fn query_full_process_image_name(process: u64, flags: u32, @ptr mut name: [u16], mut size: u32) -> i32 = "QueryFullProcessImageNameW"
+    fn sleep(ms: u32) = "Sleep"
+    fn create_waitable_timer_ex(security: u64, name: u64, flags: u32, access: u32) -> u64 = "CreateWaitableTimerExW"
+    fn set_waitable_timer(timer: u64, mut due: i64, period: i32, done: u64, arg: u64, resume: i32) -> i32 = "SetWaitableTimer"
+    fn wait_for_single_object(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    fn query_performance_counter(mut count: i64) -> i32 = "QueryPerformanceCounter"
+    fn query_performance_frequency(mut frequency: i64) -> i32 = "QueryPerformanceFrequency"
+    fn get_module_handle(name: u64) -> u64 = "GetModuleHandleW"
+    fn get_local_time(mut time: SystemTime) = "GetLocalTime"
+    fn create_mutex(attributes: u64, owner: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    fn format_message(flags: u32, source: u64, id: u32, language: u32, @ptr mut text: [u16], size: u32, args: u64) -> u32 = "FormatMessageW"
+    /// `RtlMoveMemory`. `copy_from`과 `copy_to`로 부른다.
+    fn move_out(@ptr mut dst: [u8], src: Option<Raw>, count: u64) = "RtlMoveMemory"
+    fn move_in(dst: Option<Raw>, @ptr src: [u8], count: u64) = "RtlMoveMemory"
+
+    // user32: 창
+    fn is_iconic(hwnd: u64) -> i32 = "IsIconic"
+    fn is_window(hwnd: u64) -> i32 = "IsWindow"
+    fn is_window_visible(hwnd: u64) -> i32 = "IsWindowVisible"
+    fn get_client_rect(hwnd: u64, mut rect: Rect) -> i32 = "GetClientRect"
+    fn get_window_rect(hwnd: u64, mut rect: Rect) -> i32 = "GetWindowRect"
+    fn client_to_screen(hwnd: u64, mut point: Point) -> i32 = "ClientToScreen"
+    fn screen_to_client(hwnd: u64, mut point: Point) -> i32 = "ScreenToClient"
+    fn get_window(hwnd: u64, command: u32) -> u64 = "GetWindow"
+    fn get_window_long_ptr(hwnd: u64, index: i32) -> i64 = "GetWindowLongPtrW"
+    fn get_window_thread_process_id(hwnd: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
+    fn get_window_display_affinity(hwnd: u64, mut affinity: u32) -> i32 = "GetWindowDisplayAffinity"
+    fn set_window_display_affinity(hwnd: u64, affinity: u32) -> i32 = "SetWindowDisplayAffinity"
+    fn enum_windows(visit: u64, data: u64) -> i32 = "EnumWindows"
+    fn find_window(@ptr class: [u16], title: u64) -> u64 = "FindWindowW"
+    fn get_foreground_window() -> u64 = "GetForegroundWindow"
+    fn set_foreground_window(hwnd: u64) -> i32 = "SetForegroundWindow"
+    fn allow_set_foreground_window(pid: u32) -> i32 = "AllowSetForegroundWindow"
+    /// `at`은 `POINT` 값 하나가 레지스터에 든 것이다. `window_from_point`로 부른다.
+    fn window_from_point_raw(at: u64) -> u64 = "WindowFromPoint"
+    fn monitor_from_rect(rect: Rect, flags: u32) -> u64 = "MonitorFromRect"
+    fn update_layered_window(
+        hwnd: u64, screen: u64, at: Point, size: Size, source: u64, from_point: Point, key: u32,
+        blend: BlendFunction, flags: u32,
+    ) -> i32 = "UpdateLayeredWindow"
+    fn register_class(class: WndClass) -> u16 = "RegisterClassW"
+    fn create_window_ex(
+        extra: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32,
+        parent: u64, menu: u64, instance: u64, param: u64,
+    ) -> u64 = "CreateWindowExW"
+    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow"
+    fn show_window(hwnd: u64, command: i32) -> i32 = "ShowWindow"
+    fn set_window_pos(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn load_cursor(instance: u64, name: u64) -> u64 = "LoadCursorW"
+    fn load_icon(instance: u64, name: u64) -> u64 = "LoadIconW"
+    fn get_system_metrics(index: i32) -> i32 = "GetSystemMetrics"
+    fn system_parameters_info(action: u32, param: u32, mut value: i32, update: u32) -> i32 = "SystemParametersInfoW"
+    fn message_box(hwnd: u64, @ptr text: [u16], @ptr title: [u16], flags: u32) -> i32 = "MessageBoxW"
+
+    // user32: 메시지와 입력
+    fn def_window_proc(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 = "DefWindowProcW"
+    fn get_message(mut msg: Msg, hwnd: u64, first: u32, last: u32) -> i32 = "GetMessageW"
+    fn dispatch_message(msg: Msg) -> i64 = "DispatchMessageW"
+    fn post_message(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i32 = "PostMessageW"
+    fn post_quit_message(code: i32) = "PostQuitMessage"
+    fn register_window_message(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW"
+    fn set_timer(hwnd: u64, id: u64, ms: u32, proc: u64) -> u64 = "SetTimer"
+    fn kill_timer(hwnd: u64, id: u64) -> i32 = "KillTimer"
+    fn get_cursor_pos(mut at: Point) -> i32 = "GetCursorPos"
+    fn get_async_key_state(key: i32) -> i16 = "GetAsyncKeyState"
+    fn get_key_state(key: i32) -> i16 = "GetKeyState"
+    fn register_hot_key(hwnd: u64, id: i32, mods: u32, key: u32) -> i32 = "RegisterHotKey"
+    fn unregister_hot_key(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey"
+    fn set_capture(hwnd: u64) -> u64 = "SetCapture"
+    fn release_capture() -> i32 = "ReleaseCapture"
+    fn track_mouse_event(mut track: TrackMouse) -> i32 = "TrackMouseEvent"
+    fn set_win_event_hook(first: u32, last: u32, module: u64, proc: u64, pid: u32, tid: u32, flags: u32) -> u64 = "SetWinEventHook"
+
+    // user32: 배율
+    fn get_dpi_for_system() -> u32 = "GetDpiForSystem"
+    fn get_dpi_for_window(hwnd: u64) -> u32 = "GetDpiForWindow"
+    fn set_process_dpi_awareness_context(context: u64) -> i32 = "SetProcessDpiAwarenessContext"
+
+    // user32: 메뉴
+    fn create_popup_menu() -> u64 = "CreatePopupMenu"
+    fn destroy_menu(menu: u64) -> i32 = "DestroyMenu"
+    fn append_menu(menu: u64, flags: u32, id: u64, @ptr text: Option<[u16]>) -> i32 = "AppendMenuW"
+    fn track_popup_menu(menu: u64, flags: u32, x: i32, y: i32, reserved: i32, hwnd: u64, rect: u64) -> i32 = "TrackPopupMenu"
+
+    // shell32
+    fn shell_notify_icon(message: u32, data: NotifyIconData) -> i32 = "Shell_NotifyIconW"
+    fn shell_execute(hwnd: u64, @ptr verb: [u16], @ptr file: [u16], params: u64, folder: u64, show: i32) -> u64 = "ShellExecuteW"
+
+    // dwmapi
+    fn dwm_flush() -> i32 = "DwmFlush"
+    fn dwm_get_window_attribute(hwnd: u64, attribute: u32, @ptr mut value: [i32], size: u32) -> i32 = "DwmGetWindowAttribute"
+    fn dwm_set_window_attribute(hwnd: u64, attribute: u32, @ptr value: [u32], size: u32) -> i32 = "DwmSetWindowAttribute"
+
+    // gdi32
+    fn get_dc(hwnd: u64) -> u64 = "GetDC"
+    fn release_dc(hwnd: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn create_compatible_dc(dc: u64) -> u64 = "CreateCompatibleDC"
+    fn delete_dc(dc: u64) -> i32 = "DeleteDC"
+    fn create_dib_section(dc: u64, info: BitmapInfo, usage: u32, mut bits: u64, section: u64, offset: u32) -> u64 = "CreateDIBSection"
+    fn select_object(dc: u64, object: u64) -> u64 = "SelectObject"
+    fn delete_object(object: u64) -> i32 = "DeleteObject"
+    fn set_stretch_blt_mode(dc: u64, mode: i32) -> i32 = "SetStretchBltMode"
+    fn bit_blt(dc: u64, x: i32, y: i32, w: i32, h: i32, source: u64, sx: i32, sy: i32, rop: u32) -> i32 = "BitBlt"
+    fn stretch_blt(
+        dc: u64, x: i32, y: i32, w: i32, h: i32, source: u64, sx: i32, sy: i32, sw: i32, sh: i32, rop: u32,
+    ) -> i32 = "StretchBlt"
+    fn gdi_flush() -> i32 = "GdiFlush"
+
+    // ole32, combase
+    fn co_initialize_ex(reserved: u64, model: u32) -> i32 = "CoInitializeEx"
+    fn co_create_instance(class: win.com.Guid, outer: u64, context: u32, iid: win.com.Guid, mut made: u64) -> i32 = "CoCreateInstance"
+    fn co_task_mem_alloc(size: u64) -> u64 = "CoTaskMemAlloc"
+    fn co_task_mem_free(at: u64) = "CoTaskMemFree"
+    fn create_stream_on_hglobal(memory: u64, delete: i32, mut stream: u64) -> i32 = "CreateStreamOnHGlobal"
+    fn ro_initialize(kind: u32) -> i32 = "RoInitialize"
+    fn ro_get_activation_factory(class: u64, iid: win.com.Guid, mut factory: u64) -> i32 = "RoGetActivationFactory"
+    fn windows_create_string(@ptr text: [u16], len: u32, mut made: u64) -> i32 = "WindowsCreateString"
+    fn windows_delete_string(text: u64) -> i32 = "WindowsDeleteString"
+    fn windows_get_string_raw_buffer(text: u64, mut len: u32) -> u64 = "WindowsGetStringRawBuffer"
+
+    // d2d1, dwrite, d3d11, windowscodecs
+    fn d2d1_create_factory(kind: u32, iid: win.com.Guid, options: u64, mut factory: u64) -> i32 = "D2D1CreateFactory"
+    fn dwrite_create_factory(kind: u32, iid: win.com.Guid, mut factory: u64) -> i32 = "DWriteCreateFactory"
+    fn d3d11_create_device(
+        adapter: u64, driver: u32, software: u64, flags: u32, levels: u64, level_count: u32, sdk: u32,
+        mut device: u64, level: u64, mut context: u64,
+    ) -> i32 = "D3D11CreateDevice"
+    fn create_direct3d11_device_from_dxgi_device(dxgi: u64, mut device: u64) -> i32 = "CreateDirect3D11DeviceFromDXGIDevice"
+    fn wic_convert_bitmap_source(format: win.com.Guid, source: u64, mut made: u64) -> i32 = "WICConvertBitmapSource"
+
+    // winhttp
+    fn win_http_open(@ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen"
+    fn win_http_set_timeouts(session: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts"
+    fn win_http_connect(session: u64, @ptr host: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect"
+    fn win_http_open_request(
+        connection: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, referrer: u64, accept: u64, flags: u32,
+    ) -> u64 = "WinHttpOpenRequest"
+    fn win_http_send_request(
+        request: u64, headers: u64, headers_len: u32, body: u64, body_len: u32, total: u32, context: u64,
+    ) -> i32 = "WinHttpSendRequest"
+    fn win_http_receive_response(request: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse"
+    fn win_http_query_headers(request: u64, info: u32, name: u64, mut value: u32, mut size: u32, index: u64) -> i32 = "WinHttpQueryHeaders"
+    fn win_http_read_data(request: u64, @ptr mut data: [u8], size: u32, mut got: u32) -> i32 = "WinHttpReadData"
+    fn win_http_close_handle(handle: u64) -> i32 = "WinHttpCloseHandle"
+
+    // Windows가 거꾸로 부르는 우리 함수의 주소. 본문은 win.window, win.ocr, win.laid에 있다.
+    @c_symbol("mephistopheles_visit") fn visit_address() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("mephistopheles_read") fn read_address() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("mephistopheles_gap_query") fn gap_query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("mephistopheles_gap_add") fn gap_add() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("mephistopheles_gap_release") fn gap_release() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("mephistopheles_gap_draw") fn gap_draw() -> std.ffi.CFn<fn(u64, u64, u64, f32, f32, i32, i32, u64) -> i32>
+    @c_symbol("mephistopheles_gap_metrics") fn gap_metrics() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("mephistopheles_gap_overhang") fn gap_overhang() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("mephistopheles_gap_breaks") fn gap_breaks() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+}
+
+/// `src`부터 `dst.len()`바이트를 베껴 온다.
+@inline
+pub fn copy_from(src: u64, mut dst: [u8]) needs { std.Unsafe, Win, win.com.Com } {
+    let count = dst.len()
+    if count == 0 { return }
+    assert src != 0
+    Win.move_out(mut dst, raw(src), count)
+}
+
+/// `src`를 `dst`에 베껴 넣는다.
+@inline
+pub fn copy_to(dst: u64, src: [u8]) needs { std.Unsafe, Win, win.com.Com } {
+    let count = src.len()
+    if count == 0 { return }
+    assert dst != 0
+    Win.move_in(raw(dst), src, count)
+}
+
+/// 길이를 `len`으로 맞춘다. 모자라면 새로 잡는다. 내용은 부른 쪽이 모두 덮어쓴다.
+pub fn fit(mut bytes: Vec<u8>, len: u64) {
+    if bytes.len() < len { bytes = Vec.filled<u8>(len, 0) } else { bytes.truncate(len) }
+}
+
+/// 끝에 0을 붙인 UTF-16.
+pub fn wide(text: str) -> Vec<u16> {
+    let units = std.utf16.utf8_to_utf16(text)
+    units.push(0)
+    units
+}
+
+/// 처음 나오는 0 앞까지.
+pub fn narrow(units: [u16]) -> str {
+    let end: u64 = 0
+    while end < units.len() && units[end] != 0 { end += 1 }
+    std.utf16.utf16_to_utf8_lossy(units[0..end])
+}
+
+/// 구조체에 주소로 넣을 문자열. 다 쓰면 `Win.co_task_mem_free`로 돌려준다.
+pub fn keep_wide(text: str) -> u64 needs { std.Unsafe, Win, win.com.Com } {
+    let units = wide(text)
+    let at = Win.co_task_mem_alloc(units.len() * 2)
+    assert at != 0
+    let target = std.ffi.MutPtr.from_raw<u16>(at)
+    for i in 0..units.len() { target.write_at(i, units[i]) }
+    at
+}
+
+/// 화면의 `(x, y)`에 있는 창.
+pub fn window_from_point(x: i32, y: i32) -> u64 needs { std.Unsafe, Win, win.com.Com } {
+    Win.window_from_point_raw(x.to_u32().to_u64() | (y.to_u32().to_u64() << 32))
+}
+
+/// 1밀리초를 제대로 재는 타이머. `Sleep(1)`은 보통 15밀리초를 쉰다. 못 만들면 0이다.
+pub fn fine_timer() -> u64 needs { std.Unsafe, Win, win.com.Com } {
+    // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, SYNCHRONIZE | TIMER_MODIFY_STATE
+    Win.create_waitable_timer_ex(0, 0, 2, 0x0010_0002)
+}
+
+/// 1밀리초쯤 쉰다.
+pub fn nap(timer: u64) needs { std.Unsafe, Win, win.com.Com } {
+    // 음수는 지금부터 잰 시간이고 단위는 100나노초다.
+    let due: i64 = -10_000
+    if timer != 0 && Win.set_waitable_timer(timer, mut due, 0, 0, 0, 0) != 0 {
+        let _ = Win.wait_for_single_object(timer, 100)
+    } else {
+        Win.sleep(1)
+    }
+}
+
+/// 시간을 재는 데 쓰는 마이크로초.
+pub fn micros() -> u64 needs { std.Unsafe, Win, win.com.Com } {
+    let count: i64 = 0
+    let frequency: i64 = 1
+    let _ = Win.query_performance_counter(mut count)
+    let _ = Win.query_performance_frequency(mut frequency)
+    let c = count.to_u64()
+    let f = frequency.to_u64()
+    c / f * 1_000_000 + c % f * 1_000_000 / f
+}
+
+// 오류
+pub const S_OK: i32 = 0
+pub const E_FAIL: i32 = -2147467259
+pub const E_NOINTERFACE: i32 = -2147467262
+pub const E_POINTER: i32 = -2147467261
+pub const ERROR_ALREADY_EXISTS: u32 = 183
+pub const FORMAT_MESSAGE_FROM_SYSTEM: u32 = 4096
+pub const FORMAT_MESSAGE_IGNORE_INSERTS: u32 = 512
+
+// 프로세스와 COM
+pub const PROCESS_NAME_WIN32: u32 = 0
+pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 4096
+pub const RO_INIT_MULTITHREADED: u32 = 1
+pub const COINIT_MULTITHREADED: u32 = 0
+pub const CLSCTX_INPROC_SERVER: u32 = 1
+pub const GENERIC_READ: u32 = 2147483648
+pub const GENERIC_WRITE: u32 = 1073741824
+
+// 그림 복사
+pub const BI_RGB: u32 = 0
+pub const DIB_RGB_COLORS: u32 = 0
+pub const HALFTONE: i32 = 4
+pub const SRCCOPY: u32 = 13369376
+pub const AC_SRC_OVER: u8 = 0
+pub const AC_SRC_ALPHA: u8 = 1
+pub const ULW_ALPHA: u32 = 2
+
+// 창
+pub const GW_HWNDPREV: u32 = 3
+pub const GWL_EXSTYLE: i32 = -20
+pub const SPI_GETCLIENTAREAANIMATION: u32 = 4162
+pub const WDA_NONE: u32 = 0
+pub const WDA_EXCLUDEFROMCAPTURE: u32 = 17
+pub const DWMWA_NCRENDERING_POLICY: u32 = 2
+pub const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9
+pub const DWMWA_CLOAKED: u32 = 14
+pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33
+pub const DWMWA_BORDER_COLOR: u32 = 34
+pub const DWMWA_COLOR_NONE: u32 = 4294967294
+pub const DWMNCRP_DISABLED: u32 = 1
+pub const DWMWCP_DONOTROUND: u32 = 1
+pub const WS_POPUP: u32 = 2147483648
+pub const WS_THICKFRAME: u32 = 262144
+pub const WS_MINIMIZEBOX: u32 = 131072
+pub const WS_EX_TOPMOST: u32 = 8
+pub const WS_EX_TRANSPARENT: u32 = 32
+pub const WS_EX_TOOLWINDOW: u32 = 128
+pub const WS_EX_APPWINDOW: u32 = 262144
+pub const WS_EX_LAYERED: u32 = 524288
+pub const WS_EX_NOACTIVATE: u32 = 134217728
+/// `(HWND)0`, `(HWND)-1`, `(HWND)-2`.
+pub const HWND_TOP: u64 = 0
+pub const HWND_TOPMOST: u64 = 0xFFFF_FFFF_FFFF_FFFF
+pub const HWND_NOTOPMOST: u64 = 0xFFFF_FFFF_FFFF_FFFE
+pub const SWP_NOSIZE: u32 = 1
+pub const SWP_NOMOVE: u32 = 2
+pub const SWP_NOZORDER: u32 = 4
+pub const SWP_NOACTIVATE: u32 = 16
+pub const SWP_FRAMECHANGED: u32 = 32
+pub const SWP_SHOWWINDOW: u32 = 64
+pub const SW_HIDE: i32 = 0
+pub const SW_SHOWNORMAL: i32 = 1
+pub const SW_SHOW: i32 = 5
+pub const SW_MINIMIZE: i32 = 6
+pub const SW_RESTORE: i32 = 9
+pub const SM_CXSCREEN: i32 = 0
+pub const SM_CYSCREEN: i32 = 1
+pub const MONITOR_DEFAULTTONULL: u32 = 0
+pub const ASFW_ANY: u32 = 4294967295
+/// `(DPI_AWARENESS_CONTEXT)-4`.
+pub const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: u64 = 0xFFFF_FFFF_FFFF_FFFC
+/// 이름 자리에 넣는 번호.
+pub const IDC_ARROW: u64 = 32512
+pub const IDI_APPLICATION: u64 = 32512
+pub const MB_ICONERROR: u32 = 16
+
+// 메시지
+pub const WM_NULL: u32 = 0
+pub const WM_MOVE: u32 = 3
+pub const WM_SIZE: u32 = 5
+pub const WM_PAINT: u32 = 15
+pub const WM_CLOSE: u32 = 16
+pub const WM_ERASEBKGND: u32 = 20
+pub const WM_MOUSEACTIVATE: u32 = 33
+pub const WM_GETMINMAXINFO: u32 = 36
+pub const WM_NCCALCSIZE: u32 = 131
+pub const WM_NCHITTEST: u32 = 132
+pub const WM_NCPAINT: u32 = 133
+pub const WM_NCACTIVATE: u32 = 134
+pub const WM_KEYDOWN: u32 = 256
+pub const WM_SYSKEYDOWN: u32 = 260
+pub const WM_TIMER: u32 = 275
+pub const WM_MOUSEMOVE: u32 = 512
+pub const WM_LBUTTONDOWN: u32 = 513
+pub const WM_LBUTTONUP: u32 = 514
+pub const WM_RBUTTONUP: u32 = 517
+pub const WM_MOUSEWHEEL: u32 = 522
+pub const WM_MOUSELEAVE: u32 = 675
+pub const WM_DPICHANGED: u32 = 736
+pub const WM_HOTKEY: u32 = 786
+pub const WM_APP: u32 = 32768
+pub const MA_NOACTIVATE: i64 = 3
+pub const HTCLIENT: i64 = 1
+pub const HTCAPTION: i64 = 2
+pub const HTLEFT: i64 = 10
+pub const HTRIGHT: i64 = 11
+pub const HTTOP: i64 = 12
+pub const HTTOPLEFT: i64 = 13
+pub const HTTOPRIGHT: i64 = 14
+pub const HTBOTTOM: i64 = 15
+pub const HTBOTTOMLEFT: i64 = 16
+pub const HTBOTTOMRIGHT: i64 = 17
+pub const WHEEL_DELTA: i32 = 120
+pub const EVENT_SYSTEM_FOREGROUND: u32 = 3
+pub const WINEVENT_OUTOFCONTEXT: u32 = 0
+pub const TME_LEAVE: u32 = 2
+
+// 글쇠
+pub const VK_LBUTTON: i32 = 1
+pub const VK_TAB: i32 = 9
+pub const VK_RETURN: i32 = 13
+pub const VK_SHIFT: i32 = 16
+pub const VK_CONTROL: i32 = 17
+pub const VK_MENU: i32 = 18
+pub const VK_ESCAPE: i32 = 27
+pub const VK_SPACE: i32 = 32
+pub const MOD_ALT: u32 = 1
+pub const MOD_CONTROL: u32 = 2
+pub const MOD_SHIFT: u32 = 4
+pub const MOD_NOREPEAT: u32 = 16384
+
+// 알림 아이콘과 메뉴
+pub const NIM_ADD: u32 = 0
+pub const NIM_MODIFY: u32 = 1
+pub const NIM_DELETE: u32 = 2
+pub const NIF_MESSAGE: u32 = 1
+pub const NIF_ICON: u32 = 2
+pub const NIF_TIP: u32 = 4
+pub const NIF_INFO: u32 = 16
+pub const MF_STRING: u32 = 0
+pub const MF_SEPARATOR: u32 = 2048
+pub const TPM_NONOTIFY: u32 = 128
+pub const TPM_RETURNCMD: u32 = 256
+
+// 인터넷
+pub const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4
+pub const WINHTTP_FLAG_SECURE: u32 = 8388608
+pub const WINHTTP_QUERY_STATUS_CODE: u32 = 19
+pub const WINHTTP_QUERY_FLAG_NUMBER: u32 = 536870912
+pub const INTERNET_DEFAULT_HTTPS_PORT: u16 = 443
+
+// 그래픽
+pub const D3D_DRIVER_TYPE_HARDWARE: u32 = 1
+pub const D3D11_SDK_VERSION: u32 = 7
+pub const D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS: u32 = 8
+pub const D3D11_CREATE_DEVICE_BGRA_SUPPORT: u32 = 32
+pub const D3D11_USAGE_DEFAULT: u32 = 0
+pub const D3D11_USAGE_STAGING: u32 = 3
+pub const D3D11_BIND_SHADER_RESOURCE: u32 = 8
+pub const D3D11_BIND_RENDER_TARGET: u32 = 32
+pub const D3D11_CPU_ACCESS_READ: u32 = 131072
+pub const D3D11_RESOURCE_MISC_GENERATE_MIPS: u32 = 1
+pub const D3D11_MAP_READ: u32 = 1
+pub const DXGI_FORMAT_B8G8R8A8_UNORM: u32 = 87
+pub const D2D1_FACTORY_TYPE_SINGLE_THREADED: u32 = 0
+pub const D2D1_RENDER_TARGET_TYPE_SOFTWARE: u32 = 1
+pub const D2D1_ALPHA_MODE_PREMULTIPLIED: u32 = 1
+pub const D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE: u32 = 2
+pub const D2D1_ANTIALIAS_MODE_PER_PRIMITIVE: u32 = 0
+pub const D2D1_DASH_STYLE_CUSTOM: u32 = 5
+pub const D2D1_GAMMA_2_2: u32 = 0
+pub const D2D1_EXTEND_MODE_CLAMP: u32 = 0
+pub const D2D1_BITMAP_INTERPOLATION_MODE_LINEAR: u32 = 1
+pub const D2D1_DRAW_TEXT_OPTIONS_NONE: u32 = 0
+pub const D2D1_DRAW_TEXT_OPTIONS_CLIP: u32 = 2
+pub const DWRITE_FACTORY_TYPE_SHARED: u32 = 0
+pub const DWRITE_FONT_WEIGHT_NORMAL: u32 = 400
+pub const DWRITE_FONT_WEIGHT_SEMI_BOLD: u32 = 600
+pub const DWRITE_FONT_WEIGHT_BOLD: u32 = 700
+pub const DWRITE_FONT_STYLE_NORMAL: u32 = 0
+pub const DWRITE_FONT_STRETCH_NORMAL: u32 = 5
+pub const DWRITE_TEXT_ALIGNMENT_LEADING: u32 = 0
+pub const DWRITE_TEXT_ALIGNMENT_TRAILING: u32 = 1
+pub const DWRITE_TEXT_ALIGNMENT_CENTER: u32 = 2
+pub const DWRITE_PARAGRAPH_ALIGNMENT_CENTER: u32 = 2
+pub const DWRITE_WORD_WRAPPING_NO_WRAP: u32 = 1
+pub const DWRITE_TRIMMING_GRANULARITY_CHARACTER: u32 = 1
+pub const DWRITE_LINE_SPACING_METHOD_PROPORTIONAL: u32 = 2
+pub const DWRITE_BREAK_CONDITION_NEUTRAL: i32 = 0
+pub const DWRITE_BREAK_CONDITION_MAY_NOT_BREAK: i32 = 2
+
+// 그림 파일
+pub const WICBITMAPENCODERNOCACHE: u32 = 2
+pub const WICBITMAPINTERPOLATIONMODEFANT: u32 = 3
+pub const WICDECODEMETADATACACHEONDEMAND: u32 = 0
+pub const STREAM_SEEK_SET: u32 = 0
+pub const STREAM_SEEK_CUR: u32 = 1

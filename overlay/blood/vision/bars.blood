@@ -1,0 +1,165 @@
+/// 전체 화면에서 게임이 두르는 검은 띠.
+///
+/// 게임 안에서 고른 해상도와 모니터의 비율이 다르면 게임은 화면을 가운데에 맞추고 남는 자리를
+/// 까맣게 비운다. 게임 화면의 어두운 가장자리는 조금이라도 밝은 점이 있거나 양쪽 너비가 다르다.
+/// 띠는 완전히 까맣고 양쪽 너비가 같다. FPS 표시처럼 다른 프로그램이 띠 위에 그린 작은 글자는
+/// 게임 화면으로 치지 않는다.
+namespace vision.bars
+
+/// 이보다 좁으면 띠로 보지 않는다.
+priv const THIN: u64 = 8
+/// 고른 해상도가 홀수로 떨어지면 양쪽이 이만큼 다를 수 있다.
+priv const UNEVEN: u64 = 2
+/// 이만큼 거듭 보여야 띠가 넓어진 것으로 친다. `Border.recent`의 길이와 같다.
+priv const REPEAT: u64 = 6
+/// 띠에서 글자가 있는 줄이 이만큼(몇 분의 일) 이하여야 덧그린 표시로 본다.
+priv const NOTE: u64 = 4
+/// 비율 때문에 생기는 띠는 이만큼(몇 분의 일)보다 넓고, 와이드를 꽉 채우는 화면의 위아래 띠는
+/// 이만큼을 넘지 않는다. 3440×1440에서 각각 440칸과 35줄이다.
+priv const SLIM: u64 = 20
+
+/// `i`번째 점이 까맣지 않은지.
+@inline
+priv fn lit(px: [u8], i: u64) -> bool {
+    let at: u64 = i * 4
+    (px[at] | px[at + 1] | px[at + 2]) != 0
+}
+
+/// `from`번째 점부터 `step`칸씩 `count`개 가운데 까맣지 않은 것이 있는지.
+priv fn any_lit(px: [u8], from: u64, step: u64, count: u64) -> bool {
+    let i: u64 = from
+    for _ in 0..count {
+        if lit(px, i) { return true }
+        i += step
+    }
+    false
+}
+
+/// 양쪽이 고르면 좁은 쪽의 너비, 띠가 아니면 0.
+priv fn even(a: u64, b: u64) -> u64 {
+    let least: u64 = std.num.min<u64>(a, b)
+    if least >= THIN && std.num.max<u64>(a, b) - least <= UNEVEN { least } else { 0 }
+}
+
+/// 한쪽 띠의 너비(좌우)와 높이(위아래). 완전히 까만 그림에서는 알 수 없으므로 `None`.
+priv fn measure(frame: vision.frame.Frame) -> Option<(u64, u64)> {
+    let w: u64 = frame.width.to_u64()
+    let h: u64 = frame.height.to_u64()
+    let px: [u8] = frame.pixels
+    let top: u64 = 0
+    while top < h && !any_lit(px, top * w, 1, w) { top += 1 }
+    if top == h { return .None }
+    let bottom: u64 = 0
+    while !any_lit(px, (h - 1 - bottom) * w, 1, w) { bottom += 1 }
+    let left: u64 = w
+    let right: u64 = w
+    for y in top..h - bottom {
+        let start: u64 = y * w
+        for x in 0..left {
+            if lit(px, start + x) {
+                left = x
+                break
+            }
+        }
+        for x in 0..right {
+            if lit(px, start + w - 1 - x) {
+                right = x
+                break
+            }
+        }
+    }
+    // 비율을 맞추는 띠는 한 방향에만 생긴다.
+    let across: u64 = even(left, right)
+    let down: u64 = even(top, bottom)
+    if across == 0 && down == 0 {
+        .Some(written_on(px, w, h, std.num.max<u64>(top, bottom)))
+    } else if across != 0 && down != 0 {
+        .Some((0, 0))
+    } else {
+        .Some((across, down))
+    }
+}
+
+/// 왼쪽 끝이 `from`이고 너비가 `wide`인 자리에서 글자가 있는 줄 수.
+priv fn lit_rows(px: [u8], w: u64, h: u64, from: u64, wide: u64) -> u64 {
+    let n: u64 = 0
+    for y in 0..h {
+        if any_lit(px, y * w + from, 1, wide) { n += 1 }
+    }
+    n
+}
+
+/// 위쪽 끝이 `from`이고 높이가 `tall`인 자리에서 글자가 있는 칸 수.
+priv fn lit_columns(px: [u8], w: u64, from: u64, tall: u64) -> u64 {
+    let n: u64 = 0
+    for x in 0..w {
+        if any_lit(px, from * w + x, w, tall) { n += 1 }
+    }
+    n
+}
+
+/// 한쪽은 완전히 까맣고 다른 쪽에만 글자가 조금 있는지.
+priv fn noted(one: u64, other: u64, most: u64) -> bool {
+    std.num.min<u64>(one, other) == 0 && std.num.max<u64>(one, other) <= most
+}
+
+/// 덧그린 글자 때문에 양쪽이 달라 보이는 띠. 게임이 16:9로 그려졌을 때의 자리와, 와이드를 꽉
+/// 채우는 화면(테마팩, 이벤트)이 위아래에 남기는 얇은 띠만 본다. `thick`은 위아래 중 넓은 쪽이다.
+priv fn written_on(px: [u8], w: u64, h: u64, thick: u64) -> (u64, u64) {
+    let x: u64 = w.saturating_sub(h * 16 / 9) / 2
+    let room: u64 = h.saturating_sub(w * 9 / 16) / 2
+    let wide: bool = x >= w / SLIM
+    if wide && noted(lit_rows(px, w, h, 0, x), lit_rows(px, w, h, w - x, x), h / NOTE) {
+        return (x, 0)
+    }
+    // 창 모드의 어두운 화면을 띠로 보지 않게, 모니터와 비율이 뚜렷이 다를 때만 본다.
+    let y: u64 = if wide && thick <= h / SLIM {
+        thick
+    } else if room >= h / SLIM {
+        room
+    } else {
+        0
+    }
+    if y >= THIN && noted(lit_columns(px, w, 0, y), lit_columns(px, w, h - y, y), w / NOTE) {
+        return (0, y)
+    }
+    (0, 0)
+}
+
+/// 최근에 본 띠들. 어두운 화면에서는 띠가 넓어 보일 수 있어 가장 좁았던 것을 믿는다.
+pub struct Border {
+    /// 새것부터 `count`개.
+    pub recent: [(u64, u64); 6],
+    pub count: u64,
+}
+
+pub fn Border.new() -> Border {
+    Border { recent: [(0u64, 0u64); 6], count: 0 }
+}
+
+impl std.Default for Border {
+    fn default() -> Self { Border.new() }
+}
+
+pub fn Border.add(mut b: Border, frame: vision.frame.Frame) {
+    let .Some(bars) = measure(frame) else { return }
+    if b.count < REPEAT { b.count += 1 }
+    let i: u64 = b.count - 1
+    while i > 0 {
+        b.recent[i] = b.recent[i - 1]
+        i -= 1
+    }
+    b.recent[0] = bars
+}
+
+/// `window` 가운데 게임이 실제로 그려지는 자리.
+pub fn Border.inside(b: Border, window: vision.frame.Area) -> vision.frame.Area {
+    let (across, down) = b.recent[0]
+    for i in 1..b.count {
+        across = std.num.min<u64>(across, b.recent[i].0)
+        down = std.num.min<u64>(down, b.recent[i].1)
+    }
+    let x: i32 = across.to_i32()
+    let y: i32 = down.to_i32()
+    vision.frame.Area.new(window.x + x, window.y + y, window.width - 2 * x, window.height - 2 * y)
+}

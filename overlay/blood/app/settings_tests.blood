@@ -1,0 +1,27 @@
+namespace app.settings
+
+test "settings survive saving" {
+    let s = Settings {
+        hotkey: Hotkey { mods: MOD_ALT, key: 0x72 },
+        marks: false,
+        panel: true,
+        capture: true,
+        stay: true,
+        pinned: false,
+        moved: (0.25, -0.1),
+        window: .Some(vision.frame.Area.new(-1065, 551, 980, 660)),
+    }
+    assert Settings.from_text(s.to_text()) == s
+    assert s.hotkey.label() == "Alt+F3"
+}
+
+test "nonsense falls back" {
+    let text = "단축키\t0\t65\n옮김\tNaN\t9\n??\n"
+    assert Settings.from_text(text) == Settings.empty()
+    assert Settings.empty().hotkey.label() == "Ctrl+Shift+G"
+}
+
+test "the saved text keeps the shape the old app wrote" {
+    let text = Settings.empty().to_text()
+    assert text == "단축키\t6\t71\n표시\t켬\n패널\t켬\n캡처\t끔\n트레이\t끔\n항상 위\t켬\n옮김\t0\t0\n"
+}

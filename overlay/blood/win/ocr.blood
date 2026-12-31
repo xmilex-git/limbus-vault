@@ -1,0 +1,244 @@
+/// Windows에 들어 있는 한국어 글자 읽기(OCR).
+namespace win.ocr
+
+/// `BitmapPlaneDescription`.
+@derive(Copy)
+@repr(C)
+pub struct Plane {
+    pub start: i32
+    pub width: i32
+    pub height: i32
+    pub stride: i32
+}
+
+/// `Windows.Foundation.Rect`. 왼쪽 위와 크기다.
+@derive(Copy)
+@repr(C)
+pub struct WordArea {
+    pub x: f32
+    pub y: f32
+    pub width: f32
+    pub height: f32
+}
+
+/// IOcrEngine
+@derive(Copy)
+pub struct Reader { engine: u64 }
+
+/// 한국어 글자 읽기가 PC에 없으면 `None`. 부르는 스레드에서 WinRT를 초기화해 둬야 한다.
+pub fn Reader.new() -> Option<Reader> needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let languages = win.com.factory("Windows.Globalization.Language", win.com.IID_ILANGUAGE_FACTORY)?
+    defer win.com.release(languages)
+    let name = win.com.hstring("ko")?
+    let korean: u64 = 0
+    // ILanguageFactory.CreateLanguage [6]
+    let code = win.com.Com.out1(win.com.slot(languages, 6), languages, name, mut korean)
+    win.com.drop_hstring(name)
+    let _ = win.com.got(code, korean)?
+    defer win.com.release(korean)
+    let engines = win.com.factory("Windows.Media.Ocr.OcrEngine", win.com.IID_IOCR_ENGINE_STATICS)?
+    defer win.com.release(engines)
+    // IOcrEngineStatics.IsLanguageSupported [8]
+    let supported: u8 = 0
+    win.com.check(win.com.Com.flag(win.com.slot(engines, 8), engines, korean, mut supported))?
+    if supported == 0 { return .None }
+    // IOcrEngineStatics.TryCreateFromLanguage [9]
+    let engine: u64 = 0
+    let made = win.com.Com.out1(win.com.slot(engines, 9), engines, korean, mut engine)
+    let _ = win.com.got(made, engine)?
+    .Some(Reader { engine })
+}
+
+pub fn Reader.close(move r: Reader) needs { std.Unsafe, win.sys.Win, win.com.Com } { win.com.release(r.engine) }
+
+/// 끝날 때까지 기다린다. 화면 스레드에서 부르지 않는다.
+pub fn Reader.read(r: Reader, frame: vision.frame.Frame) -> Vec<vision.frame.Line> needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let bitmap = to_bitmap(frame)?
+    defer win.com.shut(bitmap)
+    // IOcrEngine.RecognizeAsync [6]
+    let work: u64 = 0
+    let code = win.com.Com.out1(win.com.slot(r.engine, 6), r.engine, bitmap, mut work)
+    let _ = win.com.got(code, work)?
+    defer win.com.release(work)
+    let result = wait(work)?
+    defer win.com.release(result)
+    lines_of(result)?
+}
+
+/// IAsyncOperation이 끝나면 결과를 꺼낸다.
+priv fn wait(work: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let info = win.com.query(work, win.com.IID_IASYNC_INFO)?
+    defer win.com.release(info)
+    // IAsyncInfo.Status [7]. 0 하는 중, 1 끝, 2 그만둠, 3 오류.
+    let status: u32 = 0
+    win.com.check(win.com.Com.word(win.com.slot(info, 7), info, mut status))?
+    let timer = win.sys.fine_timer()
+    defer { if timer != 0 { let _ = win.sys.Win.close_handle(timer) } }
+    while status == 0 {
+        win.sys.nap(timer)
+        win.com.check(win.com.Com.word(win.com.slot(info, 7), info, mut status))?
+    }
+    // IAsyncOperation.GetResults [8]. 못 끝냈으면 그 까닭이 오류로 돌아온다.
+    let made: u64 = 0
+    let code = win.com.Com.out0(win.com.slot(work, 8), work, mut made)
+    // IAsyncInfo.Close [10]
+    let _ = win.com.Com.h0(win.com.slot(info, 10), info)
+    win.com.got(code, made)?
+}
+
+/// IVectorView.Size [7]
+priv fn len_of(list: u64) -> u32 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let len: u32 = 0
+    win.com.check(win.com.Com.word(win.com.slot(list, 7), list, mut len))?
+    len
+}
+
+/// IVectorView.GetAt [6]
+priv fn item(list: u64, i: u32) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let made: u64 = 0
+    let code = win.com.Com.out1(win.com.slot(list, 6), list, i.to_u64(), mut made)
+    win.com.got(code, made)?
+}
+
+priv fn lines_of(result: u64) -> Vec<vision.frame.Line> needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    // IOcrResult.Lines [6]
+    let list = win.com.ask(result, 6)?
+    defer win.com.release(list)
+    let lines: Vec<vision.frame.Line> = []
+    let count = len_of(list)?
+    for i in 0..count { lines.push(line_at(list, i)?) }
+    lines
+}
+
+priv fn line_at(list: u64, i: u32) -> vision.frame.Line needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let line = item(list, i)?
+    defer win.com.release(line)
+    line_of(line)?
+}
+
+priv fn line_of(line: u64) -> vision.frame.Line needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let left = std.f32.MAX
+    let top = std.f32.MAX
+    let right: f32 = 0.0
+    let bottom: f32 = 0.0
+    // IOcrLine.Words [6]
+    let words = win.com.ask(line, 6)?
+    defer win.com.release(words)
+    let count = len_of(words)?
+    for i in 0..count {
+        let r = area_of(words, i)?
+        left = left.min(r.x)
+        top = top.min(r.y)
+        right = right.max(r.x + r.width)
+        bottom = bottom.max(r.y + r.height)
+    }
+    // IOcrLine.Text [7]. 빈 글은 0으로 온다.
+    let text: u64 = 0
+    win.com.check(win.com.Com.out0(win.com.slot(line, 7), line, mut text))?
+    vision.frame.Line {
+        text: win.com.take_hstring(text),
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    }
+}
+
+priv fn area_of(words: u64, i: u32) -> WordArea needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let word = item(words, i)?
+    let area = WordArea { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    // IOcrWord.BoundingRect [6]
+    let code = win.com.Com.word_area(win.com.slot(word, 6), word, mut area)
+    win.com.release(word)
+    win.com.check(code)?
+    area
+}
+
+/// ISoftwareBitmap
+priv fn to_bitmap(frame: vision.frame.Frame) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let bitmaps = win.com.factory("Windows.Graphics.Imaging.SoftwareBitmap", win.com.IID_ISOFTWARE_BITMAP_FACTORY)?
+    defer win.com.release(bitmaps)
+    // ISoftwareBitmapFactory.CreateWithAlpha [7]. Bgra8은 87, 투명도 무시는 2.
+    let bitmap: u64 = 0
+    let code = win.com.Com.out4(
+        win.com.slot(bitmaps, 7), bitmaps, 87, frame.width.to_u64(), frame.height.to_u64(), 2, mut bitmap,
+    )
+    let _ = win.com.got(code, bitmap)?
+    errdefer win.com.shut(bitmap)
+    fill(bitmap, frame)?
+    bitmap
+}
+
+priv fn fill(bitmap: u64, frame: vision.frame.Frame) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    // ISoftwareBitmap.LockBuffer [15]. 쓰기는 2.
+    let buffer: u64 = 0
+    let locked = win.com.Com.out1(win.com.slot(bitmap, 15), bitmap, 2, mut buffer)
+    let _ = win.com.got(locked, buffer)?
+    defer win.com.shut(buffer)
+    // IBitmapBuffer.GetPlaneDescription [7]
+    let plane = Plane { start: 0, width: 0, height: 0, stride: 0 }
+    win.com.check(win.com.Com.plane(win.com.slot(buffer, 7), buffer, 0, mut plane))?
+    // IMemoryBuffer.CreateReference [6]
+    let memory = win.com.query(buffer, win.com.IID_IMEMORY_BUFFER)?
+    defer win.com.release(memory)
+    let reference = win.com.ask(memory, 6)?
+    defer win.com.shut(reference)
+    let access = win.com.query(reference, win.com.IID_IMEMORY_BUFFER_BYTE_ACCESS)?
+    defer win.com.release(access)
+    // IMemoryBufferByteAccess.GetBuffer [3]
+    let data: u64 = 0
+    let capacity: u32 = 0
+    win.com.check(win.com.Com.bytes_at(win.com.slot(access, 3), access, mut data, mut capacity))?
+    let row = frame.width.to_u64() * 4
+    let px: [u8] = frame.pixels
+    for y in 0..frame.height.to_u64() {
+        let start = plane.start.to_u64() + y * plane.stride.to_u64()
+        assert start + row <= capacity.to_u64()
+        win.sys.copy_to(data + start, px[y * row..(y + 1) * row])
+    }
+}
+
+/// 앱이 끼우는 글자 읽기. `reader`는 이 층을 다 쓴 뒤에 닫는다.
+pub layer Windows(reader: Reader): vision.screen.Ocr needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    fn read(picture: vision.frame.Frame) -> Vec<vision.frame.Line> {
+        // 한 장 못 읽은 것은 다음에 다시 읽으면 되므로 빈 결과로 둔다.
+        if picture.width == 0 || picture.height == 0 { return [] }
+        reader.read(picture) catch { win.com.Failed { .. } => [] }
+    }
+}
+
+/// `see`가 뿌리 함수에 건네는 것.
+priv struct Job {
+    seer: vision.screen.Seer
+    picture: vision.frame.Frame
+    screen: vision.screen.Screen
+}
+
+/// 그림 한 장을 읽어 가며 알아본다.
+///
+/// `Windows` 층은 `@indirect` 함수를 쓰므로 뿌리 함수만 끼울 수 있다. 읽는 도구는 돌아가는 중에
+/// 생기므로 `main`에서 끼울 수도 없다. 그래서 `needs` 없는 뿌리인 `on_read`를 거쳐 부른다.
+pub fn Reader.see(r: Reader, mut seer: vision.screen.Seer, mut picture: vision.frame.Frame) -> vision.screen.Screen
+    needs { std.Unsafe, win.sys.Win, win.com.Com }
+{
+    let job = Job { seer: move seer, picture: move picture, screen: vision.screen.Screen.empty() }
+    let cell = std.hot.box_new<Job>(move job)
+    let _ = win.com.Com.h1(win.sys.Win.read_address().raw(), r.engine, cell)
+    let done = std.hot.box_into_inner<Job>(cell)
+    seer = done.seer
+    picture = done.picture
+    done.screen
+}
+
+/// `see`가 부른다. `cell`은 `Job`이 든 상자다.
+@c_fn("mephistopheles_read")
+pub fn on_read(engine: u64, cell: u64) -> i32 {
+    provide { std.Unsafe, win.sys.Win, win.com.Com } {
+        let job = std.hot.box_take<Job>(cell)
+        provide { Windows(Reader { engine }) } { job.screen = job.seer.see(job.picture) }
+        // 화면이 멈춰 있는 동안 몇 MB짜리 버퍼를 쥐고 있지 않는다.
+        job.seer.rest()
+        std.hot.box_put<Job>(cell, move job)
+    }
+    0
+}

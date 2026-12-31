@@ -1,0 +1,465 @@
+/// 게임 창을 계속 잡아 두고 필요할 때 지금 모습을 꺼낸다.
+///
+/// 화면을 복사하는 방식(GDI)은 한 번 볼 때마다 바탕화면 전체를 붙잡아서 게임이 끊겨 보인다.
+/// 여기서는 Windows 창 캡처를 켜 둔 채로 그래픽 카드 안에서 줄이고, 작은 결과만 가져온다.
+/// 위에 겹친 창이나 우리 표시는 찍히지 않는다.
+namespace win.live
+
+/// 새 그림을 이만큼만 기다린다 (마이크로초). 멈춘 창은 새 그림을 안 주므로 그때는 들고 있던 것을 쓴다.
+priv const FRESH: u64 = 20_000
+/// `capture`가 첫 그림을 기다리는 시간 (마이크로초).
+priv const TIMEOUT: u64 = 1_000_000
+/// 축소판을 만들 때 가져오는 그림의 최소 너비.
+priv const SMALL: u32 = 128
+/// `DirectXPixelFormat.B8G8R8A8UIntNormalized`.
+priv const BGRA: u64 = 87
+
+/// `D3D11_TEXTURE2D_DESC`.
+@derive(Copy)
+@repr(C)
+pub struct TextureDesc {
+    pub width: u32
+    pub height: u32
+    pub levels: u32
+    pub layers: u32
+    pub format: u32
+    pub samples: u32
+    pub quality: u32
+    pub usage: u32
+    pub binds: u32
+    pub cpu: u32
+    pub misc: u32
+}
+
+/// `D3D11_BOX`.
+@derive(Copy)
+@repr(C)
+pub struct Part {
+    pub left: u32
+    pub top: u32
+    pub front: u32
+    pub right: u32
+    pub bottom: u32
+    pub back: u32
+}
+
+/// `D3D11_MAPPED_SUBRESOURCE`.
+@derive(Copy)
+@repr(C)
+pub struct Mapped {
+    pub data: u64
+    pub row: u32
+    pub depth: u32
+}
+
+/// 창 안쪽 크기에 맞춘 그림판.
+@derive(Copy)
+struct Board {
+    width: u32
+    height: u32
+    /// 창 안쪽 그림. 반씩 줄인 그림들이 딸려 있다.
+    shot: u64
+    view_of_shot: u64
+    level: u32
+    /// 메모리로 읽어 오는 작은 그림판. 창 크기가 바뀔 때까지 다시 쓴다.
+    small: u64
+    small_width: u32
+    small_height: u32
+    filled: bool
+}
+
+pub struct Live {
+    hwnd: u64
+    /// ID3D11Device
+    device: u64
+    /// ID3D11DeviceContext
+    context: u64
+    /// IDirect3DDevice
+    winrt: u64
+    /// IDirect3D11CaptureFramePool
+    pool: u64
+    /// IGraphicsCaptureSession
+    session: u64
+    /// 받는 그림의 크기. `SizeInt32`를 묶은 것.
+    size: u64
+    board: Option<Board>
+    /// 작은 그림을 읽어 오는 버퍼.
+    pixels: Vec<u8>
+}
+
+// 잡기
+
+/// IGraphicsCaptureItem
+priv fn item_for(hwnd: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let maker = win.com.factory("Windows.Graphics.Capture.GraphicsCaptureItem", win.com.IID_IGRAPHICS_CAPTURE_ITEM_INTEROP)?
+    let made: u64 = 0
+    // IGraphicsCaptureItemInterop.CreateForWindow [3]
+    let code = win.com.Com.query1(win.com.slot(maker, 3), maker, hwnd, win.com.IID_IGRAPHICS_CAPTURE_ITEM, mut made)
+    win.com.release(maker)
+    win.com.got(code, made)?
+}
+
+/// 그래픽 장치와 그 명령 창구.
+priv fn graphics(flags: u32) -> (u64, u64) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let device: u64 = 0
+    let context: u64 = 0
+    win.com.check(win.sys.Win.d3d11_create_device(
+        0, win.sys.D3D_DRIVER_TYPE_HARDWARE, 0, flags, 0, 0, win.sys.D3D11_SDK_VERSION, mut device, 0, mut context,
+    ))?
+    if device == 0 || context == 0 {
+        win.com.release(device)
+        win.com.release(context)
+        fail win.com.Failed { code: win.sys.E_FAIL, what: "그래픽 장치를 만들지 못했다" }
+    }
+    (device, context)
+}
+
+/// IDirect3DDevice. `polite`면 그래픽 카드가 바쁠 때 게임에 양보한다.
+priv fn winrt_device(device: u64, polite: bool) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let dxgi = win.com.query(device, win.com.IID_IDXGI_DEVICE)?
+    defer win.com.release(dxgi)
+    if polite {
+        // IDXGIDevice.SetGPUThreadPriority [10]
+        let priority: i32 = -7
+        let _ = win.com.Com.h1(win.com.slot(dxgi, 10), dxgi, priority.to_u32().to_u64())
+    }
+    let plain: u64 = 0
+    let code = win.sys.Win.create_direct3d11_device_from_dxgi_device(dxgi, mut plain)
+    let _ = win.com.got(code, plain)?
+    defer win.com.release(plain)
+    win.com.query(plain, win.com.IID_IDIRECT3D_DEVICE)?
+}
+
+priv fn item_size(item: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let size: u64 = 0
+    // IGraphicsCaptureItem.Size [7]
+    win.com.check(win.com.Com.out0(win.com.slot(item, 7), item, mut size))?
+    size
+}
+
+/// IDirect3D11CaptureFramePool. 한 장만 받아 두고, 꺼낼 때까지는 아무 일도 안 하게 한다.
+priv fn pool_for(winrt: u64, size: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let pools = win.com.factory("Windows.Graphics.Capture.Direct3D11CaptureFramePool", win.com.IID_FRAME_POOL_STATICS2)?
+    let made: u64 = 0
+    // IDirect3D11CaptureFramePoolStatics2.CreateFreeThreaded [6]
+    let code = win.com.Com.out4(win.com.slot(pools, 6), pools, winrt, BGRA, 1, size, mut made)
+    win.com.release(pools)
+    win.com.got(code, made)?
+}
+
+/// IGraphicsCaptureSession
+priv fn session_for(pool: u64, item: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let made: u64 = 0
+    // IDirect3D11CaptureFramePool.CreateCaptureSession [10]
+    let code = win.com.Com.out1(win.com.slot(pool, 10), pool, item, mut made)
+    win.com.got(code, made)?
+}
+
+/// `iid`의 7번 칸은 켜고 끄는 설정이다. 옛 Windows에는 없어서 실패한다.
+priv fn turn_off(session: u64, iid: win.com.Guid) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let newer = win.com.query(session, iid)?
+    let code = win.com.Com.h1(win.com.slot(newer, 7), newer, 0)
+    win.com.release(newer)
+    win.com.check(code)?
+}
+
+/// IGraphicsCaptureSession3.SetIsBorderRequired [7]
+priv fn no_border(session: u64) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } { turn_off(session, win.com.IID_IGRAPHICS_CAPTURE_SESSION3)? }
+
+/// IGraphicsCaptureSession2.SetIsCursorCaptureEnabled [7]
+priv fn no_cursor(session: u64) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    turn_off(session, win.com.IID_IGRAPHICS_CAPTURE_SESSION2) catch { win.com.Failed { .. } => () }
+}
+
+/// 새 그림이 없으면 0.
+priv fn next_frame(pool: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let frame: u64 = 0
+    // IDirect3D11CaptureFramePool.TryGetNextFrame [7]
+    let code = win.com.Com.out0(win.com.slot(pool, 7), pool, mut frame)
+    if code < 0 { 0 } else { frame }
+}
+
+/// 받은 그림의 ID3D11Texture2D.
+priv fn texture_of(frame: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    // IDirect3D11CaptureFrame.Surface [6]
+    let surface = win.com.ask(frame, 6)?
+    defer win.com.release(surface)
+    let access = win.com.query(surface, win.com.IID_IDIRECT3D_DXGI_INTERFACE_ACCESS)?
+    defer win.com.release(access)
+    let made: u64 = 0
+    // IDirect3DDxgiInterfaceAccess.GetInterface [3]
+    let code = win.com.Com.query(win.com.slot(access, 3), access, win.com.IID_ID3D11_TEXTURE2D, mut made)
+    win.com.got(code, made)?
+}
+
+// 그림판
+
+priv fn new_texture(device: u64, desc: TextureDesc) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let made: u64 = 0
+    // ID3D11Device.CreateTexture2D [5]
+    win.com.check(win.com.Com.texture(win.com.slot(device, 5), device, desc, 0, mut made))?
+    if made == 0 { fail win.com.failed(win.sys.E_FAIL) }
+    made
+}
+
+/// 메모리로 읽어 올 수 있는 그림판.
+priv fn readable(device: u64, width: u32, height: u32, format: u32) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    new_texture(device, TextureDesc {
+        width, height, levels: 1, layers: 1, format, samples: 1, quality: 0,
+        usage: win.sys.D3D11_USAGE_STAGING, binds: 0, cpu: win.sys.D3D11_CPU_ACCESS_READ, misc: 0,
+    })?
+}
+
+priv fn new_board(device: u64, width: u32, height: u32) -> Board needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let level: u32 = 0
+    while width >> (level + 1) >= SMALL { level += 1 }
+    let small_width = std.num.max<u32>(width >> level, 1)
+    let small_height = std.num.max<u32>(height >> level, 1)
+    let shot = new_texture(device, TextureDesc {
+        width, height, levels: level + 1, layers: 1, format: win.sys.DXGI_FORMAT_B8G8R8A8_UNORM, samples: 1, quality: 0,
+        usage: win.sys.D3D11_USAGE_DEFAULT,
+        binds: win.sys.D3D11_BIND_RENDER_TARGET | win.sys.D3D11_BIND_SHADER_RESOURCE,
+        cpu: 0,
+        misc: win.sys.D3D11_RESOURCE_MISC_GENERATE_MIPS,
+    })?
+    errdefer win.com.release(shot)
+    let view_of_shot: u64 = 0
+    // ID3D11Device.CreateShaderResourceView [7]
+    win.com.check(win.com.Com.out2(win.com.slot(device, 7), device, shot, 0, mut view_of_shot))?
+    if view_of_shot == 0 { fail win.com.failed(win.sys.E_FAIL) }
+    errdefer win.com.release(view_of_shot)
+    let small = readable(device, small_width, small_height, win.sys.DXGI_FORMAT_B8G8R8A8_UNORM)?
+    Board { width, height, shot, view_of_shot, level, small, small_width, small_height, filled: false }
+}
+
+priv fn drop_board(b: Board) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    win.com.release(b.small)
+    win.com.release(b.view_of_shot)
+    win.com.release(b.shot)
+}
+
+/// 그림판의 점을 `out`에 읽어 온다. `out`의 버퍼를 다시 쓴다.
+priv fn read_into(context: u64, texture: u64, width: u32, height: u32, mut out: Vec<u8>) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let mapped = Mapped { data: 0, row: 0, depth: 0 }
+    // ID3D11DeviceContext.Map [14]
+    win.com.check(win.com.Com.map(
+        win.com.slot(context, 14), context, texture, 0, win.sys.D3D11_MAP_READ.to_u64(), 0, mut mapped,
+    ))?
+    let row = width.to_u64() * 4
+    let rows = height.to_u64()
+    win.sys.fit(mut out, row * rows)
+    for y in 0..rows {
+        win.sys.copy_from(mapped.data + y * mapped.row.to_u64(), mut out.slice_mut(y * row, (y + 1) * row))
+    }
+    // Unmap [15]
+    win.com.Com.v2(win.com.slot(context, 15), context, texture, 0)
+}
+
+// 계속 보기
+
+/// 부르는 스레드에서 WinRT를 초기화해 둬야 한다. 잡힌 창에 노란 테두리가 남는
+/// 옛 Windows에서는 실패한다.
+pub fn Live.new(hwnd: u64) -> Live needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let item = item_for(hwnd)?
+    defer win.com.release(item)
+    let (device, context) = graphics(
+        win.sys.D3D11_CREATE_DEVICE_BGRA_SUPPORT | win.sys.D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
+    )?
+    errdefer win.com.release(device)
+    errdefer win.com.release(context)
+    let winrt = winrt_device(device, true)?
+    errdefer win.com.release(winrt)
+    let size = item_size(item)?
+    let pool = pool_for(winrt, size)?
+    errdefer win.com.shut(pool)
+    let session = session_for(pool, item)?
+    errdefer win.com.shut(session)
+    no_border(session)?
+    no_cursor(session)
+    // IGraphicsCaptureSession.StartCapture [6]
+    win.com.check(win.com.Com.h0(win.com.slot(session, 6), session))?
+    Live { hwnd, device, context, winrt, pool, session, size, board: .None, pixels: [] }
+}
+
+pub fn Live.close(move l: Live) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    win.com.shut(l.session)
+    win.com.shut(l.pool)
+    if l.board is .Some(b) { drop_board(b) }
+    win.com.release(l.winrt)
+    win.com.release(l.context)
+    win.com.release(l.device)
+}
+
+/// 창 안쪽 `area`의 지금 모습을 담는다. 담을 것이 없으면 거짓.
+pub fn Live.look(mut l: Live, area: vision.frame.Area) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let width = area.width.to_u32()
+    let height = area.height.to_u32()
+    let fits = if l.board is .Some(b) { b.width == width && b.height == height } else { false }
+    if !fits {
+        let fresh = new_board(l.device, width, height)?
+        if l.board is .Some(old) { drop_board(old) }
+        l.board = .Some(fresh)
+    }
+    // 들고 있던 그림은 지난번에 본 직후의 것이다. 담아 두고 새것을 기다린다.
+    let held = next_frame(l.pool)
+    if held != 0 { l.take_in(held, area)? }
+    let started = win.sys.micros()
+    while win.sys.micros() - started < FRESH {
+        let new = next_frame(l.pool)
+        if new != 0 {
+            l.take_in(new, area)?
+            break
+        }
+        win.sys.Win.sleep(3)
+    }
+    if l.board is .Some(b) { b.filled } else { false }
+}
+
+/// `frame`을 담고 닫는다.
+fn Live.take_in(mut l: Live, frame: u64, area: vision.frame.Area) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    defer win.com.release(frame)
+    l.keep(frame, area)?
+    win.com.close(frame)?
+}
+
+/// 창 전체 그림에서 안쪽만 그림판에 옮긴다.
+fn Live.keep(mut l: Live, frame: u64, area: vision.frame.Area) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let now: u64 = 0
+    // IDirect3D11CaptureFrame.ContentSize [8]
+    win.com.check(win.com.Com.out0(win.com.slot(frame, 8), frame, mut now))?
+    if now != l.size {
+        // 창 크기가 바뀌었다. 받는 그림 크기도 맞춘다.
+        l.size = now
+        // IDirect3D11CaptureFramePool.Recreate [6]
+        win.com.check(win.com.Com.h4(win.com.slot(l.pool, 6), l.pool, l.winrt, BGRA, 1, now))?
+        return
+    }
+    let bounds = win.window.visible_bounds(l.hwnd)?
+    let .Some(board) = l.board else { return }
+    let left = std.num.max<i32>(area.x - bounds.x, 0).to_u32()
+    let top = std.num.max<i32>(area.y - bounds.y, 0).to_u32()
+    let right = left + board.width
+    let bottom = top + board.height
+    if right > win.com.low(now) || bottom > win.com.high(now) { return }
+    let texture = texture_of(frame)?
+    copy_part(l.context, board.shot, texture, Part { left, top, front: 0, right, bottom, back: 1 })
+    // ID3D11DeviceContext.Flush [111]
+    win.com.Com.v0(win.com.slot(l.context, 111), l.context)
+    win.com.release(texture)
+    l.board = .Some(Board { filled: true, ..board })
+}
+
+/// ID3D11DeviceContext.CopySubresourceRegion [46]
+priv fn copy_part(context: u64, to: u64, texture: u64, part: Part) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    win.com.Com.copy_part(win.com.slot(context, 46), context, to, 0, 0, 0, 0, texture, 0, part)
+}
+
+priv fn copy_level(context: u64, to: u64, texture: u64, level: u32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    win.com.Com.copy_all(win.com.slot(context, 46), context, to, 0, 0, 0, 0, texture, level.to_u64(), 0)
+}
+
+/// 담아 둔 모습을 `width`×`height`로 줄인다.
+pub fn Live.thumb(mut l: Live, width: u64, height: u64) -> Vec<u8> needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let .Some(board) = l.board else { fail win.com.failed(win.sys.E_FAIL) }
+    // ID3D11DeviceContext.GenerateMips [54]
+    win.com.Com.v1(win.com.slot(l.context, 54), l.context, board.view_of_shot)
+    copy_level(l.context, board.small, board.shot, board.level)
+    read_into(l.context, board.small, board.small_width, board.small_height, mut l.pixels)?
+    shrink(l.pixels, board.small_width.to_u64(), board.small_height.to_u64(), width, height)
+}
+
+/// 담아 둔 모습 그대로. 메모리를 아끼려고 읽어 오는 그림판은 쓰고 버린다.
+pub fn Live.picture(mut l: Live) -> vision.frame.Frame needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let .Some(board) = l.board else { fail win.com.failed(win.sys.E_FAIL) }
+    let full = readable(l.device, board.width, board.height, win.sys.DXGI_FORMAT_B8G8R8A8_UNORM)?
+    defer win.com.release(full)
+    copy_level(l.context, full, board.shot, 0)
+    let pixels: Vec<u8> = []
+    read_into(l.context, full, board.width, board.height, mut pixels)?
+    vision.frame.Frame { width: board.width, height: board.height, pixels }
+}
+
+/// `i`번째 칸이 맡는 점들 (처음, 끝).
+priv fn span(i: u64, parts: u64, all: u64) -> (u64, u64) {
+    let from = i * all / parts
+    let to = std.num.max<u64>((i + 1) * all / parts, from + 1)
+    (from, std.num.min<u64>(to, std.num.max<u64>(all, from + 1)))
+}
+
+/// 칸마다 안에 든 점의 평균을 낸다.
+priv fn shrink(px: [u8], w: u64, h: u64, width: u64, height: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(width * height * 4)
+    for y in 0..height {
+        let (top, bottom) = span(y, height, h)
+        for x in 0..width {
+            let (left, right) = span(x, width, w)
+            let sum: [u32; 4] = [0u32; 4]
+            let count: u32 = 0
+            for v in top..bottom {
+                for u in left..right {
+                    let at = (std.num.min<u64>(v, h - 1) * w + std.num.min<u64>(u, w - 1)) * 4
+                    for c in 0u64..4 { sum[c] += px[at + c].to_u32() }
+                    count += 1
+                }
+            }
+            for c in 0u64..4 { out.push((sum[c] / count).to_u8()) }
+        }
+    }
+    out
+}
+
+// 한 장만 찍기
+
+/// 창의 클라이언트 영역 `area`를 찍는다. 위에 겹친 창이 찍히지 않는다. 그래픽 장치가 필요해서
+/// 찍을 때만 만들고 바로 버린다. 부르는 쪽에서 WinRT를 초기화해 둬야 한다.
+pub fn capture(hwnd: u64, area: vision.frame.Area) -> vision.frame.Frame needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let bounds = win.window.visible_bounds(hwnd)?
+    let item = item_for(hwnd)?
+    defer win.com.release(item)
+    let (device, context) = graphics(win.sys.D3D11_CREATE_DEVICE_BGRA_SUPPORT)?
+    defer win.com.release(device)
+    defer win.com.release(context)
+    let winrt = winrt_device(device, false)?
+    defer win.com.release(winrt)
+    let pool = pool_for(winrt, item_size(item)?)?
+    defer win.com.shut(pool)
+    let session = session_for(pool, item)?
+    defer win.com.shut(session)
+    // 오래된 Windows에는 없는 설정이라 실패해도 그냥 찍는다.
+    no_cursor(session)
+    no_border(session) catch { win.com.Failed { .. } => () }
+    win.com.check(win.com.Com.h0(win.com.slot(session, 6), session))?
+    let started = win.sys.micros()
+    let frame = next_frame(pool)
+    while frame == 0 {
+        if win.sys.micros() - started >= TIMEOUT { fail win.com.failed(win.sys.E_POINTER) }
+        win.sys.Win.sleep(5)
+        frame = next_frame(pool)
+    }
+    defer win.com.shut(frame)
+    cut_out(device, context, frame, bounds, area)?
+}
+
+/// 창 전체 그림에서 클라이언트 영역만 잘라 낸다.
+priv fn cut_out(device: u64, context: u64, frame: u64, bounds: vision.frame.Area, area: vision.frame.Area) -> vision.frame.Frame needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let texture = texture_of(frame)?
+    defer win.com.release(texture)
+    let desc = TextureDesc {
+        width: 0, height: 0, levels: 0, layers: 0, format: 0, samples: 0, quality: 0, usage: 0, binds: 0, cpu: 0, misc: 0,
+    }
+    // ID3D11Texture2D.GetDesc [10]
+    win.com.Com.texture_desc(win.com.slot(texture, 10), texture, mut desc)
+    let left = std.num.max<i32>(area.x - bounds.x, 0).to_u32()
+    let top = std.num.max<i32>(area.y - bounds.y, 0).to_u32()
+    let width = std.num.min<u32>(area.width.to_u32(), desc.width.saturating_sub(left))
+    let height = std.num.min<u32>(area.height.to_u32(), desc.height.saturating_sub(top))
+    if width == 0 || height == 0 {
+        fail win.com.Failed { code: win.sys.E_FAIL, what: "창 크기가 바뀌는 중이다" }
+    }
+    let staging = readable(device, width, height, desc.format)?
+    defer win.com.release(staging)
+    copy_part(context, staging, texture, Part { left, top, front: 0, right: left + width, bottom: top + height, back: 1 })
+    let pixels: Vec<u8> = []
+    read_into(context, staging, width, height, mut pixels)?
+    vision.frame.Frame { width, height, pixels }
+}

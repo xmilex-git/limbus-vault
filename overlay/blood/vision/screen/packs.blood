@@ -1,0 +1,288 @@
+/// 테마팩이 나오는 화면들. 카드 그림으로 먼저 알아보고, 그림으로 모르는 것만 이름을 읽는다.
+namespace vision.screen
+
+/// 카드 그림으로 먼저 알아보고, 그림으로 모르는 것만 이름을 읽는다.
+/// 「BokGak」이 붙은 카드는 꼬리를 떼고 읽어 짝이 있는 이름 중에서만 찾는다.
+/// 영문 꼬리와 같이 읽으면 한글까지 흐려진다.
+/// `middle`은 이름 줄의 가운데 높이, `size`는 고르는 화면에 견준 카드의 크기.
+priv fn pack_names(
+    look: Look,
+    mut desk: Desk,
+    slots: [vision.layout.Slot],
+    views: [(f32, Ink)],
+    middle: vision.layout.Slot -> i32,
+    size: f32,
+) -> Vec<Option<Found>> needs { Ocr } {
+    let out: Vec<Option<Found>> = []
+    // 이름을 읽어야 하는 카드와, 그 카드마다 그림이 닮은 팩들.
+    let rest: Vec<vision.layout.Slot> = []
+    let families: Vec<Option<Vec<u16>>> = []
+    for i in 0..slots.len() {
+        let slot = slots[i]
+        let top = vision.frame.Area.new(slot.frame.x + slot.frame.width / 2, slot.frame.y, 0, 0)
+        let hook = look.layout.area(top)
+        let alike = look.known.cards.find(
+            look.frame,
+            (hook.x.to_f32(), hook.y.to_f32()),
+            size * look.layout.scale,
+        )
+        if alike.sure() is .Some(id) {
+            let score = alike.ranked[0].0
+            let margin = score - alike.ranked[1].0
+            out.push(.Some(Found { hit: guide.names.Match { id, score, margin }, read: "" }))
+            continue
+        }
+        if alike.extreme { slot.name.y += (vision.layout.EXTREME_NAME.to_f32() * size).to_i32() }
+        let family = alike.family()
+        if family.is_none() {
+            let y = middle(slot)
+            let short = short_pack(look, mut desk, slot, y, size, false)
+            if short.is_none() { short = short_pack(look, mut desk, slot, y, size, true) }
+            if short.is_some() {
+                out.push(short)
+                continue
+            }
+        }
+        out.push(.None)
+        rest.push(slot)
+        families.push(family)
+    }
+    let tailed: Vec<bool> = []
+    for i in 0..rest.len() {
+        let slot = rest[i]
+        let head = before_bokgak(look, mut desk, slot, middle(slot), size)
+        if head is .Some(name) { rest[i].name = name }
+        tailed.push(head.is_some())
+    }
+    let read = names(look, mut desk, rest, views, { i, t => pack_named(look.known, families[i], tailed[i], t) })
+    let at: u64 = 0
+    for i in 0..out.len() {
+        if out[i].is_some() { continue }
+        out[i] = std.mem.take(mut read[at])
+        at += 1
+    }
+    out
+}
+
+priv fn pack_named(
+    known: Known,
+    family: Option<Vec<u16>>,
+    tailed: bool,
+    text: str,
+) -> Option<guide.names.Match> {
+    if family is .Some(ids) { return known.packs.find_in(text, { id => ids.contains(id) }) }
+    if !tailed { return known.packs.find(text) }
+    let .Some(m) = known.packs.find_in(text, { id => known.bokgak[id.to_u64()].is_some() }) else { return .None }
+    let .Some(twin) = known.bokgak[m.id.to_u64()] else { return .None }
+    .Some(guide.names.Match { id: twin, score: m.score, margin: m.margin })
+}
+
+/// 이름 끝에 「BokGak」이 붙은 카드면 그 앞의 한글만 남긴 자리. `slot`의 이름 줄은 가운데가 `y`이고,
+/// 카드는 고르는 화면의 `size`배다.
+priv fn before_bokgak(
+    look: Look,
+    mut desk: Desk,
+    slot: vision.layout.Slot,
+    y: i32,
+    size: f32,
+) -> Option<vision.frame.Area> {
+    let middle = slot.name.x + slot.name.width / 2
+    let (width, height) = vision.tail.SIZE
+    let place = vision.frame.Area.new(
+        middle - stretch(vision.tail.BEFORE, size),
+        y - stretch(height / 2, size),
+        stretch(width, size),
+        stretch(height, size),
+    )
+    look.frame.crop_into(look.layout.area(place), 1.0 / (size * look.layout.scale), mut desk.spare)
+    let .Some(start) = vision.tail.find(desk.spare) else { return .None }
+    let left = middle - stretch(168, size)
+    let long = middle + stretch(start - 3, size) - left
+    .Some(vision.frame.Area.new(left, y - stretch(25, size), long, stretch(48, size)))
+}
+
+/// 새빨갛거나 보라색인 짧은 이름. 그런 글이 없으면 읽지 않는다.
+priv fn short_pack(
+    look: Look,
+    mut desk: Desk,
+    slot: vision.layout.Slot,
+    y: i32,
+    size: f32,
+    purple: bool,
+) -> Option<Found> needs { Ocr } {
+    let middle = slot.name.x + slot.name.width / 2
+    let line = vision.frame.Area.new(
+        middle - stretch(180, size),
+        y - stretch(33, size),
+        stretch(360, size),
+        stretch(68, size),
+    )
+    look.frame.crop_into(look.layout.area(line), 1.0 / (size * look.layout.scale), mut desk.spare)
+    apply(.Thrice(purple, 0), mut desk.spare)
+    if short_text(desk.spare).is_none() { return .None }
+    // 어느 하나로는 못 읽는 때가 있어도 여럿이면 그중에는 읽힌다.
+    let gaps: [u64; 4] = [20, 40, 30, 10]
+    let zooms: [f32; 4] = [1.4, 1.0, 2.0, 0.7]
+    for gap in gaps {
+        for zoom in zooms {
+            let text = read_cell(look, mut desk, line, zoom / size, .Thrice(purple, gap))
+            if agreed(text, look.known.packs) is .Some(hit) { return .Some(Found { hit, read: text }) }
+        }
+    }
+    .None
+}
+
+/// 지도에서는 영문 꼬리 「BokGak」이 자주 빠진다. 짝이 있는 이름이면 꼬리만 다시 읽어
+/// 어느 쪽인지 가린다. `area`는 창 픽셀로 잰 이름 자리.
+priv fn full_pack(
+    look: Look,
+    mut desk: Desk,
+    id: u16,
+    read: str,
+    area: vision.frame.Area,
+) -> u16 needs { Ocr } {
+    let .Some(long) = look.known.bokgak[id.to_u64()] else { return id }
+    if has_bokgak(read) { return long }
+    let cut = area.width * 2 / 5
+    let tail = vision.frame.Area.new(area.x + cut, area.y, area.width - cut, area.height)
+    let views: [(f32, Ink); 4] = [(1.5, .Plain), (1.5, .Yellow), (2.0, .Bright), (1.0, .Plain)]
+    for v in views {
+        let (zoom, ink) = v
+        let cells: [Cell; 2] = [Cell { area: tail, zoom, ink }, Cell { area, zoom, ink }]
+        let texts = read_sheet(look.frame, look.layout.scale, mut desk, cells)
+        for t in texts {
+            if has_bokgak(t) { return long }
+        }
+    }
+    id
+}
+
+priv fn packs(look: Look, mut desk: Desk) -> Vec<Item> needs { Ocr } {
+    let views: [(f32, Ink); 10] = [
+        (1.5, .Plain),
+        (2.1, .Plain),
+        (1.2, .Bright),
+        (1.0, .Plain),
+        (1.5, .Ruby),
+        (1.0, .Ruby),
+        // 오픈런의 어두운 파란 글자와 우.미.다의 연두 글자.
+        (1.5, .Blue),
+        (1.0, .Blue),
+        (1.5, .Yellow),
+        (1.0, .Yellow),
+    ]
+    let best: Vec<Item> = []
+    let sides: [bool; 2] = [false, true]
+    for even in sides {
+        let slots = vision.layout.packs(even)
+        let found = pack_names(look, mut desk, slots, views, { s => vision.layout.pack_middle(s) }, 1.0)
+        let items: Vec<Item> = []
+        for i in 0..slots.len() {
+            let .Some(first) = std.mem.take(mut found[i]) else { continue }
+            let f = sharpen(look, mut desk, slots[i], move first)
+            if !f.hit.plausible() { continue }
+            items.push(Item {
+                area: look.layout.area(slots[i].frame),
+                what: .Pack { id: f.hit.id, bonus: bonuses(look, slots[i]) },
+                sure: f.hit.sure(),
+                read: move f.read,
+            })
+        }
+        if sure_count(items) > sure_count(best) || best.is_empty() { best = items }
+        if sure_count(best) >= 3 { break }
+    }
+    best
+}
+
+/// 이름 위의 영문 장식까지 읽혀 흐려진 것은 이름 줄만 좁혀서 다시 읽는다.
+priv fn sharpen(
+    look: Look,
+    mut desk: Desk,
+    slot: vision.layout.Slot,
+    move found: Found,
+) -> Found needs { Ocr } {
+    let best = found
+    let line = vision.layout.pack_line(slot)
+    let views: [(f32, Ink); 3] = [(2.0, .Soft), (1.5, .Plain), (1.2, .Bright)]
+    for v in views {
+        let (zoom, ink) = v
+        if !best.hit.plausible() || best.hit.sure() { break }
+        let text = read_cell(look, mut desk, line, zoom, ink)
+        if look.known.packs.find(text) is .Some(m) && m.score > best.hit.score {
+            best = Found { hit: m, read: text }
+        }
+    }
+    best
+}
+
+/// 관측 창의 선반 사이 간격.
+priv const PITCH: i32 = 427
+
+/// 테마팩 관측 창에 걸린 팩들. 창을 내리면 선반도 따라 움직인다.
+priv fn hung_packs(look: Look, mut desk: Desk) -> Vec<Item> needs { Ocr } {
+    let (top, bottom) = vision.layout.RAIL_ROOM
+    let .Some(rail) = find_rail(look, top, bottom) else { return [] }
+    let slots: Vec<vision.layout.Slot> = []
+    let rails: [i32; 3] = [rail - PITCH, rail, rail + PITCH]
+    for r in rails {
+        let hung = vision.layout.hung_packs(r)
+        for s in hung {
+            if s.name.y >= top && s.name.y + s.name.height <= bottom { slots.push(s) }
+        }
+    }
+    let views: [(f32, Ink); 3] = [(2.0, .Plain), (2.6, .Plain), (2.0, .Bright)]
+    let found = pack_names(look, mut desk, slots, views, { s => s.name.y + s.name.height / 2 }, vision.layout.HUNG)
+    let items: Vec<Item> = []
+    for i in 0..slots.len() {
+        let .Some(f) = std.mem.take(mut found[i]) else { continue }
+        if !f.hit.sure() { continue }
+        let frame = slots[i].frame
+        let end = std.num.min(frame.y + frame.height, bottom)
+        let y = std.num.max(frame.y, top)
+        let seen = vision.frame.Area.new(frame.x, y, frame.width, end - y)
+        items.push(Item {
+            area: look.layout.area(seen),
+            what: .Pack { id: f.hit.id, bonus: [] },
+            sure: true,
+            read: move f.read,
+        })
+    }
+    items
+}
+
+/// 선반의 두께만큼 이어지는 파란색의 위 끝.
+priv fn find_rail(look: Look, top: i32, bottom: i32) -> Option<i32> {
+    let y = top
+    while y < bottom - 24 {
+        let d: i32 = 1
+        while d < 24 && is_rail(look, y + d) { d += 3 }
+        if d >= 24 { return .Some(y) }
+        y += 1
+    }
+    .None
+}
+
+priv fn is_rail(look: Look, y: i32) -> bool {
+    let (b, _, r) = pixel(look, vision.layout.RAIL_X, y)
+    b > 70 && b.to_i32() - r.to_i32() > 40
+}
+
+/// 지도에 적힌, 지금 있는 테마팩.
+priv fn here(look: Look, mut desk: Desk) -> Vec<Item> needs { Ocr } {
+    let area = look.layout.pinned(vision.layout.MAP_PACK)
+    let best: Option<Found> = .None
+    let views: [(f32, Ink); 3] = [(1.6, .Red), (2.2, .Red), (1.6, .Bright)]
+    for v in views {
+        let (zoom, ink) = v
+        let text = read_spot(look, mut desk, area, zoom, ink)
+        if look.known.packs.find(text) is .Some(m) && is_better(m, best) {
+            best = .Some(Found { hit: m, read: text })
+        }
+        if is_found(best) { break }
+    }
+    let .Some(f) = best else { return [] }
+    if !f.hit.plausible() { return [] }
+    let id = full_pack(look, mut desk, f.hit.id, f.read, area)
+    let items: Vec<Item> = [Item { area, what: .Pack { id, bonus: [] }, sure: f.hit.sure(), read: move f.read }]
+    items
+}

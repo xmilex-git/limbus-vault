@@ -1,0 +1,32 @@
+namespace win.image
+
+priv fn sample(width: u32, height: u32) -> vision.frame.Frame {
+    let pixels: Vec<u8> = []
+    for i in 0..width * height {
+        pixels.push((i % 251).to_u8())
+        pixels.push((i * 7 % 253).to_u8())
+        pixels.push((i * 13 % 247).to_u8())
+        pixels.push(255)
+    }
+    vision.frame.Frame { width, height, pixels }
+}
+
+@target(os: "windows")
+test "png round trip keeps every pixel" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, std.sys.SystemFs, std.sys.SystemEnv } {
+        assert win.com.start()
+        // 줄 끝 정렬 문제를 잡으려고 홀수로 둔다.
+        let want = sample(37, 11)
+        let dir = std.r#test.TempDir.with_prefix("overlay-png")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("picture.png")?
+        write_png(path, sample(37, 11))?
+        let back = read(path)?
+        assert back.width == 37 && back.height == 11
+        assert back.pixels == want.pixels
+        let bytes = png(sample(37, 11))?
+        assert unpack(bytes)?.pixels == want.pixels
+        let small = unpack_within(bytes, 10)?
+        assert small.width == 10 && small.height == 3
+    }
+}

@@ -1,0 +1,193 @@
+/// 이번 등반에서 어디까지 왔고 무엇을 얻었는지. 화면에서 본 대로 채우고, 틀리면 사용자가 고친다.
+namespace guide.progress
+
+@derive(Eq, Default)
+pub struct Progress {
+    /// 고른 공략 번호.
+    pub guide: Option<u64>
+    /// 사용자가 직접 골랐다. 아니면 편성을 보고 앱이 정한 것이다.
+    pub by_hand: bool
+    /// 고른 관측 세트 번호.
+    pub plan: Option<u8>
+    /// 0이면 아직 시작 전.
+    pub floor: u8
+    /// 층마다 고른 팩.
+    pub visited: Vec<(u8, u16)>
+    /// 지금 층의 팩을 고를 때 본 클리어 보너스. 못 봤으면 비어 있다.
+    pub bonus: Vec<u16>
+    /// 이 층의 팩을 고르는 화면에 있던 것. 못 봤으면 비어 있다. 저장하지 않는다.
+    pub offered: Vec<u16>
+    pub owned: Vec<u16>
+    /// 편성에서 읽은 인격.
+    pub lineup: Vec<u16>
+    /// 교체 화면에서 본 수감자별 스킬 개수.
+    pub skills: Vec<(u8, [u8; 3])>
+    /// 4단계를 전부 합성할지. 사용자가 공략과 다르게 정했을 때만 있다.
+    pub fuse_all: Option<bool>
+}
+
+/// 이미 등반 중인지. 던전 입장 화면이 나왔는데 이러면 옛 등반의 기록이다.
+pub fn Progress.started(p: Progress) -> bool {
+    p.floor > 0 || !p.owned.is_empty() || !p.visited.is_empty()
+}
+
+pub fn Progress.has_visited(p: Progress, pack: u16) -> bool {
+    for v in p.visited {
+        if v.1 == pack && v.0 < p.floor { return true }
+    }
+    false
+}
+
+/// 화면에서 층 번호를 봤다. 한 층 넘게 건너뛰거나 되돌아가는 것은 대개 잘못 읽은 것이라 무시한다.
+pub fn Progress.at_floor(mut p: Progress, floor: u8) {
+    if !p.is_odd(floor) { go(mut p, floor) }
+}
+
+/// `at_floor`가 그대로 받아들이지 않을 층인지. 이런 층은 한 번 더 보고 `jump`한다.
+pub fn Progress.is_odd(p: Progress, floor: u8) -> bool {
+    p.floor != 0 && floor != p.floor && floor.to_u32() != p.floor.to_u32() + 1
+}
+
+/// 두 번 봐도 이 층이다. 1층이면 새 등반이다.
+pub fn Progress.jump(mut p: Progress, floor: u8) {
+    if floor == 1 && p.floor > 1 { p.restart() }
+    go(mut p, floor)
+}
+
+/// 층을 잘못 알고 있었다. 새 등반이 아니니 그 뒤 층에 적은 것만 지운다.
+pub fn Progress.back_to(mut p: Progress, floor: u8) {
+    p.visited.retain { v => v.0 <= floor }
+    go(mut p, floor)
+}
+
+priv fn go(mut p: Progress, floor: u8) {
+    if floor != p.floor {
+        p.bonus.clear()
+        p.offered.clear()
+    }
+    p.floor = floor
+}
+
+/// 새 등반을 시작한다. 편성만 이어서 쓴다.
+pub fn Progress.restart(mut p: Progress) {
+    let lineup: Vec<u16> = std.mem.take(mut p.lineup)
+    p = std.Default.default()
+    p.lineup = move lineup
+}
+
+pub fn Progress.picked(mut p: Progress, pack: u16) {
+    let floor = p.floor
+    p.visited.retain { v => v.0 != floor }
+    p.visited.push((floor, pack))
+}
+
+/// 새로 적었으면 `true`.
+pub fn Progress.has(mut p: Progress, gift: u16) -> bool {
+    if p.owned.contains(gift) { return false }
+    p.owned.push(gift)
+    true
+}
+
+/// 새로 얻었다. 합성으로 얻은 것이면 재료는 없어진다.
+pub fn Progress.gained(mut p: Progress, data: guide.data.Data, gift: u16, by_fusing: bool) -> bool {
+    if by_fusing {
+        let made = data.gift(gift)
+        p.owned.retain { g => !made.recipe.contains(g) }
+    }
+    p.has(gift)
+}
+
+pub fn Progress.has_skills(mut p: Progress, sinner: u8, counts: [u8; 3]) {
+    p.skills.retain { s => s.0 != sinner }
+    p.skills.push((sinner, counts))
+}
+
+pub fn Progress.toggle(mut p: Progress, gift: u16) {
+    if !p.has(gift) { p.owned.retain { g => g != gift } }
+}
+
+/// 데이터가 바뀌면 번호도 바뀌므로 이름으로 적는다.
+pub fn Progress.to_text(p: Progress, data: guide.data.Data) -> str {
+    let out = ""
+    if p.guide is .Some(n) {
+        if n < data.guides.len() { out.push("공략\t${data.guides[n].deck}\t${data.guides[n].level}\n") }
+    }
+    if p.by_hand { out.push("직접\n") }
+    if p.plan is .Some(n) { out.push("안\t$n\n") }
+    out.push("층\t${p.floor}\n")
+    for v in p.visited { out.push("팩\t${v.0}\t${data.pack(v.1).name}\n") }
+    for g in p.bonus { out.push("보너스\t${data.gift(g).name}\n") }
+    for g in p.owned { out.push("기프트\t${data.gift(g).name}\n") }
+    for id in p.lineup {
+        let who: view guide.data.Identity = data.identities[id.to_u64()]
+        out.push("인격\t${who.title}\t${who.sinner}\n")
+    }
+    for s in p.skills {
+        let counts: [u8; 3] = s.1
+        out.push("스킬\t${s.0}\t${counts[0]}\t${counts[1]}\t${counts[2]}\n")
+    }
+    if p.fuse_all is .Some(every) { out.push(if every { "합성\t1\n" } else { "합성\t0\n" }) }
+    out
+}
+
+priv fn small(text: str) -> Option<u8> {
+    let .Some(n) = guide.data.parse_within(text, 255) else { return .None }
+    .Some(n.to_u8())
+}
+
+priv fn guide_at(data: guide.data.Data, deck: str, level: str) -> Option<u64> {
+    for i in 0..data.guides.len() {
+        if data.guides[i].deck == deck && data.guides[i].level == level { return .Some(i) }
+    }
+    .None
+}
+
+priv fn identity_at(data: guide.data.Data, title: str, sinner: str) -> Option<u16> {
+    for i in 0..data.identities.len() {
+        let who: view guide.data.Identity = data.identities[i]
+        if who.title == title && "${who.sinner}" == sinner { return .Some(i.to_u16()) }
+    }
+    .None
+}
+
+/// 없어진 이름은 조용히 뺀다.
+pub fn Progress.from_text(text: str, data: guide.data.Data) -> Progress {
+    let p: Progress = std.Default.default()
+    for line in text.lines() {
+        let cells = line.split("\t")
+        let kind: view str = cells[0]
+        let n = cells.len()
+        if kind == "공략" && n == 3 {
+            p.guide = guide_at(data, cells[1], cells[2])
+        } else if kind == "직접" && n == 1 {
+            p.by_hand = true
+        } else if kind == "안" && n == 2 {
+            p.plan = small(cells[1])
+        } else if kind == "층" && n == 2 {
+            p.floor = small(cells[1]) ?? 0
+        } else if kind == "팩" && n == 3 {
+            if small(cells[1]) is .Some(floor) {
+                if data.pack_id(cells[2]) is .Some(id) { p.visited.push((floor, id)) }
+            }
+        } else if kind == "보너스" && n == 2 {
+            if data.gift_id(cells[1]) is .Some(id) { p.bonus.push(id) }
+        } else if kind == "기프트" && n == 2 {
+            if data.gift_id(cells[1]) is .Some(id) { p.owned.push(id) }
+        } else if kind == "인격" && n == 3 {
+            if identity_at(data, cells[1], cells[2]) is .Some(id) { p.lineup.push(id) }
+        } else if kind == "스킬" && n == 5 {
+            let read: Vec<u8> = []
+            for i in 1u64..5 {
+                if small(cells[i]) is .Some(v) { read.push(v) }
+            }
+            if read.len() == 4 { p.has_skills(read[0], [read[1], read[2], read[3]]) }
+        } else if kind == "합성" && n == 2 {
+            p.fuse_all = .Some(cells[1] == "1")
+        }
+    }
+    if p.guide.is_none() {
+        p.plan = .None
+        p.by_hand = false
+    }
+    p
+}

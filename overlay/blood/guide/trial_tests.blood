@@ -1,0 +1,67 @@
+namespace guide.trial
+
+priv fn trial(level: u8, text: str) -> Trial {
+    let .Some(t) = Trial.parse(level, text) else {
+        assert text == "읽지 못한 고난"
+        return std.Default.default()
+    }
+    t
+}
+
+test "a trial is read from its text" {
+    let a = trial(1, "공격 레벨 +3, 최대 세력 +5%")
+    assert a.level == 1 && a.attack == 3 && a.health == 5.0
+    let b = trial(
+        3,
+        "합 위력 +1, 기본 위력 +2, 공격 레벨 +2, 방어레벨 +2,\n최대 체력 +32.5%, 피해량 증가 10%, 보스 전투 최대 체력 +30%",
+    )
+    assert b.power == 3 && b.force == 2 && b.attack == 2 && b.defense == 2
+    assert b.health == 62.5 && b.harm == 10.0
+    let c = trial(1, "더하기 코인 위력 +1, 빼기 코인 위력 -1, 가하는 피해량 +5%")
+    assert c.coin == 1 && c.power == 0 && c.harm == 5.0
+    assert trial(1, "받는 피해량 -25%\n가하는 피해량 +25%").is_stubborn()
+    assert trial(2, "수비 스킬 최종 위력 +1").power == 0
+    // 글자 읽기가 자주 틀리는 꼴.
+    let d = trial(2, "공격 레벨 + l, 최대 세틱 +2.50/0,\n가하는 표!öH량 +50/0")
+    assert d.attack == 1 && d.health == 2.5 && d.harm == 5.0
+    assert trial(1, "받는 표!해량 -50/0").guard == 5.0
+    let e = trial(1, "합 위력 +3, 공격 레벨 +2, 방어레벨 +기최대 체력 +42.5%, Ⅱ]해량 증가")
+    assert e.power == 3 && e.defense == 2 && e.health == 42.5
+    assert trial(1, "최대 체력 +40%, 표!öH량 증가 10%,").harm == 10.0
+    let bad: [str; 6] = [
+        "기본 위력 + ㅣ, 공격 레벨 +1",
+        "끔싁 래픧 +4, 최대 체력 +10%",
+        "최대 체력 +50",
+        "???",
+        "",
+        "속도 +1",
+    ]
+    for text in bad { assert Trial.parse(1, text).is_none() }
+}
+
+/// 합에 덜 불리한 것이 먼저고, 합이 같으면 덜 단단하고 덜 아픈 것이 먼저다.
+test "clashes come first" {
+    let order: [Trial; 5] = [
+        trial(1, "최대 체력 +15%"),
+        trial(2, "방어 레벨 +3, 최대 체력 +7.5%"),
+        trial(1, "합 위력 +1, 최대 체력 +7.5%"),
+        trial(1, "최종 위력 +1, 최대 체력 +5%"),
+        trial(1, "더하기 코인 위력 +1, 빼기 코인 위력 -1"),
+    ]
+    for i in 1..order.len() { assert order[i - 1].burden() < order[i].burden() }
+    // 체력이 아무리 늘어도 공격 레벨 3보다 낫다.
+    let tall = trial(0, "최대 체력 +72.5%")
+    assert tall.burden() < trial(0, "공격 레벨 +3").burden()
+}
+
+test "limits put the harmless first" {
+    assert limits([], [], 10).is_empty() && limits([], [], 16).is_empty()
+    let late = limits([], [], 14)
+    assert late[late.len() - 1].0.name == "파괴력"
+    assert limits([], [], 12)[0].0.name == "신경 촉진 I"
+    let points: u64 = 0
+    for floor in 11u8..16u8 {
+        for l in limits([], [], floor) { points += l.0.points.to_u64() }
+    }
+    assert points == 60
+}

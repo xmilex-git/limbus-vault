@@ -1,0 +1,204 @@
+/// 화면의 여러 자리를 한 장에 모아 글자를 읽는다.
+namespace vision.screen
+
+/// 읽을 칸 하나.
+@derive(Copy)
+priv struct Cell {
+    /// 창 픽셀.
+    area: vision.frame.Area,
+    /// 기준 화면에 대한 배율.
+    zoom: f32,
+    ink: Ink,
+}
+
+/// 읽을 때마다 다시 쓰는 버퍼.
+priv struct Desk {
+    /// 칸마다 잘라 낸 그림. 앞의 것부터 쓰고 남은 것은 다음을 위해 둔다.
+    pieces: Vec<vision.frame.Frame>,
+    /// 흐리게 하거나 늘릴 때 거쳐 가는 그림.
+    spare: vision.frame.Frame,
+    /// 칸을 이어 붙인 한 장.
+    sheet: vision.frame.Frame,
+    /// 칸마다 그 장에서 시작하는 높이.
+    tops: Vec<f32>,
+}
+
+priv fn empty_desk() -> Desk {
+    Desk { pieces: [], spare: vision.frame.Frame.empty(), sheet: vision.frame.Frame.empty(), tops: [] }
+}
+
+/// 알아본 이름과 실제로 읽힌 글.
+priv struct Found {
+    hit: guide.names.Match,
+    read: str,
+}
+
+/// 이어 붙인 칸 사이의 빈틈.
+priv const GAP: u64 = 28
+/// 흐리게 할 때 먼저 줄이는 배율.
+priv const SMALL: f32 = 0.6
+
+priv fn cut_cell(
+    frame: vision.frame.Frame,
+    scale: f32,
+    cell: Cell,
+    mut piece: vision.frame.Frame,
+    mut spare: vision.frame.Frame,
+) {
+    if cell.ink is .Soft {
+        // 줄였다가 다시 키우면 흐려진다.
+        frame.crop_into(cell.area, SMALL / scale, mut spare)
+        spare.crop_into(whole(spare), cell.zoom / SMALL, mut piece)
+    } else {
+        frame.crop_into(cell.area, cell.zoom / scale, mut piece)
+    }
+    apply(cell.ink, mut piece)
+    let changed = match cell.ink {
+        .Name(percent) => {
+            taller(piece, percent, mut spare)
+            true
+        },
+        .Thrice(_, gap) => thrice(piece, gap, mut spare),
+        _ => false,
+    }
+    if changed { std.mem.swap(mut piece, mut spare) }
+}
+
+/// 자른 칸들을 세로로 이어 붙인다.
+priv fn lay_out(pieces: [vision.frame.Frame], mut sheet: vision.frame.Frame, mut tops: Vec<f32>) {
+    let widest: u64 = 0
+    let height = GAP
+    for p in pieces {
+        widest = std.num.max(widest, p.width.to_u64())
+        height += p.height.to_u64() + GAP
+    }
+    let width = widest + GAP * 2
+    wipe(mut sheet, width, height)
+    tops.clear()
+    let y = GAP
+    for p in pieces {
+        tops.push(y.to_f32())
+        let line = p.width.to_u64() * 4
+        for row in 0..p.height.to_u64() {
+            sheet.pixels.copy_from_slice(((y + row) * width + GAP) * 4, p.pixels, row * line, line)
+        }
+        y += p.height.to_u64() + GAP
+    }
+}
+
+/// 여러 칸을 한 장에 세로로 이어 붙여 한 번에 읽는다. 칸마다 읽는 것보다 훨씬 빠르고,
+/// 옆 칸 글자와 한 줄로 붙는 일도 없다. `scale`은 화면의 배율.
+priv fn read_sheet(
+    frame: vision.frame.Frame,
+    scale: f32,
+    mut desk: Desk,
+    cells: [Cell],
+) -> Vec<str> needs { Ocr } {
+    while desk.pieces.len() < cells.len() { desk.pieces.push(vision.frame.Frame.empty()) }
+    for i in 0..cells.len() {
+        cut_cell(frame, scale, cells[i], mut desk.pieces[i], mut desk.spare)
+    }
+    lay_out(desk.pieces.view_of()[0..cells.len()], mut desk.sheet, mut desk.tops)
+    let lines = Ocr.read(desk.sheet)
+    lines.sort_by { a, b => std.Ord.cmp(a.y, b.y) }
+    let texts: Vec<str> = Vec.filled(cells.len(), "")
+    if cells.len() == 0 { return texts }
+    for l in lines {
+        let middle = l.y + l.height / 2.0
+        let i: u64 = 0
+        while i + 1 < desk.tops.len() && desk.tops[i + 1] <= middle { i += 1 }
+        if !texts[i].is_empty() { texts[i].push(" ") }
+        texts[i].push(l.text)
+    }
+    texts
+}
+
+/// 기준 좌표의 칸들을 모두 같은 배율과 색으로 읽는다.
+priv fn read_cells(
+    look: Look,
+    mut desk: Desk,
+    areas: [vision.frame.Area],
+    zoom: f32,
+    ink: Ink,
+) -> Vec<str> needs { Ocr } {
+    let cells: Vec<Cell> = []
+    for a in areas { cells.push(Cell { area: look.layout.area(a), zoom, ink }) }
+    read_sheet(look.frame, look.layout.scale, mut desk, cells)
+}
+
+/// 창 픽셀로 잰 한 칸만 읽는다.
+priv fn read_spot(
+    look: Look,
+    mut desk: Desk,
+    area: vision.frame.Area,
+    zoom: f32,
+    ink: Ink,
+) -> str needs { Ocr } {
+    let cells: [Cell; 1] = [Cell { area, zoom, ink }]
+    let texts = read_sheet(look.frame, look.layout.scale, mut desk, cells)
+    std.mem.take(mut texts[0])
+}
+
+/// 기준 좌표의 한 칸만 읽는다.
+priv fn read_cell(
+    look: Look,
+    mut desk: Desk,
+    area: vision.frame.Area,
+    zoom: f32,
+    ink: Ink,
+) -> str needs { Ocr } {
+    read_spot(look, mut desk, look.layout.area(area), zoom, ink)
+}
+
+priv fn is_found(found: Option<Found>) -> bool {
+    if found is .Some(f) { f.hit.sure() } else { false }
+}
+
+/// 새로 읽은 것이 지금까지보다 나은지.
+priv fn is_better(m: guide.names.Match, old: Option<Found>) -> bool {
+    if old is .Some(f) { m.score > f.hit.score } else { true }
+}
+
+/// 아직 확실하지 않은 칸들.
+priv fn unsure(found: [Option<Found>]) -> Vec<u64> {
+    let left: Vec<u64> = []
+    for i in 0..found.len() {
+        if !is_found(found[i]) { left.push(i) }
+    }
+    left
+}
+
+/// 이름을 읽어 목록에서 찾는다. 확실하지 않은 칸만 크기나 색을 바꿔
+/// 다시 읽는다. `views`는 해 볼 (배율, 색) 차례.
+priv fn names(
+    look: Look,
+    mut desk: Desk,
+    slots: [vision.layout.Slot],
+    views: [(f32, Ink)],
+    find: (u64, str) -> Option<guide.names.Match>,
+) -> Vec<Option<Found>> needs { Ocr } {
+    let found: Vec<Option<Found>> = []
+    for _ in 0..slots.len() { found.push(.None) }
+    for v in views {
+        let (zoom, ink) = v
+        let rows = unsure(found)
+        if rows.len() == 0 { break }
+        // 짧은 글 한 줄만 있으면 글자로 안 볼 때가 많다. 색으로 볼 때는 다 읽은 칸까지 두 번 늘어놓는다.
+        if ink is .Vivid {
+            rows.clear()
+            for _ in 0u64..2 {
+                for i in 0..slots.len() { rows.push(i) }
+            }
+        }
+        let areas: Vec<vision.frame.Area> = []
+        for i in rows { areas.push(slots[i].name) }
+        let texts = read_cells(look, mut desk, areas, zoom, ink)
+        for k in 0..rows.len() {
+            let i = rows[k]
+            if find(i, texts[k]) is .Some(m) && is_better(m, found[i]) {
+                found[i] = .Some(Found { hit: m, read: std.mem.take(mut texts[k]) })
+            }
+        }
+    }
+    found
+}

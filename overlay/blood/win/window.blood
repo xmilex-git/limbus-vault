@@ -1,0 +1,160 @@
+/// 게임 창을 알아보고 클라이언트 영역(제목 표시줄과 테두리를 뺀 부분)의 위치를 구한다.
+namespace win.window
+
+/// 창을 가진 프로세스의 실행 파일 이름이 `exe`인지 본다. 대소문자는 무시한다.
+pub fn belongs_to(hwnd: u64, exe: str) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if process_name(hwnd) is .Some(name) { std.text.eq_ignore_ascii_case(name, exe) } else { false }
+}
+
+priv fn process_name(hwnd: u64) -> Option<str> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let pid: u32 = 0
+    let _ = win.sys.Win.get_window_thread_process_id(hwnd, mut pid)
+    if pid == 0 { return .None }
+    let process = win.sys.Win.open_process(win.sys.PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+    if process == 0 { return .None }
+    let buffer: [u16; 1024] = [0u16; 1024]
+    let len: u32 = 1024
+    let done = win.sys.Win.query_full_process_image_name(process, win.sys.PROCESS_NAME_WIN32, mut buffer, mut len)
+    let _ = win.sys.Win.close_handle(process)
+    if done == 0 { return .None }
+    .Some(file_name(std.utf16.utf16_to_utf8_lossy(buffer[0..len.to_u64()])))
+}
+
+/// 마지막 `\\` 뒤.
+priv fn file_name(path: str) -> str {
+    let start = path.len()
+    while start > 0 && path.byte(start - 1) != '\\' { start -= 1 }
+    let name: view str = path[start..]
+    name.to_owned()
+}
+
+/// Windows에서 애니메이션 효과를 켜 두었는지. 끈 사람에게는 움직이는 것을 안 보여 준다.
+pub fn likes_motion() -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let on: i32 = 1
+    let _ = win.sys.Win.system_parameters_info(win.sys.SPI_GETCLIENTAREAANIMATION, 0, mut on, 0)
+    on != 0
+}
+
+priv fn no_rect() -> win.sys.Rect { win.sys.Rect { left: 0, top: 0, right: 0, bottom: 0 } }
+
+/// 클라이언트 영역. 최소화됐거나 창이 사라졌으면 `None`.
+pub fn client_area(hwnd: u64) -> Option<vision.frame.Area> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if win.sys.Win.is_iconic(hwnd) != 0 { return .None }
+    let rect = no_rect()
+    let origin = win.sys.Point { x: 0, y: 0 }
+    if win.sys.Win.get_client_rect(hwnd, mut rect) == 0 { return .None }
+    if win.sys.Win.client_to_screen(hwnd, mut origin) == 0 { return .None }
+    if rect.right <= 0 || rect.bottom <= 0 { return .None }
+    .Some(vision.frame.Area.new(origin.x, origin.y, rect.right, rect.bottom))
+}
+
+/// 그림자를 뺀, 눈에 보이는 창 테두리까지의 영역.
+pub fn visible_bounds(hwnd: u64) -> vision.frame.Area needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    // `RECT`를 정수 넷으로 받는다.
+    let r: [i32; 4] = [0i32; 4]
+    win.com.check(win.sys.Win.dwm_get_window_attribute(hwnd, win.sys.DWMWA_EXTENDED_FRAME_BOUNDS, mut r, 16))?
+    vision.frame.Area.new(r[0], r[1], r[2] - r[0], r[3] - r[1])
+}
+
+priv fn is_ours(hwnd: u64) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let pid: u32 = 0
+    let _ = win.sys.Win.get_window_thread_process_id(hwnd, mut pid)
+    pid == win.sys.Win.get_current_process_id()
+}
+
+priv fn has(hwnd: u64, style: u32) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    (win.sys.Win.get_window_long_ptr(hwnd, win.sys.GWL_EXSTYLE).to_u32() & style) != 0
+}
+
+/// 우리가 게임 위에 얹은 표시인지. 본 창은 아니다.
+priv fn is_overlay(hwnd: u64) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    is_ours(hwnd) && has(hwnd, win.sys.WS_EX_NOACTIVATE)
+}
+
+/// 화면을 뜰 때 안 찍히게 해 둔 우리 창인지.
+priv fn is_unseen(hwnd: u64) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if !is_ours(hwnd) { return false }
+    let how: u32 = 0
+    win.sys.Win.get_window_display_affinity(hwnd, mut how) != 0 && how == win.sys.WDA_EXCLUDEFROMCAPTURE
+}
+
+/// `hwnd` 바로 위에 있는 창. 우리 표시는 건너뛴다. 없거나 항상 위에 있는 창이면 `None`이다.
+pub fn just_above(hwnd: u64) -> Option<u64> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let above = win.sys.Win.get_window(hwnd, win.sys.GW_HWNDPREV)
+    while above != 0 && is_overlay(above) {
+        above = win.sys.Win.get_window(above, win.sys.GW_HWNDPREV)
+    }
+    if above == 0 || has(above, win.sys.WS_EX_TOPMOST) { .None } else { .Some(above) }
+}
+
+/// 다른 창이 게임 화면 위에 겹쳐 있는지 본다. 화면에서 직접 복사하기 전에 확인해야
+/// 메신저 알림 같은 남의 창이 그림에 들어가지 않는다. 클릭이 통과하는 오버레이는 세지 않는다.
+pub fn is_covered(hwnd: u64, area: vision.frame.Area) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let above = win.sys.Win.get_window(hwnd, win.sys.GW_HWNDPREV)
+    while above != 0 {
+        if !is_overlay(above) && !is_unseen(above) && blocks(above, area) { return true }
+        above = win.sys.Win.get_window(above, win.sys.GW_HWNDPREV)
+    }
+    false
+}
+
+priv fn blocks(hwnd: u64, area: vision.frame.Area) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if win.sys.Win.is_window_visible(hwnd) == 0 || has(hwnd, win.sys.WS_EX_TRANSPARENT) { return false }
+    let r = no_rect()
+    if win.sys.Win.get_window_rect(hwnd, mut r) == 0 { return false }
+    let cloaked: [i32; 1] = [0i32; 1]
+    let _ = win.sys.Win.dwm_get_window_attribute(hwnd, win.sys.DWMWA_CLOAKED, mut cloaked, 4)
+    cloaked[0] == 0
+        && r.left < area.x + area.width
+        && r.right > area.x
+        && r.top < area.y + area.height
+        && r.bottom > area.y
+}
+
+/// 실행 파일 이름으로 보이는 창을 찾는다. 창을 전부 훑으므로 자주 부르지 않는다.
+pub fn find(exe: str) -> Option<u64> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    // `visit`과 주고받는 두 칸: 찾는 이름(0으로 끝나는 UTF-16)의 주소, 찾은 창.
+    let search = win.sys.Win.co_task_mem_alloc(16)
+    if search == 0 { return .None }
+    let name = win.sys.keep_wide(exe)
+    let cells = std.ffi.MutPtr.from_raw<u64>(search)
+    cells.write_at(0, name)
+    cells.write_at(1, 0)
+    // 찾아서 중간에 멈추면 오류로 돌아오므로 결과는 찾은 창으로만 판단한다.
+    let _ = win.sys.Win.enum_windows(win.sys.Win.visit_address().raw(), search)
+    let found = cells.read_at(1)
+    win.sys.Win.co_task_mem_free(name)
+    win.sys.Win.co_task_mem_free(search)
+    if found == 0 { .None } else { .Some(found) }
+}
+
+/// `EnumWindows`가 창마다 부른다. 0을 돌려주면 멈춘다.
+@c_fn("mephistopheles_visit")
+pub fn visit(hwnd: u64, search: u64) -> i32 {
+    provide { std.Unsafe, win.sys.Win, win.com.Com } { look_at(hwnd, search) }
+}
+
+priv fn look_at(hwnd: u64, search: u64) -> i32 needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if win.sys.Win.is_window_visible(hwnd) == 0 || !is_whole(hwnd) { return 1 }
+    let cells = std.ffi.MutPtr.from_raw<u64>(search)
+    if !belongs_to(hwnd, read_wide(cells.read_at(0))) { return 1 }
+    cells.write_at(1, hwnd)
+    0
+}
+
+/// 시작할 때 잠깐 뜨는 작은 창은 게임 화면이 아니다. 최소화된 게임은 게임이다.
+priv fn is_whole(hwnd: u64) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if win.sys.Win.is_iconic(hwnd) != 0 { return true }
+    if client_area(hwnd) is .Some(a) { a.width >= 600 && a.height >= 300 } else { false }
+}
+
+priv fn read_wide(at: u64) -> str needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let source = std.ffi.Ptr.from_raw<u16>(at)
+    let units: Vec<u16> = []
+    let i: u64 = 0
+    while source.read_at(i) != 0 {
+        units.push(source.read_at(i))
+        i += 1
+    }
+    std.utf16.utf16_to_utf8_lossy(units)
+}

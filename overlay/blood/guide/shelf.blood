@@ -1,0 +1,96 @@
+/// 공략 글과 그 안의 그림을 담은 묶음 `notes.bin`.
+///
+///     "GDNT" | 개수 u32 | 개수 × (이름 길이 u16, 이름, 내용 길이 u32) | 내용들
+///
+/// 이름은 `공략/중지덱 - 15층.md`처럼 폴더까지다. 숫자는 모두 리틀 엔디언.
+namespace guide.shelf
+
+priv const MAGIC: [u8; 4] = b"GDNT"
+
+/// 이름과 내용의 자리.
+priv struct File {
+    name: str
+    from: u64
+    to: u64
+}
+
+pub struct Shelf {
+    priv bytes: Vec<u8>
+    priv files: Vec<File>
+}
+
+/// 묶음을 만든다. 앱은 안 쓰고 시험이 쓴다.
+pub fn pack(files: [(str, Vec<u8>)]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(8)
+    out.push_bytes(MAGIC)
+    push_u32(mut out, files.len())
+    for i in 0..files.len() {
+        let size = files[i].0.len()
+        out.push_byte((size & 255).to_u8())
+        out.push_byte((size >> 8).to_u8())
+        out.push_str(files[i].0)
+        push_u32(mut out, files[i].1.len())
+    }
+    for i in 0..files.len() { out.push_bytes(files[i].1) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn push_u32(mut out: std.bytes.Bytes, n: u64) {
+    for i in 0u64..4 { out.push_byte(((n >> (i * 8)) & 255).to_u8()) }
+}
+
+/// 형식이 다르거나 중간에 끊겼으면 `None`.
+pub fn Shelf.parse(move bytes: Vec<u8>) -> Option<Shelf> {
+    let files = table(bytes)?
+    .Some(Shelf { bytes: move bytes, files: move files })
+}
+
+priv fn table(bytes: [u8]) -> Option<Vec<File>> {
+    let size = bytes.len()
+    if size < 8 { return .None }
+    for i in 0..MAGIC.len() {
+        if bytes[i] != MAGIC[i] { return .None }
+    }
+    let count = std.bytes.load_u32_le(bytes, 4).to_u64()
+    let files: Vec<File> = []
+    let at: u64 = 8
+    for _ in 0..count {
+        if size - at < 2 { return .None }
+        let long = std.bytes.load_u16_le(bytes, at).to_u64()
+        at += 2
+        if size - at < long + 4 { return .None }
+        let name: str = std.bytes.to_str(bytes[at..at + long]) ?? return .None
+        at += long
+        // 자리는 표를 다 읽어야 안다. 우선 크기만 적는다.
+        files.push(File { name: name, from: 0, to: std.bytes.load_u32_le(bytes, at).to_u64() })
+        at += 4
+    }
+    for i in 0..files.len() {
+        files[i].from = at
+        at += files[i].to
+        files[i].to = at
+    }
+    if at != size { return .None }
+    .Some(files)
+}
+
+/// 그림을 기억할 때 쓰는 번호.
+pub fn Shelf.find(s: Shelf, name: str) -> Option<u64> {
+    for i in 0..s.files.len() {
+        if s.files[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// 없는 번호면 비어 있다.
+pub fn Shelf.get(s: Shelf, index: u64) -> [u8] from { s } {
+    let all: [u8] = s.bytes.view_of()
+    if index >= s.files.len() { return all[0..0] }
+    all[s.files[index].from..s.files[index].to]
+}
+
+pub fn Shelf.text(s: Shelf, name: str) -> Option<str> {
+    let at = s.find(name)?
+    let text: str = std.bytes.to_str(s.get(at)) ?? return .None
+    .Some(text)
+}

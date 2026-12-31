@@ -1,0 +1,72 @@
+/// 작업 표시줄 알림 아이콘과 메뉴.
+namespace app.tray
+
+pub const NAME: str = "메피스토펠레스"
+
+@derive(Copy)
+pub struct Icon {
+    owner: u64
+    message: u32
+    picture: u64
+}
+
+fn Icon.data(i: Icon, more: u32) -> win.sys.NotifyIconData {
+    let flags = win.sys.NIF_ICON | win.sys.NIF_MESSAGE | win.sys.NIF_TIP | more
+    let d = win.sys.NotifyIconData.new(i.owner, 1, flags, i.message, i.picture)
+    d.set_tip(NAME)
+    d
+}
+
+pub fn Icon.add(owner: u64, message: u32, picture: u64) -> Icon needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let i = Icon { owner, message, picture }
+    i.show()
+    i
+}
+
+/// 탐색기가 다시 켜지면 아이콘이 사라지므로 그때도 부른다.
+pub fn Icon.show(i: Icon) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let _ = win.sys.Win.shell_notify_icon(win.sys.NIM_ADD, i.data(0))
+}
+
+pub fn Icon.say(i: Icon, title: str, text: str) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let d = i.data(win.sys.NIF_INFO)
+    d.set_info(title, text)
+    let _ = win.sys.Win.shell_notify_icon(win.sys.NIM_MODIFY, d)
+}
+
+pub fn Icon.remove(i: Icon) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let _ = win.sys.Win.shell_notify_icon(win.sys.NIM_DELETE, i.data(0))
+}
+
+/// 아이콘을 누르면 앱을 열고, 오른쪽 단추면 메뉴를 띄운다.
+pub fn clicked(owner: u64, lparam: i64) -> Option<app.ui.Act> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let what = lparam.to_u32()
+    if what == win.sys.WM_LBUTTONUP { return .Some(app.ui.Act.OpenHome) }
+    if what == win.sys.WM_RBUTTONUP { return menu(owner) }
+    .None
+}
+
+fn menu(owner: u64) -> Option<app.ui.Act> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let menu = win.sys.Win.create_popup_menu()
+    if menu == 0 { return .None }
+    let open = win.sys.wide("메피스토펠레스 열기")
+    let quit = win.sys.wide("끝내기")
+    let _ = win.sys.Win.append_menu(menu, win.sys.MF_STRING, 1, .Some(open))
+    let _ = win.sys.Win.append_menu(menu, win.sys.MF_SEPARATOR, 0, .None)
+    let _ = win.sys.Win.append_menu(menu, win.sys.MF_STRING, 2, .Some(quit))
+    let at = win.sys.Point { x: 0, y: 0 }
+    let _ = win.sys.Win.get_cursor_pos(mut at)
+    // 이렇게 해야 메뉴 바깥을 눌렀을 때 메뉴가 닫힌다 (TrackPopupMenu 문서).
+    let _ = win.sys.Win.set_foreground_window(owner)
+    let flags = win.sys.TPM_RETURNCMD | win.sys.TPM_NONOTIFY
+    let picked = win.sys.Win.track_popup_menu(menu, flags, at.x, at.y, 0, owner, 0)
+    let _ = win.sys.Win.post_message(owner, win.sys.WM_NULL, 0, 0)
+    let _ = win.sys.Win.destroy_menu(menu)
+    if picked == 1 {
+        .Some(app.ui.Act.OpenHome)
+    } else if picked == 2 {
+        .Some(app.ui.Act.Quit)
+    } else {
+        .None
+    }
+}

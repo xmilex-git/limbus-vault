@@ -1,0 +1,38 @@
+namespace app.hoops
+
+test "the shine never exceeds the coverage" {
+    let base: u32 = 0x8060_6060
+    for i in 0..64 {
+        let (sin, cos) = (i.to_f32() * 0.1).sin_cos()
+        let c = lit(base, 90, 90, 255, sin, cos)
+        assert c >> 24 == 0x80
+        assert (c & 255) <= 0x80 && (c >> 8 & 255) <= 0x80 && (c >> 16 & 255) <= 0x80
+        assert (c & 255) >= 0x60
+    }
+}
+
+test "the far side is not lit" {
+    assert lit(0xFF20_2020, 127, 0, 255, 0.0, -1.0) == 0xFF20_2020
+    assert lit(0xFF20_2020, 127, 0, 255, 0.0, 1.0) != 0xFF20_2020
+}
+
+test "the window is cut to the game" {
+    let ring = win.paint.Rect.new(8.0, 8.0, 84.0, 84.0)
+    let place: app.marks.Hoop = app.marks.Hoop {
+        area: vision.frame.Area.new(-20, 30, 100, 100), ring, radius: 10.0, tube: 4.0,
+    }
+    let places: Vec<app.marks.Hoop> = [place]
+    let .Some(a) = bounds(places, (60, 90)) else { fail std.NotFound {} }
+    assert a.x == 0 && a.y == 30 && a.width == 60 && a.height == 60
+    let none: Vec<app.marks.Hoop> = []
+    assert bounds(none, (60, 90)) is .None
+}
+
+test "a point on the ring is glass and shows the game" {
+    let p: app.marks.Hoop = app.marks.Hoop {
+        area: vision.frame.Area.new(0, 0, 100, 100),
+        ring: win.paint.Rect.new(20.0, 20.0, 60.0, 60.0), radius: 10.0, tube: 4.0,
+    }
+    let clear = glass(p, .None, 50.0, 20.0, 0.0, -1.0, 0.0, 1.0)
+    assert clear.base >> 24 > 40 && clear.base >> 24 < 255
+}

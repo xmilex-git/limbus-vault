@@ -1,0 +1,163 @@
+/// Windows 내장 기능으로 그림 파일을 읽고 쓴다. 부르는 쪽에서 COM을 초기화해 둬야 한다.
+namespace win.image
+
+/// IWICImagingFactory
+priv fn wic() -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let made: u64 = 0
+    let code = win.sys.Win.co_create_instance(
+        win.com.CLSID_WIC_IMAGING_FACTORY, 0, win.sys.CLSCTX_INPROC_SERVER, win.com.IID_IWIC_IMAGING_FACTORY, mut made,
+    )
+    win.com.got(code, made)?
+}
+
+/// PNG로 저장한다. 투명도는 버린다.
+pub fn write_png(path: str, move frame: vision.frame.Frame) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let factory = wic()?
+    defer win.com.release(factory)
+    // IWICImagingFactory.CreateStream [14]
+    let stream = win.com.ask(factory, 14)?
+    defer win.com.release(stream)
+    // IWICStream.InitializeFromFilename [15]
+    let name = win.sys.wide(path)
+    win.com.check(win.com.Com.from_name(win.com.slot(stream, 15), stream, name, win.sys.GENERIC_WRITE.to_u64()))?
+    encode(factory, stream, move frame)?
+}
+
+/// PNG 파일이 될 바이트를 만든다.
+pub fn png(move frame: vision.frame.Frame) -> Vec<u8> needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let factory = wic()?
+    defer win.com.release(factory)
+    let stream: u64 = 0
+    win.com.check(win.sys.Win.create_stream_on_hglobal(0, 1, mut stream))?
+    defer win.com.release(stream)
+    encode(factory, stream, move frame)?
+    // IStream.Seek [5]
+    let size: u64 = 0
+    win.com.check(win.com.Com.out2(win.com.slot(stream, 5), stream, 0, win.sys.STREAM_SEEK_CUR.to_u64(), mut size))?
+    win.com.check(win.com.Com.h3(win.com.slot(stream, 5), stream, 0, win.sys.STREAM_SEEK_SET.to_u64(), 0))?
+    let bytes: Vec<u8> = Vec.filled<u8>(size, 0)
+    let got: u32 = 0
+    // ISequentialStream.Read [3]
+    win.com.check(win.com.Com.read(win.com.slot(stream, 3), stream, mut bytes.view_of_mut(), size, mut got))?
+    bytes.truncate(got.to_u64())
+    bytes
+}
+
+/// 새 버퍼를 만들지 않으려고 `frame`의 메모리를 그대로 쓴다.
+priv fn encode(factory: u64, stream: u64, move frame: vision.frame.Frame) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let count = frame.width.to_u64() * frame.height.to_u64()
+    assert frame.pixels.len() == count * 4
+    let px: [u8] = frame.pixels.view_of_mut()
+    for i in 0..count {
+        px[i * 3] = px[i * 4]
+        px[i * 3 + 1] = px[i * 4 + 1]
+        px[i * 3 + 2] = px[i * 4 + 2]
+    }
+
+    // IWICImagingFactory.CreateEncoder [8]
+    let encoder: u64 = 0
+    win.com.check(win.com.Com.guid1(win.com.slot(factory, 8), factory, win.com.GUID_CONTAINER_PNG, 0, mut encoder))?
+    defer win.com.release(encoder)
+    // IWICBitmapEncoder.Initialize [3]
+    win.com.check(win.com.Com.h2(win.com.slot(encoder, 3), encoder, stream, win.sys.WICBITMAPENCODERNOCACHE.to_u64()))?
+    // IWICBitmapEncoder.CreateNewFrame [10]
+    let output: u64 = 0
+    win.com.check(win.com.Com.made_first(win.com.slot(encoder, 10), encoder, mut output, 0))?
+    if output == 0 { fail win.com.failed(win.sys.E_FAIL) }
+    defer win.com.release(output)
+    // IWICBitmapFrameEncode: Initialize [3], SetSize [4], SetPixelFormat [6], WritePixels [10], Commit [12]
+    win.com.check(win.com.Com.h1(win.com.slot(output, 3), output, 0))?
+    win.com.check(win.com.Com.h2(win.com.slot(output, 4), output, frame.width.to_u64(), frame.height.to_u64()))?
+    let format = win.com.GUID_PIXEL_24BPP_BGR
+    win.com.check(win.com.Com.swap_guid(win.com.slot(output, 6), output, mut format))?
+    if format != win.com.GUID_PIXEL_24BPP_BGR {
+        fail win.com.Failed { code: win.sys.E_FAIL, what: "PNG가 24비트 색을 받지 않는다" }
+    }
+    win.com.check(win.com.Com.put_rows(
+        win.com.slot(output, 10), output, frame.height.to_u64(), frame.width.to_u64() * 3, count * 3, frame.pixels,
+    ))?
+    win.com.check(win.com.Com.h0(win.com.slot(output, 12), output))?
+    // IWICBitmapEncoder.Commit [11]
+    win.com.check(win.com.Com.h0(win.com.slot(encoder, 11), encoder))?
+}
+
+/// Windows가 아는 형식(PNG, JPEG 등)의 그림을 읽는다.
+pub fn read(path: str) -> vision.frame.Frame needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let factory = wic()?
+    defer win.com.release(factory)
+    let name = win.sys.wide(path)
+    // IWICImagingFactory.CreateDecoderFromFilename [3]
+    let decoder: u64 = 0
+    win.com.check(win.com.Com.open_name(
+        win.com.slot(factory, 3), factory, name, 0, win.sys.GENERIC_READ.to_u64(),
+        win.sys.WICDECODEMETADATACACHEONDEMAND.to_u64(), mut decoder,
+    ))?
+    defer win.com.release(decoder)
+    let picture = first_frame(decoder)?
+    defer win.com.release(picture)
+    pixels(picture, win.com.GUID_PIXEL_32BPP_BGRA)?
+}
+
+priv fn first_frame(decoder: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let made: u64 = 0
+    // IWICBitmapDecoder.GetFrame [13]
+    let code = win.com.Com.out1(win.com.slot(decoder, 13), decoder, 0, mut made)
+    win.com.got(code, made)?
+}
+
+/// 메모리에 있는 그림 파일을 그리기 좋게 푼다. 투명도를 색에 미리 곱해 둔다.
+pub fn unpack(bytes: [u8]) -> vision.frame.Frame needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } { unpack_within(bytes, std.u32.MAX)? }
+
+/// 너비가 `most`를 넘으면 줄여서 푼다. 화면에 보일 만큼만 메모리를 쓴다.
+pub fn unpack_within(bytes: [u8], most: u32) -> vision.frame.Frame needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let factory = wic()?
+    defer win.com.release(factory)
+    let stream = win.com.ask(factory, 14)?
+    defer win.com.release(stream)
+    // IWICStream.InitializeFromMemory [16]. 베끼지 않으므로 `bytes`가 끝까지 살아 있어야 한다.
+    win.com.check(win.com.Com.from_bytes(win.com.slot(stream, 16), stream, bytes, bytes.len()))?
+    // IWICImagingFactory.CreateDecoderFromStream [4]
+    let decoder: u64 = 0
+    win.com.check(win.com.Com.out3(
+        win.com.slot(factory, 4), factory, stream, 0, win.sys.WICDECODEMETADATACACHEONDEMAND.to_u64(), mut decoder,
+    ))?
+    defer win.com.release(decoder)
+    let picture = first_frame(decoder)?
+    defer win.com.release(picture)
+    let (width, height) = size_of(picture)?
+    if width <= most { return pixels(picture, win.com.GUID_PIXEL_32BPP_PBGRA)? }
+    // IWICImagingFactory.CreateBitmapScaler [11]
+    let small = win.com.ask(factory, 11)?
+    defer win.com.release(small)
+    let wide = std.num.max<u32>(most, 1)
+    let by = wide.to_f64() / width.to_f64()
+    let tall = (height.to_f64() * by).round().max(1.0).to_u32()
+    // IWICBitmapScaler.Initialize [8]
+    win.com.check(win.com.Com.h4(
+        win.com.slot(small, 8), small, picture, wide.to_u64(), tall.to_u64(),
+        win.sys.WICBITMAPINTERPOLATIONMODEFANT.to_u64(),
+    ))?
+    pixels(small, win.com.GUID_PIXEL_32BPP_PBGRA)?
+}
+
+priv fn size_of(source: u64) -> (u32, u32) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let width: u32 = 0
+    let height: u32 = 0
+    // IWICBitmapSource.GetSize [3]
+    win.com.check(win.com.Com.words(win.com.slot(source, 3), source, mut width, mut height))?
+    (width, height)
+}
+
+/// `picture`는 IWICBitmapSource를 이어받은 물건이라 그대로 넘겨도 된다.
+priv fn pixels(picture: u64, format: win.com.Guid) -> vision.frame.Frame needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let source: u64 = 0
+    win.com.check(win.sys.Win.wic_convert_bitmap_source(format, picture, mut source))?
+    defer win.com.release(source)
+    let (width, height) = size_of(source)?
+    let stride = width.to_u64() * 4
+    let size = stride * height.to_u64()
+    let pixels: Vec<u8> = Vec.filled<u8>(size, 0)
+    // IWICBitmapSource.CopyPixels [7]
+    win.com.check(win.com.Com.get_rows(win.com.slot(source, 7), source, 0, stride, size, mut pixels.view_of_mut()))?
+    vision.frame.Frame { width, height, pixels }
+}

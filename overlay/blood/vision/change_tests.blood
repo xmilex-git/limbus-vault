@@ -1,0 +1,57 @@
+namespace vision.change
+
+priv fn flat(level: u8) -> Thumb {
+    Thumb { cells: [level; 2304] }
+}
+
+/// 앞쪽 `n`칸만 밝은 화면.
+priv fn lit(n: u64) -> Thumb {
+    let t = flat(20)
+    for i in 0..n { t.cells[i] = 200 }
+    t
+}
+
+test "a swaying screen is neither still nor jumping but a new one jumps" {
+    let m = Motion.new()
+    for i in 0u64..40 {
+        m.add(lit(if i % 4 < 2 { 0 } else { 150 }))
+    }
+    assert !m.still() && !m.jumped()
+    m.add(flat(120))
+    assert m.jumped()
+    for _ in 0u64..3 { m.add(flat(120)) }
+    assert m.still() && !m.jumped()
+}
+
+test "a slow fade is not still" {
+    let m = Motion.new()
+    for i in 0u8..5 { m.add(flat(i * 10)) }
+    assert !m.still()
+}
+
+test "only cells past the threshold count" {
+    assert flat(100).changed_cells(flat(114)) == 0
+    assert flat(100).changed_cells(flat(115)) == CELLS
+    assert flat(115).changed_cells(flat(100)) == CELLS
+    assert lit(33).changed_cells(lit(0)) == 33
+    // 32의 배수가 아닌 길이는 끝을 한 칸씩 센다.
+    let a = lit(40)
+    let b = flat(20)
+    assert differing(a.cells[0..45], b.cells[0..45]) == 40
+}
+
+priv fn luma(b: u8, g: u8, r: u8) -> u8 {
+    let pixels: Vec<u8> = []
+    for _ in 0..CELLS {
+        pixels.push(b)
+        pixels.push(g)
+        pixels.push(r)
+        pixels.push(255)
+    }
+    Thumb.from_bgra(pixels).cells[0]
+}
+
+test "luma uses bgra order" {
+    assert luma(0, 255, 0) > luma(0, 0, 255)
+    assert luma(0, 0, 255) > luma(255, 0, 0)
+}

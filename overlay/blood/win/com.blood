@@ -1,0 +1,311 @@
+/// COM과 WinRT 부르기. 물건은 `u64` 주소이고 0이 "없음"이다.
+///
+/// 물건의 첫 8바이트가 함수 표의 주소다. 부를 함수는 표의 몇 번째 칸인지로 고른다.
+/// 칸 번호와 IID는 `windows` 크레이트 0.101.0에서 옮겼다. 쓰는 곳마다 적어 둔다.
+namespace win.com
+
+/// 실패한 까닭. `what`은 Windows가 아는 설명이고 없으면 비어 있다.
+@derive(Eq, Show)
+pub struct Failed {
+    pub code: i32
+    pub what: str
+}
+
+/// `GUID` (16바이트). `d`는 뒤쪽 여덟 바이트를 그대로 읽은 값이다.
+@derive(Copy, Eq)
+@repr(C)
+pub struct Guid {
+    pub a: u32
+    pub b: u16
+    pub c: u16
+    pub d: u64
+}
+
+/// 정수와 주소는 모두 `u64`로 넘긴다. Win64에서는 인자 하나가 늘 8바이트 자리를 쓰고, 받는 쪽은
+/// 필요한 아래쪽만 읽는다. 소수는 다른 레지스터로 가서 자리마다 모양이 따로 있다.
+/// 8바이트 구조체(점, 크기, 글자 범위)는 값으로 가므로 `pair`나 `spot`으로 묶어 넘긴다.
+pub shareable extern service Com {
+    // 정수만
+    @indirect fn count(fp: u64, this: u64) -> u32
+    @indirect fn v0(fp: u64, this: u64)
+    @indirect fn v1(fp: u64, this: u64, a: u64)
+    @indirect fn v2(fp: u64, this: u64, a: u64, b: u64)
+    @indirect fn v4(fp: u64, this: u64, a: u64, b: u64, c: u64, d: u64)
+    @indirect fn h0(fp: u64, this: u64) -> i32
+    @indirect fn h1(fp: u64, this: u64, a: u64) -> i32
+    @indirect fn h2(fp: u64, this: u64, a: u64, b: u64) -> i32
+    @indirect fn h3(fp: u64, this: u64, a: u64, b: u64, c: u64) -> i32
+    @indirect fn h4(fp: u64, this: u64, a: u64, b: u64, c: u64, d: u64) -> i32
+    // 마지막 인자로 8바이트를 돌려받는 것
+    @indirect fn out0(fp: u64, this: u64, mut made: u64) -> i32
+    @indirect fn out1(fp: u64, this: u64, a: u64, mut made: u64) -> i32
+    @indirect fn out2(fp: u64, this: u64, a: u64, b: u64, mut made: u64) -> i32
+    @indirect fn out3(fp: u64, this: u64, a: u64, b: u64, c: u64, mut made: u64) -> i32
+    @indirect fn out4(fp: u64, this: u64, a: u64, b: u64, c: u64, d: u64, mut made: u64) -> i32
+    // 다른 크기를 돌려받는 것
+    @indirect fn word(fp: u64, this: u64, mut value: u32) -> i32
+    @indirect fn words(fp: u64, this: u64, mut first: u32, mut second: u32) -> i32
+    @indirect fn flag(fp: u64, this: u64, a: u64, mut value: u8) -> i32
+    @indirect fn bytes_at(fp: u64, this: u64, mut data: u64, mut size: u32) -> i32
+    // GUID
+    @indirect fn query(fp: u64, this: u64, iid: Guid, mut made: u64) -> i32
+    @indirect fn query1(fp: u64, this: u64, a: u64, iid: Guid, mut made: u64) -> i32
+    @indirect fn guid1(fp: u64, this: u64, id: Guid, a: u64, mut made: u64) -> i32
+    @indirect fn swap_guid(fp: u64, this: u64, mut id: Guid) -> i32
+    // 그림 파일
+    @indirect fn made_first(fp: u64, this: u64, mut made: u64, a: u64) -> i32
+    @indirect fn open_name(fp: u64, this: u64, @ptr name: [u16], vendor: u64, access: u64, how: u64, mut made: u64) -> i32
+    @indirect fn from_name(fp: u64, this: u64, @ptr name: [u16], access: u64) -> i32
+    @indirect fn from_bytes(fp: u64, this: u64, @ptr bytes: [u8], size: u64) -> i32
+    @indirect fn put_rows(fp: u64, this: u64, rows: u64, stride: u64, size: u64, @ptr bytes: [u8]) -> i32
+    @indirect fn get_rows(fp: u64, this: u64, area: u64, stride: u64, size: u64, @ptr mut bytes: [u8]) -> i32
+    @indirect fn read(fp: u64, this: u64, @ptr mut bytes: [u8], size: u64, mut got: u32) -> i32
+    // Direct2D
+    @indirect fn target(fp: u64, this: u64, how: win.paint.TargetHow, mut made: u64) -> i32
+    @indirect fn dashes(fp: u64, this: u64, how: win.paint.StrokeHow, @ptr list: [f32], count: u64, mut made: u64) -> i32
+    @indirect fn bind(fp: u64, this: u64, dc: u64, area: win.sys.Rect) -> i32
+    @indirect fn solid(fp: u64, this: u64, color: win.paint.Rgba, how: u64, mut made: u64) -> i32
+    @indirect fn tint(fp: u64, this: u64, color: win.paint.Rgba)
+    @indirect fn stops(fp: u64, this: u64, @ptr list: [f32], count: u64, gamma: u64, extend: u64, mut made: u64) -> i32
+    @indirect fn linear(fp: u64, this: u64, line: win.paint.Edges, how: u64, stops: u64, mut made: u64) -> i32
+    @indirect fn radial(fp: u64, this: u64, ball: win.paint.Ball, how: u64, stops: u64, mut made: u64) -> i32
+    @indirect fn bitmap(fp: u64, this: u64, size: u64, @ptr bytes: [u8], stride: u64, how: win.paint.BitmapHow, mut made: u64) -> i32
+    @indirect fn transform(fp: u64, this: u64, matrix: win.paint.Matrix)
+    @indirect fn fill(fp: u64, this: u64, area: win.paint.Edges, brush: u64)
+    @indirect fn fill_round(fp: u64, this: u64, area: win.paint.Rounded, brush: u64)
+    @indirect fn draw_round(fp: u64, this: u64, area: win.paint.Rounded, brush: u64, width: f32, style: u64)
+    @indirect fn draw_line(fp: u64, this: u64, from: u64, to: u64, brush: u64, width: f32, style: u64)
+    @indirect fn draw_bitmap(fp: u64, this: u64, bitmap: u64, area: win.paint.Edges, opacity: f32, how: u64, source: u64)
+    @indirect fn clip(fp: u64, this: u64, area: win.paint.Edges, how: u64)
+    // DirectWrite
+    @indirect fn format(
+        fp: u64, this: u64, @ptr family: [u16], fonts: u64, weight: u64, style: u64, stretch: u64, size: f32,
+        @ptr locale: [u16], mut made: u64,
+    ) -> i32
+    @indirect fn layout(fp: u64, this: u64, @ptr text: [u16], len: u64, format: u64, width: f32, height: f32, mut made: u64) -> i32
+    @indirect fn trim(fp: u64, this: u64, how: win.paint.Trimming, sign: u64) -> i32
+    @indirect fn spacing(fp: u64, this: u64, how: win.laid.LineSpacing) -> i32
+    @indirect fn width(fp: u64, this: u64, width: f32) -> i32
+    @indirect fn metrics(fp: u64, this: u64, mut m: win.paint.TextMetrics) -> i32
+    @indirect fn hits(fp: u64, this: u64, start: u64, len: u64, x: f32, y: f32, @ptr mut list: [u32], room: u64, mut count: u32) -> i32
+    // Direct3D
+    @indirect fn texture(fp: u64, this: u64, desc: win.live.TextureDesc, data: u64, mut made: u64) -> i32
+    @indirect fn texture_desc(fp: u64, this: u64, mut desc: win.live.TextureDesc)
+    @indirect fn copy_all(fp: u64, this: u64, to: u64, sub: u64, x: u64, y: u64, z: u64, source: u64, level: u64, area: u64)
+    @indirect fn copy_part(fp: u64, this: u64, to: u64, sub: u64, x: u64, y: u64, z: u64, source: u64, level: u64, area: win.live.Part)
+    @indirect fn map(fp: u64, this: u64, texture: u64, sub: u64, how: u64, flags: u64, mut mapped: win.live.Mapped) -> i32
+    // 글자 읽기
+    @indirect fn plane(fp: u64, this: u64, index: u64, mut plane: win.ocr.Plane) -> i32
+    @indirect fn word_area(fp: u64, this: u64, mut area: win.ocr.WordArea) -> i32
+}
+
+// 부르기
+
+/// 이 스레드에서 COM과 WinRT를 쓸 수 있게 한다. 이미 돼 있어도 참이다. 화면 스레드가 아닌 곳에서 부른다.
+pub fn start() -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    win.sys.Win.ro_initialize(win.sys.RO_INIT_MULTITHREADED) >= 0
+}
+
+/// 함수 표의 `n`번째 칸.
+@inline
+pub fn slot(this: u64, n: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let table = std.ffi.Ptr.from_raw<u64>(this).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(n)
+}
+
+/// IUnknown.Release은 2번 칸.
+pub fn release(this: u64) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if this != 0 { let _ = Com.count(slot(this, 2), this) }
+}
+
+/// IUnknown.QueryInterface는 0번 칸.
+pub fn query(this: u64, iid: Guid) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let made: u64 = 0
+    let code = Com.query(slot(this, 0), this, iid, mut made)
+    got(code, made)?
+}
+
+/// 인자 없이 물건 하나를 돌려주는 `n`번째 함수를 부른다.
+pub fn ask(this: u64, n: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let made: u64 = 0
+    let code = Com.out0(slot(this, n), this, mut made)
+    got(code, made)?
+}
+
+/// IClosable.Close는 6번 칸.
+pub fn close(this: u64) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let closable = query(this, IID_ICLOSABLE)?
+    let code = Com.h0(slot(closable, 6), closable)
+    release(closable)
+    check(code)?
+}
+
+/// 닫고 놓는다. 못 닫아도 넘어간다.
+pub fn shut(this: u64) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if this == 0 { return }
+    close(this) catch { Failed { .. } => () }
+    release(this)
+}
+
+/// WinRT 종류 `class`의 정적 함수가 든 물건.
+pub fn factory(class: str, iid: Guid) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let name = hstring(class)?
+    let made: u64 = 0
+    let code = win.sys.Win.ro_get_activation_factory(name, iid, mut made)
+    drop_hstring(name)
+    got(code, made)?
+}
+
+// 오류
+
+pub fn failed(code: i32) -> Failed needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    Failed { code, what: explain(code) }
+}
+
+/// 설명이 없으면 번호로 보여 준다.
+pub fn Failed.text(f: Failed) -> str {
+    if !f.what.is_empty() { return f.what.clone() }
+    let digits = "0123456789ABCDEF"
+    let bits = f.code.to_u32()
+    let out = "0x"
+    for i in 0u32..8 {
+        std.text.push_scalar(mut out, digits.byte((bits >> (28 - i * 4) & 15).to_u64()).to_u32())
+    }
+    out
+}
+
+pub fn check(code: i32) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    if code < 0 { fail failed(code) }
+}
+
+/// 성공했는데 물건이 없는 것도 실패로 본다.
+pub fn got(code: i32, made: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    check(code)?
+    if made == 0 { fail failed(win.sys.E_POINTER) }
+    made
+}
+
+/// `GetLastError`를 옮긴 것.
+pub fn last_failure() -> Failed needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let code = win.sys.Win.get_last_error()
+    if code == 0 { return failed(win.sys.E_FAIL) }
+    failed(((code & 0xFFFF) | 0x8007_0000).to_i32())
+}
+
+/// `BOOL`이 거짓이면 실패.
+pub fn must(done: i32) needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    if done == 0 { fail last_failure() }
+}
+
+/// 손잡이가 0이면 실패.
+pub fn must_have(handle: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    if handle == 0 { fail last_failure() }
+    handle
+}
+
+priv fn explain(code: i32) -> str needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let text: [u16; 512] = [0u16; 512]
+    let how = win.sys.FORMAT_MESSAGE_FROM_SYSTEM | win.sys.FORMAT_MESSAGE_IGNORE_INSERTS
+    let len = win.sys.Win.format_message(how, 0, code.to_u32(), 0, mut text, 512, 0)
+    if len == 0 { return "" }
+    win.sys.narrow(text).trim()
+}
+
+// WinRT 글
+
+pub fn hstring(text: str) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let units = win.sys.wide(text)
+    let made: u64 = 0
+    check(win.sys.Win.windows_create_string(units, (units.len() - 1).to_u32(), mut made))?
+    made
+}
+
+pub fn drop_hstring(text: u64) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if text != 0 { let _ = win.sys.Win.windows_delete_string(text) }
+}
+
+/// 읽고 놓는다.
+pub fn take_hstring(text: u64) -> str needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if text == 0 { return "" }
+    let len: u32 = 0
+    let at = win.sys.Win.windows_get_string_raw_buffer(text, mut len)
+    let units: Vec<u16> = Vec.with_capacity<u16>(len.to_u64())
+    if at != 0 {
+        let source = std.ffi.Ptr.from_raw<u16>(at)
+        for i in 0..len.to_u64() { units.push(source.read_at(i)) }
+    }
+    drop_hstring(text)
+    std.utf16.utf16_to_utf8_lossy(units)
+}
+
+// 8바이트로 묶기
+
+@inline
+pub fn pair(low: u32, high: u32) -> u64 { low.to_u64() | (high.to_u64() << 32) }
+
+@inline
+pub fn low(v: u64) -> u32 { v.to_u32() }
+
+@inline
+pub fn high(v: u64) -> u32 { (v >> 32).to_u32() }
+
+/// 소수 두 개짜리 점.
+@inline
+pub fn spot(x: f32, y: f32) -> u64 { pair(x.to_bits(), y.to_bits()) }
+
+// 이름표
+
+/// 00000000-0000-0000-c000-000000000046
+pub const IID_IUNKNOWN: Guid = Guid { a: 0x00000000, b: 0x0000, c: 0x0000, d: 0x46000000000000C0 }
+/// 06152247-6f50-465a-9245-118bfd3b6007
+pub const IID_ID2D1_FACTORY: Guid = Guid { a: 0x06152247, b: 0x6F50, c: 0x465A, d: 0x07603BFD8B114592 }
+/// b859ee5a-d838-4b5b-a2e8-1adc7d93db48
+pub const IID_IDWRITE_FACTORY: Guid = Guid { a: 0xB859EE5A, b: 0xD838, c: 0x4B5B, d: 0x48DB937DDC1AE8A2 }
+/// 07ddcd52-020e-4de8-ac33-6c953d83f92d
+pub const IID_IDWRITE_TEXT_LAYOUT3: Guid = Guid { a: 0x07DDCD52, b: 0x020E, c: 0x4DE8, d: 0x2DF9833D956C33AC }
+/// 8339fde3-106f-47ab-8373-1c6295eb10b3
+pub const IID_IDWRITE_INLINE_OBJECT: Guid = Guid { a: 0x8339FDE3, b: 0x106F, c: 0x47AB, d: 0xB310EB95621C7383 }
+/// cacaf262-9370-4615-a13b-9f5539da4c0a
+pub const CLSID_WIC_IMAGING_FACTORY: Guid = Guid { a: 0xCACAF262, b: 0x9370, c: 0x4615, d: 0x0A4CDA39559F3BA1 }
+/// ec5ec8a9-c395-4314-9c77-54d7a935ff70
+pub const IID_IWIC_IMAGING_FACTORY: Guid = Guid { a: 0xEC5EC8A9, b: 0xC395, c: 0x4314, d: 0x70FF35A9D754779C }
+/// 1b7cfaf4-713f-473c-bbcd-6137425faeaf
+pub const GUID_CONTAINER_PNG: Guid = Guid { a: 0x1B7CFAF4, b: 0x713F, c: 0x473C, d: 0xAFAE5F423761CDBB }
+/// 6fddc324-4e03-4bfe-b185-3d77768dc90c
+pub const GUID_PIXEL_24BPP_BGR: Guid = Guid { a: 0x6FDDC324, b: 0x4E03, c: 0x4BFE, d: 0x0CC98D76773D85B1 }
+/// 6fddc324-4e03-4bfe-b185-3d77768dc90f
+pub const GUID_PIXEL_32BPP_BGRA: Guid = Guid { a: 0x6FDDC324, b: 0x4E03, c: 0x4BFE, d: 0x0FC98D76773D85B1 }
+/// 6fddc324-4e03-4bfe-b185-3d77768dc910
+pub const GUID_PIXEL_32BPP_PBGRA: Guid = Guid { a: 0x6FDDC324, b: 0x4E03, c: 0x4BFE, d: 0x10C98D76773D85B1 }
+/// 3628e81b-3cac-4c60-b7f4-23ce0e0c3356
+pub const IID_IGRAPHICS_CAPTURE_ITEM_INTEROP: Guid = Guid { a: 0x3628E81B, b: 0x3CAC, c: 0x4C60, d: 0x56330C0ECE23F4B7 }
+/// 79c3f95b-31f7-4ec2-a464-632ef5d30760
+pub const IID_IGRAPHICS_CAPTURE_ITEM: Guid = Guid { a: 0x79C3F95B, b: 0x31F7, c: 0x4EC2, d: 0x6007D3F52E6364A4 }
+/// 589b103f-6bbc-5df5-a991-02e28b3b66d5
+pub const IID_FRAME_POOL_STATICS2: Guid = Guid { a: 0x589B103F, b: 0x6BBC, c: 0x5DF5, d: 0xD5663B8BE20291A9 }
+/// 2c39ae40-7d2e-5044-804e-8b6799d4cf9e
+pub const IID_IGRAPHICS_CAPTURE_SESSION2: Guid = Guid { a: 0x2C39AE40, b: 0x7D2E, c: 0x5044, d: 0x9ECFD499678B4E80 }
+/// f2cdd966-22ae-5ea1-9596-3a289344c3be
+pub const IID_IGRAPHICS_CAPTURE_SESSION3: Guid = Guid { a: 0xF2CDD966, b: 0x22AE, c: 0x5EA1, d: 0xBEC34493283A9695 }
+/// 30d5a829-7fa4-4026-83bb-d75bae4ea99e
+pub const IID_ICLOSABLE: Guid = Guid { a: 0x30D5A829, b: 0x7FA4, c: 0x4026, d: 0x9EA94EAE5BD7BB83 }
+/// a37624ab-8d5f-4650-9d3e-9eae3d9bc670
+pub const IID_IDIRECT3D_DEVICE: Guid = Guid { a: 0xA37624AB, b: 0x8D5F, c: 0x4650, d: 0x70C69B3DAE9E3E9D }
+/// a9b3d012-3df2-4ee3-b8d1-8695f457d3c1
+pub const IID_IDIRECT3D_DXGI_INTERFACE_ACCESS: Guid = Guid { a: 0xA9B3D012, b: 0x3DF2, c: 0x4EE3, d: 0xC1D357F49586D1B8 }
+/// 6f15aaf2-d208-4e89-9ab4-489535d34f9c
+pub const IID_ID3D11_TEXTURE2D: Guid = Guid { a: 0x6F15AAF2, b: 0xD208, c: 0x4E89, d: 0x9C4FD3359548B49A }
+/// 54ec77fa-1377-44e6-8c32-88fd5f44c84c
+pub const IID_IDXGI_DEVICE: Guid = Guid { a: 0x54EC77FA, b: 0x1377, c: 0x44E6, d: 0x4CC8445FFD88328C }
+/// 9b0252ac-0c27-44f8-b792-9793fb66c63e
+pub const IID_ILANGUAGE_FACTORY: Guid = Guid { a: 0x9B0252AC, b: 0x0C27, c: 0x44F8, d: 0x3EC666FB939792B7 }
+/// 5bffa85a-3384-3540-9940-699120d428a8
+pub const IID_IOCR_ENGINE_STATICS: Guid = Guid { a: 0x5BFFA85A, b: 0x3384, c: 0x3540, d: 0xA828D42091694099 }
+/// c99feb69-2d62-4d47-a6b3-4fdb6a07fdf8
+pub const IID_ISOFTWARE_BITMAP_FACTORY: Guid = Guid { a: 0xC99FEB69, b: 0x2D62, c: 0x4D47, d: 0xF8FD076ADB4FB3A6 }
+/// fbc4dd2a-245b-11e4-af98-689423260cf8
+pub const IID_IMEMORY_BUFFER: Guid = Guid { a: 0xFBC4DD2A, b: 0x245B, c: 0x11E4, d: 0xF80C2623946898AF }
+/// 5b0d3235-4dba-4d44-865e-8f1d0e4fd04d
+pub const IID_IMEMORY_BUFFER_BYTE_ACCESS: Guid = Guid { a: 0x5B0D3235, b: 0x4DBA, c: 0x4D44, d: 0x4DD04F0E1D8F5E86 }
+/// 00000036-0000-0000-c000-000000000046
+pub const IID_IASYNC_INFO: Guid = Guid { a: 0x00000036, b: 0x0000, c: 0x0000, d: 0x46000000000000C0 }

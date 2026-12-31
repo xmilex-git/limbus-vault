@@ -1,0 +1,596 @@
+/// 보관함의 마크다운 노트를 그리기 좋은 덩어리로 푼다. 해석은 `md`가 한다.
+///
+/// `md`와 Rust 판이 쓰던 pulldown-cmark가 다른 곳은 여기서 맞춘다: 앞머리(YAML), 알림 상자의
+/// `[!NOTE]`, `4~10층`의 물결, `<`로 감싸지 않은 주소, 할 일 상자.
+namespace guide.note
+
+@derive(Copy, Eq, Show)
+pub enum Tone {
+    Plain
+    Note
+    Tip
+    Important
+    Warning
+    Caution
+}
+
+/// 글 한 조각. 꾸밈이 같은 데까지 이어진다.
+@derive(Eq, Show, Default)
+pub struct Words {
+    pub text: str
+    pub bold: bool
+    pub code: bool
+    pub struck: bool
+    /// `Note.links`의 번호.
+    pub link: Option<u16>
+}
+
+@derive(Eq, Show)
+pub enum Piece {
+    Words(Words)
+    /// 글 사이에 끼는 작은 그림. 한 변의 길이가 같이 온다.
+    Icon { name: str, size: u16 }
+}
+
+@derive(Eq, Show)
+pub enum Block {
+    Heading(u8, Vec<Piece>)
+    Text(Vec<Piece>)
+    /// 너비를 다 쓰는 큰 그림.
+    Picture(str)
+    /// 번호가 있으면 첫 번호.
+    List(Option<u64>, Vec<Vec<Block>>)
+    Quote(Tone, Vec<Block>)
+    /// 첫 줄이 머리글이다.
+    Table(Vec<Vec<Vec<Piece>>>)
+    Code(str)
+    Rule
+}
+
+@derive(Eq, Show)
+pub enum Link {
+    /// 보관함의 다른 노트. (폴더, 이름)
+    Note(str, str)
+    Web(str)
+}
+
+@derive(Eq, Show, Default)
+pub struct Note {
+    pub blocks: Vec<Block>
+    pub links: Vec<Link>
+}
+
+/// 글의 꾸밈.
+@derive(Copy, Eq, Default)
+priv struct Style {
+    bold: bool
+    code: bool
+    struck: bool
+    link: Option<u16>
+}
+
+/// 아직 안 닫힌 것. 맨 아래는 노트 자체다.
+priv struct Frame {
+    tone: Tone
+    /// 방금 연 인용. 첫 줄이 알림 상자 표시일 수 있다.
+    fresh: bool
+    first: Option<u64>
+    /// 목록이면 다 읽은 항목들.
+    items: Vec<Vec<Block>>
+    /// 인용이나 노트의 내용. 목록이면 지금 읽는 항목의 내용.
+    blocks: Vec<Block>
+}
+
+priv struct Reader {
+    frames: Vec<Frame>
+    links: Vec<Link>
+    /// 읽는 중인 줄.
+    line: Vec<Piece>
+    /// `line`에 아직 안 넣은 끝 조각. `made`는 그 꾸밈이다.
+    text: str
+    has_text: bool
+    made: Style
+    style: Style
+    /// 그림 설명 안의 깊이와, 그 그림.
+    depth: u64
+    picture: str
+    alt: str
+    /// 다음 문단 앞에 도로 붙일 할 일 상자.
+    mark: str
+}
+
+priv fn frame(first: Option<u64>, quote: bool) -> Frame {
+    Frame { tone: Tone.Plain, fresh: quote, first: first, items: [], blocks: [] }
+}
+
+pub fn Note.parse(text: str) -> Note {
+    let r = Reader {
+        frames: [frame(.None, false)],
+        links: [],
+        line: [],
+        text: "",
+        has_text: false,
+        made: std.Default.default(),
+        style: std.Default.default(),
+        depth: 0,
+        picture: "",
+        alt: "",
+        mark: "",
+    }
+    let body: view str = text[front_end(text)..]
+    md.parse_events(body, .Gfm) { batch, mut inlines => take_batch(batch, mut inlines, mut r) }
+    let links: Vec<Link> = std.mem.take(mut r.links)
+    let .Some(root) = r.frames.try_pop() else { return Note { blocks: [], links: links } }
+    let Frame { blocks, .. } = move root
+    Note { blocks: blocks, links: links }
+}
+
+/// 노트에 나오는 그림 이름 전부. 겹치는 것은 한 번만.
+pub fn Note.pictures(n: Note) -> Vec<str> {
+    let all: Vec<str> = []
+    gather(n.blocks, mut all)
+    all.sort()
+    all.dedup()
+    all
+}
+
+priv fn gather(blocks: [Block], mut all: Vec<str>) {
+    for b in blocks {
+        match b {
+            .Heading(_, line) => gather_line(line, mut all)
+            .Text(line) => gather_line(line, mut all)
+            .Picture(name) => all.push(name.clone())
+            .List(_, items) => {
+                for i in items { gather(i, mut all) }
+            }
+            .Quote(_, inner) => gather(inner, mut all)
+            .Table(rows) => {
+                for row in rows {
+                    for line in row { gather_line(line, mut all) }
+                }
+            }
+            .Code(_) => {}
+            .Rule => {}
+        }
+    }
+}
+
+priv fn gather_line(line: [Piece], mut all: Vec<str>) {
+    for p in line {
+        if p is .Icon { name, .. } { all.push(name.clone()) }
+    }
+}
+
+// ── 덩어리 ──────────────────────────────────────────────────────────────
+
+/// 지금 열린 것에 덩어리 하나를 보탠다.
+priv fn add(mut r: Reader, move block: Block) {
+    let top = r.frames.len() - 1
+    r.frames[top].blocks.push(move block)
+}
+
+/// 끝난 항목을 목록에 넣는다.
+priv fn end_item(mut r: Reader) {
+    let top = r.frames.len() - 1
+    let blocks: Vec<Block> = std.mem.take(mut r.frames[top].blocks)
+    r.frames[top].items.push(move blocks)
+}
+
+/// 맨 위의 것을 닫아 그 아래에 넣는다.
+priv fn end_frame(mut r: Reader, list: bool) {
+    if r.frames.len() < 2 { return }
+    if list { end_item(mut r) }
+    let .Some(done) = r.frames.try_pop() else { return }
+    let Frame { tone, first, items, blocks, .. } = move done
+    let block: Block = if list { Block.List(first, move items) } else { Block.Quote(tone, move blocks) }
+    add(mut r, move block)
+}
+
+priv fn take_batch(batch: md.Batch, mut inlines: md.Inlines, mut r: Reader) {
+    for i in 0..batch.events.len() {
+        let top = r.frames.len() - 1
+        let fresh = r.frames[top].fresh
+        r.frames[top].fresh = false
+        match batch.events[i] {
+            .Quote { count } => {
+                for _ in 0..count { r.frames.push(frame(.None, true)) }
+            }
+            .EndQuote { count } => {
+                for _ in 0..count { end_frame(mut r, false) }
+            }
+            .Item { kind, position, task } => {
+                if position is .First { .. } {
+                    let first: Option<u64> = match kind {
+                        .Ordered { start } => .Some(start)
+                        .Bullet => .None
+                    }
+                    r.frames.push(frame(first, false))
+                }
+                r.mark = match task {
+                    .None => ""
+                    .Unchecked => "[ ] "
+                    .Checked => "[x] "
+                }
+            }
+            .EndItem => end_item(mut r)
+            .EndList { count, .. } => {
+                for _ in 0..count { end_frame(mut r, true) }
+            }
+            .Heading { level, text } => {
+                let line = line_of(text.slice(batch.text), false, mut inlines, mut r)
+                add(mut r, Block.Heading(level.to_u8(), move line))
+            }
+            .Para { text, .. } => paragraph(text.slice(batch.text), fresh, mut inlines, mut r)
+            .Rule => add(mut r, Block.Rule)
+            .Code { text, .. } => {
+                let code = std.text.from_utf8_lossy(text.slice(batch.text))
+                add(mut r, Block.Code(code.trim_end()))
+            }
+            // HTML은 보여 줄 것이 아니다.
+            .Raw { .. } => {}
+            .Table { text, layout } => table(text.slice(batch.text), layout, batch.columns, mut inlines, mut r)
+        }
+    }
+}
+
+priv fn paragraph(source: [u8], fresh: bool, mut inlines: md.Inlines, mut r: Reader) {
+    let from: u64 = 0
+    if fresh {
+        let end = std.bytes.find_byte(source, 0, source.len(), '\n')
+        if tone_of(source[0..end]) is .Some(tone) {
+            let top = r.frames.len() - 1
+            r.frames[top].tone = tone
+            if end == source.len() { return }
+            from = end + 1
+        }
+    }
+    r.style = std.Default.default()
+    if !r.mark.is_empty() {
+        let mark: str = std.mem.take(mut r.mark)
+        push(mut r, mark)
+    }
+    read(source[from..], false, true, mut inlines, mut r)
+    flush(mut r)
+}
+
+/// `[!NOTE]`만 있는 줄이면 그 알림.
+priv fn tone_of(line: [u8]) -> Option<Tone> {
+    let tag = std.text.from_utf8_lossy(line).trim_end().ascii_lower_str()
+    if tag == "[!note]" {
+        .Some(Tone.Note)
+    } else if tag == "[!tip]" {
+        .Some(Tone.Tip)
+    } else if tag == "[!important]" {
+        .Some(Tone.Important)
+    } else if tag == "[!warning]" {
+        .Some(Tone.Warning)
+    } else if tag == "[!caution]" {
+        .Some(Tone.Caution)
+    } else {
+        .None
+    }
+}
+
+/// 모자란 칸은 비우고 남는 칸은 버린다.
+priv fn table(source: [u8], layout: md.TableLayout, columns: [md.TableColumn], mut inlines: md.Inlines, mut r: Reader) {
+    let rows: Vec<Vec<Vec<Piece>>> = []
+    let head: Vec<Vec<Piece>> = []
+    for c in layout.start..layout.end {
+        head.push(line_of(columns[c].cell.slice(source), true, mut inlines, mut r))
+    }
+    let width = head.len()
+    rows.push(move head)
+    let cells: Vec<md.Span> = []
+    let at: u64 = layout.body
+    while at < source.len() {
+        let end = std.bytes.find_byte(source, at, source.len(), '\n')
+        let row: [u8] = source[at..end]
+        md.split_table_row(row, mut cells)
+        let made: Vec<Vec<Piece>> = []
+        for c in 0..width {
+            if c < cells.len() {
+                made.push(line_of(cells[c].slice(row), true, mut inlines, mut r))
+            } else {
+                made.push([])
+            }
+        }
+        rows.push(move made)
+        at = end + 1
+    }
+    add(mut r, Block.Table(move rows))
+}
+
+// ── 줄 ──────────────────────────────────────────────────────────────────
+
+/// 글을 이어 붙인다. 꾸밈이 바뀌면 새 조각이다.
+priv fn push(mut r: Reader, text: str) {
+    if !r.has_text || r.made != r.style {
+        settle(mut r)
+        r.has_text = true
+        r.made = r.style
+    }
+    // 파일 이름에 못 써서 바꿔 둔 쌍점. 읽을 때는 원래 글자가 낫다.
+    r.text.push(text.replace("：：", "::"))
+}
+
+/// 모으던 조각을 줄에 넣는다.
+priv fn settle(mut r: Reader) {
+    if !r.has_text { return }
+    let text: str = std.mem.take(mut r.text)
+    let s: Style = r.made
+    r.line.push(Piece.Words(Words { text: text, bold: s.bold, code: s.code, struck: s.struck, link: s.link }))
+    r.has_text = false
+}
+
+priv fn is_blank(text: str) -> bool {
+    for c in text.chars() {
+        if !std.text.is_whitespace(std.text.Char(c)) { return false }
+    }
+    true
+}
+
+/// 지금까지 모은 글을 문단으로 내놓는다.
+priv fn flush(mut r: Reader) {
+    settle(mut r)
+    let line: Vec<Piece> = std.mem.take(mut r.line)
+    let blank = true
+    for p in line {
+        if p is .Words(w) {
+            if !is_blank(w.text) { blank = false }
+        } else {
+            blank = false
+        }
+    }
+    if !blank { add(mut r, Block.Text(move line)) }
+}
+
+/// 제목이나 표 칸처럼 큰 그림을 따로 떼지 못하는 한 줄.
+priv fn line_of(source: [u8], cell: bool, mut inlines: md.Inlines, mut r: Reader) -> Vec<Piece> {
+    r.style = std.Default.default()
+    read(source, cell, false, mut inlines, mut r)
+    settle(mut r)
+    let line: Vec<Piece> = std.mem.take(mut r.line)
+    line
+}
+
+priv fn read(source: [u8], cell: bool, big: bool, mut inlines: md.Inlines, mut r: Reader) {
+    let safe: Vec<u8> = guarded(source)
+    let from: [u8] = if safe.is_empty() { source } else { safe.view_of() }
+    if cell {
+        inlines.parse_cell(from) { event => take(event, from, big, mut r) }
+    } else {
+        inlines.parse(from) { event => take(event, from, big, mut r) }
+    }
+}
+
+/// 줄 안에서 나오는 것. `big`이면 큰 그림을 따로 떼어 놓는다.
+priv fn take(event: md.Inline, source: [u8], big: bool, mut r: Reader) {
+    if r.depth > 0 {
+        // 그림 설명에서는 글만 모은다.
+        match event {
+            .Text { text } => r.alt.push(std.text.from_utf8_lossy(text))
+            .Autolink { text, .. } => r.alt.push(std.text.from_utf8_lossy(text))
+            .Image { .. } => { r.depth += 1 }
+            .EndImage => {
+                r.depth -= 1
+                if r.depth == 0 { end_picture(mut r, big) }
+            }
+            _ => {}
+        }
+        return
+    }
+    match event {
+        .Text { text } => push(mut r, std.text.from_utf8_lossy(text))
+        .Code { text } => {
+            r.style.code = true
+            push(mut r, std.text.from_utf8_lossy(text))
+            r.style.code = false
+        }
+        .Html { text } => {
+            if std.text.from_utf8_lossy(text).starts_with("<br") { push(mut r, "\n") }
+        }
+        .Autolink { kind, text, .. } => {
+            let shown = std.text.from_utf8_lossy(text)
+            // 꺾쇠 없이 적힌 주소는 그냥 글이다.
+            let wrapped = (kind is .Uri | .Email) && std.text.from_utf8_lossy(source).contains("<$shown>")
+            if wrapped { open_link(mut r, link_to(shown)) }
+            push(mut r, shown)
+            if wrapped { r.style.link = .None }
+        }
+        .Open { tag } => {
+            if tag is .Strong { r.style.bold = true }
+            if tag is .Del { r.style.struck = true }
+        }
+        .Close { tag } => {
+            if tag is .Strong { r.style.bold = false }
+            if tag is .Del { r.style.struck = false }
+        }
+        .Link { dest, .. } => open_link(mut r, link_to(std.text.from_utf8_lossy(dest)))
+        .EndLink => { r.style.link = .None }
+        .Image { dest, .. } => {
+            r.depth = 1
+            r.alt = ""
+            r.picture = file(std.text.from_utf8_lossy(dest))
+        }
+        .EndImage => {}
+        .Break { kind } => push(mut r, if kind is .Hard { "\n" } else { " " })
+    }
+}
+
+priv fn open_link(mut r: Reader, move link: Link) {
+    let n = r.links.len()
+    r.links.push(move link)
+    r.style.link = if n <= 65535 { Option<u16>.Some(n.to_u16()) } else { Option<u16>.None }
+}
+
+/// 그림 설명이 숫자면 그 크기의 아이콘이다.
+priv fn end_picture(mut r: Reader, big: bool) {
+    let name: str = std.mem.take(mut r.picture)
+    let size = guide.data.parse_within(r.alt.trim_view(), 65535)
+    if size.is_none() && big {
+        flush(mut r)
+        add(mut r, Block.Picture(move name))
+        return
+    }
+    settle(mut r)
+    let side: u64 = size ?? 40
+    r.line.push(Piece.Icon { name: move name, size: side.to_u16() })
+}
+
+// ── 맞추기 ──────────────────────────────────────────────────────────────
+
+/// 앞머리(YAML)가 끝나는 자리. 없으면 0이다.
+priv fn front_end(text: str) -> u64 {
+    let raw: [u8] = text
+    let size = raw.len()
+    if !text.starts_with("---") { return 0 }
+    let at = std.bytes.find_byte(raw, 0, size, '\n')
+    if at == size || !is_space(raw[3..at]) { return 0 }
+    at += 1
+    let first = true
+    while at < size {
+        let end = std.bytes.find_byte(raw, at, size, '\n')
+        let line: [u8] = raw[at..end]
+        let closed = is_fence(line)
+        // 첫 줄이 비었으면 앞머리가 아니라 가로줄이다.
+        if first && (closed || is_space(line)) { return 0 }
+        if closed { return if end < size { end + 1 } else { size } }
+        first = false
+        at = end + 1
+    }
+    0
+}
+
+priv fn is_space(line: [u8]) -> bool {
+    for b in line {
+        if !std.text.is_ascii_space(b) { return false }
+    }
+    true
+}
+
+priv fn is_fence(line: [u8]) -> bool {
+    if line.len() < 3 { return false }
+    let c = line[0]
+    (c == '-' || c == '.') && line[1] == c && line[2] == c && is_space(line[3..])
+}
+
+/// 글자 사이의 물결 하나(`4~10층`)는 취소선이 아니다. `md`는 짝을 지으므로 앞에 역슬래시를 붙인다.
+/// 고칠 것이 없으면 빈 것을 준다.
+priv fn guarded(source: [u8]) -> Vec<u8> {
+    let size = source.len()
+    let out: Vec<u8> = []
+    if std.bytes.find_byte(source, 0, size, '~') == size { return out }
+    let text = std.text.from_utf8_lossy(source)
+    let changed = false
+    let at: u64 = 0
+    while at < size {
+        let c = source[at]
+        // 여기까지는 그대로 베낀다.
+        let end = at + 1
+        if c == '\\' {
+            if end < size { end += 1 }
+        } else if c == '`' {
+            end = code_end(source, at)
+        } else if c == '<' {
+            end = angle_end(source, at)
+        } else if c == '~' {
+            end = run_end(source, at)
+            if end == at + 1 && at > 0 && end < size && is_letter(text, text.char_start_before(at)) && is_letter(text, end) {
+                out.push('\\')
+                changed = true
+            }
+        }
+        out.push_bytes(source[at..end])
+        at = end
+    }
+    if !changed { out.clear() }
+    out
+}
+
+priv fn is_letter(text: str, at: u64) -> bool {
+    std.text.is_alphanumeric(text.decode_char(at).c)
+}
+
+/// 같은 글자가 이어지는 끝.
+priv fn run_end(source: [u8], at: u64) -> u64 {
+    let end = at + 1
+    while end < source.len() && source[end] == source[at] { end += 1 }
+    end
+}
+
+/// 짝이 맞는 백틱 뒤. 짝이 없으면 그 백틱들 뒤.
+priv fn code_end(source: [u8], at: u64) -> u64 {
+    let open = run_end(source, at)
+    let from = open
+    while from < source.len() {
+        from = std.bytes.find_byte(source, from, source.len(), '`')
+        if from == source.len() { return open }
+        let end = run_end(source, from)
+        if end - from == open - at { return end }
+        from = end
+    }
+    open
+}
+
+/// 꺾쇠로 감싼 주소 뒤. 감싼 것이 아니면 꺾쇠 바로 뒤.
+priv fn angle_end(source: [u8], at: u64) -> u64 {
+    let end = at + 1
+    while end < source.len() {
+        let c = source[end]
+        if c == '>' { return end + 1 }
+        if c == '<' || std.text.is_ascii_space(c) { return at + 1 }
+        end += 1
+    }
+    at + 1
+}
+
+// ── 주소 ────────────────────────────────────────────────────────────────
+
+priv fn link_to(url: str) -> Link {
+    if url.contains("://") { return Link.Web(url.clone()) }
+    let path = file(url)
+    let end: u64 = path.find("#") ?? path.len()
+    let slash: u64 = path.find("/") ?? end
+    let folder = ""
+    let from: u64 = 0
+    if slash < end {
+        folder = path[0..slash].clone()
+        from = slash + 1
+    }
+    if end - from >= 3 && path[0..end].ends_with(".md") { end -= 3 }
+    Link.Note(folder, path[from..end].clone())
+}
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+priv fn escaped(raw: [u8], at: u64) -> Option<u8> {
+    if raw[at] != '%' || raw.len() - at < 3 { return .None }
+    let high = hex_value(raw[at + 1])?
+    let low = hex_value(raw[at + 2])?
+    .Some(high * 16 + low)
+}
+
+/// `../_첨부/기프트/깨진%20안경.webp` → `기프트/깨진 안경.webp`
+priv fn file(url: str) -> str {
+    let raw: [u8] = url
+    let bytes: Vec<u8> = Vec.with_capacity(raw.len())
+    let at: u64 = 0
+    while at < raw.len() {
+        if escaped(raw, at) is .Some(b) {
+            bytes.push(b)
+            at += 3
+        } else {
+            bytes.push(raw[at])
+            at += 1
+        }
+    }
+    let path = std.text.from_utf8_lossy(bytes)
+    let last: u64 = path.rfind("/") ?? return path
+    let before: u64 = path[0..last].rfind("/") ?? return path
+    path[before + 1..].clone()
+}

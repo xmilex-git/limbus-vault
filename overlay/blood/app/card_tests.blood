@@ -1,0 +1,15 @@
+namespace app.card
+
+test "effects split by sentence only" {
+    let text: str = "합 위력 +1. 피해량 1.5배 (최대 2회. 턴당). 끝"
+    let parts = sentences(text)
+    assert parts.len() == 3
+    assert parts[0] == "합 위력 +1"
+    assert parts[1] == "피해량 1.5배 (최대 2회. 턴당)"
+    assert parts[2] == "끝"
+    let short: str = "한 문장."
+    let one = sentences(short)
+    assert one.len() == 1 && one[0] == "한 문장"
+    let empty: str = ""
+    assert sentences(empty).is_empty()
+}

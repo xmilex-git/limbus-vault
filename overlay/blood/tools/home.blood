@@ -1,0 +1,215 @@
+/// 본 창을 그림으로 그려 본다.
+///
+///     home <out.txt> <나올 그림.png> <공략|상세|글|등반|설정> <pack 폴더> [굴린 만큼] [뒤에 깔 그림] [글 번호]
+///
+/// 글 번호만 주려면 뒤에 깔 그림 자리에 `-`를 쓴다. 환경 변수 `MOUSE=x,y`로 마우스 자리를 준다.
+namespace tools.home
+
+priv const SCALE: f32 = 1.5
+/// 예로 고른 공략.
+priv const DECK: u64 = 3
+
+pub fn main() -> u8 {
+    provide {
+        std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs, std.sys.SystemEnv,
+    } {
+        let args: Vec<str> = std.os.args()
+        if args.is_empty() { return 2 }
+        start(args)
+    }
+}
+
+priv fn start(args: [str]) -> u8
+    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs, std.sys.Env }
+{
+    let out: std.os.Fd = try {
+        std.sys.Fs.open(args[0], std.sys.OpenHow.Truncate)?
+    } catch {
+        std.sys.IoError { .. } => return 2,
+    }
+    defer std.sys.Fs.close_quiet(move out)
+    let why: str = try {
+        run(out, args)?
+        ""
+    } catch {
+        tools.replay.Wrong { why } => why.clone(),
+        std.sys.IoError { path, kind } => "$path: $kind",
+        win.com.Failed { code, what } => "Windows 오류 ${code} ${what}",
+        app.supply.Broken { why } => why.clone(),
+    }
+    tools.replay.finish(out, why)
+}
+
+priv fn run(out: std.os.Fd, args: [str])
+    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs, std.sys.Env }
+    fails { tools.replay.Wrong, std.sys.IoError, win.com.Failed, app.supply.Broken }
+{
+    if args.len() < 4 {
+        fail tools.replay.Wrong {
+            why: "사용법: home <out.txt> <나올 그림.png> <공략|상세|글|등반|설정> <pack 폴더> [굴린 만큼] [뒤에 깔 그림] [글 번호]",
+        }
+    }
+    if !win.com.start() { fail tools.replay.Wrong { why: "COM을 못 켬" } }
+    let source = app.supply.Source.folder(args[3])?
+    let supply = app.supply.Supply.open(move source)?
+    if supply.data.guides.len() <= DECK { fail tools.replay.Wrong { why: "공략이 모자람" } }
+    let s = app.state.State.new(guide.store.Store.memory(), move supply)
+    let article: u64 = DECK
+    if args.len() > 6 {
+        let .Some(n) = guide.data.parse_within(args[6], s.data().guides.len() - 1) else {
+            fail tools.replay.Wrong { why: "없는 공략 번호: ${args[6]}" }
+        }
+        article = n
+    }
+    set_up(mut s, args[2], article)
+    let scroll: f32 = 0.0
+    if args.len() > 4 { scroll = tools.replay.decimal(args[4])? }
+    let back: str = if args.len() > 5 && args[5] != "-" { args[5].clone() } else { "" }
+
+    let size = ((app.home.SIZE.0 * SCALE).to_i32(), (app.home.SIZE.1 * SCALE).to_i32())
+    let canvas = win.gdi.Canvas.new(size.0, size.1)?
+    draw(out, s, canvas, scroll, back.is_empty())?
+    let front = canvas.frame()
+    win.gdi.Canvas.close(move canvas)
+    if back.is_empty() {
+        win.image.write_png(args[1], move front)?
+        return
+    }
+    // 뒤에 다른 화면이 있을 때 유리가 어떻게 보이는지.
+    let whole = win.image.read(back)?
+    let behind = whole.crop(vision.frame.Area.new(300, 200, size.0, size.1), 1.0)
+    if behind.width != front.width || behind.height != front.height {
+        fail tools.replay.Wrong { why: "뒤에 깔 그림은 ${size.0 + 300}×${size.1 + 200} 이상이어야 함" }
+    }
+    let (looked, composed) = glaze(front, mut behind, size)
+    tools.replay.put(out, "흐리기 ${looked}µs, 얹기 ${composed}µs\n")?
+    win.image.write_png(args[1], move behind)?
+}
+
+/// 한창 오르는 중인 앱처럼 꾸민다.
+priv fn set_up(mut s: app.state.State, page: str, article: u64)
+    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite }
+{
+    let lineup: Vec<u16> = []
+    let owned: Vec<u16> = []
+    let members = s.data().guides[DECK].members.len()
+    for i in 0..std.num.min<u64>(members, 7) { lineup.push(s.data().guides[DECK].members[i].identity) }
+    let wants = s.data().guides[DECK].wants.len()
+    for i in 0..wants {
+        if i % 3 == 0 { owned.push(s.data().guides[DECK].wants[i].gift) }
+    }
+    s.progress.lineup = lineup
+    let fits = guide.advise.suggest(s.data(), s.progress.lineup)
+    s.fits = fits
+    let _ = s.act(app.ui.Act.Choose(DECK), "")
+    for _ in 0u64..4 {
+        let _ = s.act(app.ui.Act.FloorUp, "")
+    }
+    s.progress.visited = [(1, 2), (2, 9), (3, 14)]
+    s.progress.owned = owned
+    s.page = if page == "등반" { app.ui.Page.Run } else if page == "설정" { app.ui.Page.Settings } else { app.ui.Page.Guides }
+    if page == "상세" { s.looking = .Some(DECK) }
+    if page == "글" {
+        let _ = s.act(app.ui.Act.Read(article), "")
+    }
+}
+
+/// `MOUSE=x,y`
+priv fn mouse() -> Option<(f32, f32)> needs { std.sys.Env } {
+    let .Some(text) = std.sys.Env.var("MOUSE") else { return .None }
+    let cells = text.split(",")
+    if cells.len() != 2 { return .None }
+    try {
+        let x = std.num.parse_f32(cells[0])?
+        let y = std.num.parse_f32(cells[1])?
+        .Some((x, y))
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn draw(out: std.os.Fd, s: app.state.State, canvas: win.gdi.Canvas, scroll: f32, solid: bool)
+    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs, std.sys.Env }
+    fails { win.com.Failed, std.sys.IoError }
+{
+    let brush = win.paint.Painter.new()?
+    brush.begin(canvas, SCALE)?
+    let ui = app.ui.Ui.new(move brush, s.supply.source, mouse())
+    app.home.paint(mut ui, s, app.home.SIZE, scroll, solid)
+    let app.ui.Drawn { pen, hot, tall, reader, .. } = app.ui.Ui.finish(move ui)
+    pen.end()?
+    if move reader is .Some(r) { app.reader.Reader.close(move r, mut pen) }
+    win.paint.Painter.close(move pen)
+    tools.replay.put(out, "높이 ${tall}, 눌리는 곳 ${hot.len()}\n")?
+}
+
+/// 네 칸씩 평균 내어 줄인다. 앱에서는 Windows가 이 크기로 줄여 준다.
+priv fn quarter(frame: vision.frame.Frame, size: (i32, i32)) -> Vec<u32> {
+    let (sw, sh) = app.lens.small(size)
+    let step = app.lens.SHRINK.to_u64()
+    let w = frame.width.to_u64()
+    let h = frame.height.to_u64()
+    let px: [u8] = frame.pixels
+    let out: Vec<u32> = Vec.with_capacity(sw.to_u64() * sh.to_u64())
+    for y in 0..sh.to_u64() {
+        for x in 0..sw.to_u64() {
+            let b: u32 = 0
+            let g: u32 = 0
+            let r: u32 = 0
+            let count: u32 = 0
+            for v in y * step..std.num.min<u64>((y + 1) * step, h) {
+                for u in x * step..std.num.min<u64>((x + 1) * step, w) {
+                    let at = (v * w + u) * 4
+                    b += px[at].to_u32()
+                    g += px[at + 1].to_u32()
+                    r += px[at + 2].to_u32()
+                    count += 1
+                }
+            }
+            out.push(b / count | (g / count) << 8 | (r / count) << 16)
+        }
+    }
+    out
+}
+
+/// `front`를 유리에 얹어 `behind` 위에 합친다. 흐리는 데와 얹는 데 걸린 마이크로초를 돌려준다.
+priv fn glaze(front: vision.frame.Frame, mut behind: vision.frame.Frame, size: (i32, i32)) -> (u64, u64)
+    needs { std.Unsafe, win.sys.Win, win.com.Com }
+{
+    let w = size.0.to_u64()
+    let h = size.1.to_u64()
+    let panes: Vec<app.lens.Pane> = []
+    let both = app.home.panes(app.home.SIZE)
+    for i in 0..both.len() {
+        let r: win.paint.Rect = both[i]
+        panes.push(app.lens.Pane {
+            area: win.paint.Rect.new(r.x * SCALE, r.y * SCALE, r.w * SCALE, r.h * SCALE),
+            radius: app.home.RADIUS * SCALE,
+        })
+    }
+    let lens = app.lens.Lens.new(size, SCALE, panes)
+    let little = quarter(behind, size)
+    let over: Vec<u32> = Vec.with_capacity(w * h)
+    for i in 0..w * h { over.push(std.bytes.load_u32_le(front.pixels, i * 4)) }
+    let done: Vec<u32> = Vec.filled<u32>(w * h, 0)
+
+    let started = win.sys.micros()
+    let _ = lens.look(little)
+    let looked = win.sys.micros()
+    for y in 0..h {
+        lens.row(y, over.view_of()[y * w..(y + 1) * w], mut done.slice_mut(y * w, (y + 1) * w))
+    }
+    let composed = win.sys.micros()
+
+    for i in 0..w * h {
+        let c = done[i]
+        let see = 255 - (c >> 24)
+        for k in 0u64..3 {
+            let top = c >> (k.to_u32() * 8) & 255
+            let at = i * 4 + k
+            behind.pixels[at] = std.num.min<u32>(behind.pixels[at].to_u32() * see / 255 + top, 255).to_u8()
+        }
+        behind.pixels[i * 4 + 3] = 255
+    }
+    (looked - started, composed - looked)
+}
