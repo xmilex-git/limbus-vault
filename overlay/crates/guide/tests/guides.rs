@@ -63,6 +63,9 @@ fn event_answers_match_the_notes() {
         ("거미집의 검 료슈 1인클", "마탄의 사수", 1, "직접 쏘고 싶다"),
         ("거미집의 검 료슈 1인클", "톱니교단", 1, "지나간다"),
         ("거미집의 검 료슈 1인클", "노움", 1, "지나간다"),
+        ("거미집의 검 료슈 1인클", "탱고", 1, "모른 척"),
+        ("거미집의 검 료슈 1인클", "쐐기 사무소", 1, "형제 사무소"),
+        ("거미집의 검 료슈 1인클", "절망의 기사", 1, "사양한다"),
         (
             "거미집의 검 료슈 1인클",
             "아늑한 침대",
@@ -211,7 +214,7 @@ fn packs_follow_the_route() {
     assert!(later[1] > later[0], "{later:?}");
 }
 
-/// 1층은 황금색 항아리나 게걸스러운 망치가 떠야 간다.
+/// 1층은 황금색 항아리·게걸스러운 망치·생존의 이정표 중 하나가 떠야 간다.
 #[test]
 fn the_first_floor_hunts_for_a_cost_gift() {
     let data = data();
@@ -221,7 +224,7 @@ fn the_first_floor_hunts_for_a_cost_gift() {
         ..Progress::default()
     };
     let [jar, sign, other] =
-        ["황금색 항아리", "생존의 이정표", "부적 묶음"].map(|n| gift(&data, n));
+        ["황금색 항아리", "리베이트 토큰", "부적 묶음"].map(|n| gift(&data, n));
     let packs = ["레이크 월드", "신앙과 침식"].map(|n| data.pack_id(n).unwrap());
     let with = [(packs[0], &[jar, other][..]), (packs[1], &[sign][..])];
     let without = [(packs[0], &[other][..]), (packs[1], &[sign][..])];
@@ -252,12 +255,12 @@ fn the_first_floor_hunts_for_a_cost_gift() {
     assert_eq!(a.hunt(1, &without, Some(0)), None);
 }
 
-/// 2층은 생강꽃 가지 때문에 낙화가 떠야 한다. 다른 팩은 권하지 않는다.
+/// 2층은 헬스 치킨이 떠야 한다. 다른 팩은 권하지 않는다.
 #[test]
 fn the_second_floor_hunts_for_a_pack() {
     let data = data();
-    let branch = gift(&data, "생강꽃 가지");
-    let [fall, chicken] = ["낙화", "헬스 치킨"].map(|n| data.pack_id(n).unwrap());
+    let sauce = gift(&data, "탱고 닭양념장");
+    let [chicken, fall] = ["헬스 치킨", "낙화"].map(|n| data.pack_id(n).unwrap());
     let good = [gift(&data, "순찰용 손전등")];
     for deck in ["거미집의 검 료슈 1인클"] {
         let mut progress = Progress {
@@ -276,15 +279,15 @@ fn the_second_floor_hunts_for_a_pack() {
             (rank, a.hunt(2, &seen, left))
         };
         assert_eq!(
-            see(&progress, chicken, Some(4)),
+            see(&progress, fall, Some(4)),
             (None, Some(Hunt::Refresh))
         );
-        assert_eq!(see(&progress, chicken, Some(0)), (None, Some(Hunt::Reset)));
+        assert_eq!(see(&progress, fall, Some(0)), (None, Some(Hunt::Reset)));
         let found = (Some(Rank::Pick), Some(Hunt::Found(Vec::new())));
-        assert_eq!(see(&progress, fall, Some(0)), found);
+        assert_eq!(see(&progress, chicken, Some(0)), found);
         // 거기서만 나오는 것이 있으면 이미 들른 것이다.
-        progress.has(branch);
-        assert_eq!(see(&progress, chicken, Some(0)).1, None);
+        progress.has(sauce);
+        assert_eq!(see(&progress, fall, Some(0)).1, None);
     }
 }
 
