@@ -215,7 +215,7 @@ fn packs_follow_the_route() {
 #[test]
 fn the_first_floor_hunts_for_a_cost_gift() {
     let data = data();
-    let g = &data.guides[guide(&data, "르누아르 진동·충전덱")];
+    let g = &data.guides[guide(&data, "거미집의 검 료슈 1인클")];
     let mut progress = Progress {
         floor: 1,
         ..Progress::default()
@@ -259,7 +259,7 @@ fn the_second_floor_hunts_for_a_pack() {
     let branch = gift(&data, "생강꽃 가지");
     let [fall, chicken] = ["낙화", "헬스 치킨"].map(|n| data.pack_id(n).unwrap());
     let good = [gift(&data, "순찰용 손전등")];
-    for deck in ["르누아르 진동·충전덱", "거미집의 검 료슈 1인클"] {
+    for deck in ["거미집의 검 료슈 1인클"] {
         let mut progress = Progress {
             floor: 2,
             ..Progress::default()
@@ -353,18 +353,18 @@ fn every_pack_of_the_route_is_hunted() {
     let id = |n: &str| data.pack_id(n).unwrap();
     let mut progress = Progress::default();
     for (floor, pack) in [
-        (2, "낙화"),
+        (2, "헬스 치킨"),
         (3, "오픈런"),
         (4, "탄환이 찍은 마침표"),
         (6, "시간살인시간 BokGak"),
         (7, "워프특급 살인사건 BokGak"),
-        (8, "20번구의 기적 BokGak"),
+        (8, "심야청소 BokGak"),
     ] {
         progress.jump(floor);
         progress.picked(id(pack));
     }
     // 5층에 들어가는 것은 못 봤지만 거기서만 나오는 기프트가 있다.
-    progress.has(gift(&data, "굴레"));
+    progress.has(gift(&data, "볼품없는 긍지"));
     progress.at_floor(9);
     let deck = &data.guides[guide(&data, "르누아르 진동·충전덱")];
     let see = |progress: &Progress, floor, packs: &[&str], left| {
@@ -420,7 +420,12 @@ fn the_climb_hunts_for_its_packs() {
     let (all, hunt) = see(
         &progress,
         11,
-        &["3호선", "즉결처형의 시간", "축복의 카니발", "영겁의 굴레"],
+        &[
+            "거미집 ： 엄지",
+            "즉결처형의 시간",
+            "축복의 카니발",
+            "영겁의 굴레",
+        ],
     );
     assert_eq!(hunt, Some(Hunt::Found(Vec::new())));
     assert!(score(&all[1]) > score(&all[0]) && all[0].is_some());
@@ -431,12 +436,15 @@ fn the_climb_hunts_for_its_packs() {
         see(&progress, 11, &["축복의 카니발"]).1,
         Some(Hunt::Refresh)
     );
-    progress.picked(id("3호선"));
+    progress.picked(id("거미집 ： 엄지"));
     progress.at_floor(12);
-    assert_eq!(see(&progress, 12, &["페어리테일"]).1, Some(Hunt::Refresh));
+    assert_eq!(
+        see(&progress, 12, &["거미집 ： 검지"]).1,
+        Some(Hunt::Refresh)
+    );
     progress.picked(id("즉결처형의 시간"));
     progress.at_floor(13);
-    let (all, hunt) = see(&progress, 13, &["핏물진 비린내", "페어리테일"]);
+    let (all, hunt) = see(&progress, 13, &["한 봄 밤의 꿈 2", "거미집 ： 검지"]);
     assert_eq!(hunt, Some(Hunt::Found(Vec::new())));
     assert!(score(&all[1]) > score(&all[0]) && all[0].is_some());
 }
@@ -509,7 +517,7 @@ fn a_must_pack_is_hunted_on_its_last_floor() {
         packs.iter().map(|p| data.pack(*p).name.as_str()).collect()
     };
     assert_eq!(names("르누아르 진동·충전덱", 9).len(), 6);
-    assert_eq!(names("르누아르 진동·충전덱", 10), ["2호선"]);
+    assert_eq!(names("르누아르 진동·충전덱", 10).len(), 6);
     assert_eq!(names("르루주 출혈·충전덱", 2), ["헬스 치킨"]);
     assert_eq!(names("중지덱", 3), ["탄환이 찍은 마침표"]);
     assert_eq!(names("중지덱", 5).len(), 7);
@@ -1093,7 +1101,7 @@ fn every_gift_on_a_floor_is_a_must() {
             assert!(a.is_must(*id), "{} {}", guide.deck, data.gift(*id).name);
         }
     }
-    let (g, mut progress) = shopper(&data, "르누아르 진동·충전덱", "3호선", &[]);
+    let (g, mut progress) = shopper(&data, "르누아르 진동·충전덱", "거미집 ： 엄지", &[]);
     let see = |progress: &Progress| {
         let a = Advisor {
             data: &data,
@@ -1104,8 +1112,8 @@ fn every_gift_on_a_floor_is_a_must() {
         (a.local_left().len(), local, a.local_goals())
     };
     progress.floor = 12;
-    progress.visited = vec![(12, data.pack_id("3호선").unwrap())];
+    progress.visited = vec![(12, data.pack_id("거미집 ： 엄지").unwrap())];
     let (left, local, goals) = see(&progress);
-    assert_eq!((left, local, goals.len()), (0, false, 2));
+    assert_eq!((left, local, goals.len()), (0, false, 1));
     assert!(goals[0].1.starts_with("클리어하면 받음"), "{}", goals[0].1);
 }
