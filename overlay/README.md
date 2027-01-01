@@ -1,6 +1,6 @@
 # 메피스토펠레스
 
-림버스 컴퍼니 거울 던전 위에 뜨는 공략 안내 앱. 순수 Rust, 설치 없음, 실행 파일 하나(`mephistopheles.exe`). 이름은 수감자들이 타고 다니는 버스에서 따옴.
+림버스 컴퍼니 거울 던전 위에 뜨는 공략 안내 앱. 0.2.0부터 [Blood](https://github.com/anomalyco/blood)로 만듦. 설치 없음, 실행 파일 하나(`mephistopheles.exe`). 이름은 수감자들이 타고 다니는 버스에서 따옴.
 
 - 편성 화면을 읽고 맞는 공략 추천. 고르는 것은 사용자
 - 테마팩·기프트·상점·합성·이벤트 화면에서 공략에 필요한 것에 표시
@@ -98,7 +98,9 @@
 
 ## 재어 본 것
 
-2026-12-25, Ryzen 5 9600X, 2560×1440. CPU는 코어 하나 기준.
+아래 표는 Rust판(0.1.x)을 잰 값. 2026-12-25, Ryzen 5 9600X, 2560×1440. CPU는 코어 하나 기준.
+
+Blood판(0.2.0)은 2027-01-01에 같은 PC에서 Rust판과 나란히 잼. 가짜 게임 창 기준: 본 창만 켰을 때 메모리 약 18MB(Rust 약 23MB), 화면 읽는 중 약 50MB(Rust 약 55MB). 모은 화면 373장을 읽은 결과는 둘이 같음.
 
 | 상황 | CPU | 메모리(전용) |
 | --- | --- | --- |
@@ -169,6 +171,8 @@ cargo run --release -p packer
 
 ## 만들기
 
+릴리스하는 앱은 [blood/](blood/README.md)에서 만듦. 아래는 Rust판 앱과, 지금도 쓰는 묶음·수집 도구를 만드는 법.
+
 Rust stable(`rustup`)과 Visual Studio 2022 Build Tools(MSVC x64, Windows 11 SDK) 필요.
 
 자주 쓰는 명령은 저장소 뿌리의 [justfile](../justfile)에 모아 둠. [just](https://github.com/casey/just)를 깔면(`winget install Casey.Just`) 저장소 어디서든 씀.
@@ -195,7 +199,8 @@ cargo build --release -p app
 | `crates/guide` | 데이터, 공략 찾기, 추천 규칙, 진행 기록, 글 해석. Windows 없이도 돌아감 |
 | `crates/vision` | 화면 종류 판별, 이름 자리, 아이콘 비교 |
 | `crates/platform` | 창 찾기, 캡처, OCR, 그리기, 유리, 내려받기 |
-| `crates/app` | 앱 |
+| `blood` | 앱 (0.2.0부터) |
+| `crates/app` | 예전 Rust판 앱 |
 | `crates/packer` | 보관함 → 앱용 묶음 |
 | `crates/replay` | 모은 화면을 다시 읽어 정답률 재기 |
 | `crates/collector` | 화면 수집 도구 |
@@ -225,4 +230,4 @@ cargo run --release -p collector
 
 ## 라이선스
 
-코드는 [MIT](LICENSE). `data/`, `guides/`, `pack/`의 이름·글·그림은 MIT가 아니고 [NOTICE.md](../NOTICE.md)를 따름. 글 해석에 [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark)(MIT), 저장에 [rusqlite](https://github.com/rusqlite/rusqlite)(MIT)와 SQLite(퍼블릭 도메인) 사용.
+코드는 [MIT](LICENSE). `data/`, `guides/`, `pack/`의 이름·글·그림은 MIT가 아니고 [NOTICE.md](../NOTICE.md)를 따름. 글 해석에 [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark)(MIT), 저장에 [rusqlite](https://github.com/rusqlite/rusqlite)(MIT)와 SQLite(퍼블릭 도메인) 사용. 0.2.0부터 앱에는 [Blood](https://github.com/anomalyco/blood) 표준 라이브러리(MIT, Copyright (c) 2026 Anomaly)가 들어 있음.
