@@ -1,0 +1,15 @@
+/// Windows 창, 그림, 캡처, 글자 인식.
+Package {
+    name: "win"
+    src: "."
+    deps: [Dep { name: "vision" }]
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        windows: Link {
+            libs: [
+                "user32", "gdi32", "dwmapi", "shell32", "ole32", "d2d1", "dwrite", "d3d11", "dxgi",
+                "windowscodecs", "winhttp", "windowsapp",
+            ]
+        }
+    }
+}

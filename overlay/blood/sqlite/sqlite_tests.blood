@@ -1,4 +1,4 @@
-namespace win.sqlite
+namespace sqlite
 
 test "values come back as they went in" {
     provide { std.Unsafe, Sqlite } {

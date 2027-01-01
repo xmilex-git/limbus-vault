@@ -12,7 +12,7 @@ priv const MIDDLE: str = "중지덱"
 priv const BURN: str = "정통 화진덱"
 
 priv fn load() -> guide.data.Data
-    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs }
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs }
     fails { std.sys.IoError, guide.data.LoadError }
 {
     guide.db.open(std.sys.Fs.read(PACK)?)?
@@ -139,7 +139,7 @@ priv fn answer(data: guide.data.Data, deck: str, event: str, step: u8, owned: [s
 
 /// 공략 노트의 "선택지 정답표".
 test "event answers match the notes" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let cases: Vec<(str, str, str)> = [
             (RYOSHU, "교육 및 기계장치", "거미줄을 응시"),
@@ -173,14 +173,14 @@ test "event answers match the notes" {
 }
 
 test "owned gifts are not recommended again" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         assert answer(data, RYOSHU, "마탄의 사수", 1, ["흑염 파이프"]) != "직접 쏘고 싶다고 말한다."
     }
 }
 
 test "must beats parts beats wants and avoid is marked" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, RYOSHU)
         let progress = fresh(0)
@@ -214,7 +214,7 @@ priv fn extras(a: guide.advise.Advisor, ids: [u16]) -> u64 {
 }
 
 test "outside picks appear only when nothing from the guide is there" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, MIDDLE)
         let progress = fresh(0)
@@ -237,7 +237,7 @@ priv fn pack_scores(data: guide.data.Data, at: u64, progress: guide.progress.Pro
 }
 
 test "packs follow the route" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, RYOSHU)
         let progress = fresh(5)
@@ -254,7 +254,7 @@ test "packs follow the route" {
 
 /// 1층은 황금색 항아리·게걸스러운 망치·생존의 이정표 중 하나가 떠야 간다.
 test "the first floor hunts for a cost gift" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, RYOSHU)
         let progress = fresh(1)
@@ -283,7 +283,7 @@ test "the first floor hunts for a cost gift" {
 
 /// 2층은 헬스 치킨이 떠야 한다. 다른 팩은 권하지 않는다.
 test "the second floor hunts for a pack" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, RYOSHU)
         let progress = fresh(2)
@@ -305,7 +305,7 @@ test "the second floor hunts for a pack" {
 
 /// 네오 흑수덱은 생강꽃 가지를 관측으로 들고 가서 2층에 낙화를 찾지 않는다.
 test "an observed gift frees the second floor" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, HEISHOU)
         let progress = fresh(2)
@@ -318,7 +318,7 @@ test "an observed gift frees the second floor" {
 
 /// 3·4층에만 나오는 두 팩은 두 층 안에 다 간다. 하나도 안 뜨면 다른 팩을 권하지 않고 새로고침한다.
 test "packs with a deadline come before anything else" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, LENOIR)
         let lure = gift_ids(data, ["순찰용 손전등", "진실의 종"])
@@ -345,7 +345,7 @@ test "packs with a deadline come before anything else" {
 
 /// 10층까지 공략에 적힌 팩은 다 들른다. 남은 것이 하나도 안 뜨면 새로고침이다.
 test "every pack of the route is hunted" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, LENOIR)
         let progress = fresh(0)
@@ -384,7 +384,7 @@ test "every pack of the route is hunted" {
 
 /// 11~14층도 공략 팩부터 간다. 12층까지만 갈 만한 것이 남았으면 그것이 먼저다.
 test "the climb hunts for its packs" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, LENOIR)
         let progress = fresh(11)
@@ -413,7 +413,7 @@ test "the climb hunts for its packs" {
 
 /// 15층은 어느 공략이든 영겁의 굴레가 먼저고, 공략에 없는 팩은 전부 피한다.
 test "the last floor takes only easy packs" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let progress = fresh(15)
         let four = seen_as(data, ["즉결처형의 시간", "페어리테일", "영겁의 굴레", "3호선"], [])
@@ -435,7 +435,7 @@ test "the last floor takes only easy packs" {
 
 /// 어느 공략이든 1층의 코스트 기프트를 빼면 10층까지 층마다 꼭 갈 팩이 있다.
 test "every floor to the tenth has a pack" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let progress = fresh(0)
         for i in 0..data.guides.len() {
@@ -452,7 +452,7 @@ test "every floor to the tenth has a pack" {
 
 /// 이 층이 마지막 기회인 것이 있으면 그 팩부터 찾는다.
 test "a must pack is hunted on its last floor" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let progress = fresh(0)
         let lenoir = deck_at(data, LENOIR)
@@ -467,7 +467,7 @@ test "a must pack is hunted on its last floor" {
 
 /// 중지덱은 한 길이다. 첫 팩만 따라가면 공략 노트의 차례가 그대로 나온다.
 test "the middle deck follows one route" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, MIDDLE)
         let progress = fresh(0)
@@ -501,7 +501,7 @@ test "the middle deck follows one route" {
 
 /// 중지덱의 4~10층 팩은 뜬 것부터 간다. 어디로 갔는지는 짐작하지 않는다.
 test "the middle deck takes whatever comes from the fourth floor" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, MIDDLE)
         let progress = fresh(0)
@@ -536,7 +536,7 @@ test "the middle deck takes whatever comes from the fourth floor" {
 
 /// 화진덱의 3·4층은 탄환이 찍은 마침표와 20번구의 기적 중 뜬 것부터. 원판과 BokGak은 하나만 간다.
 test "the burn deck takes the third and fourth floor in any order" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, BURN)
         let third = fresh(0)
@@ -568,7 +568,7 @@ test "the burn deck takes the third and fourth floor in any order" {
 }
 
 test "guides are suggested by core identities first" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         for i in 0..data.guides.len() {
             let lineup: Vec<u16> = []
@@ -581,7 +581,7 @@ test "guides are suggested by core identities first" {
 }
 
 test "progress survives saving and new runs start clean" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let p = fresh(0)
         p.guide = .Some(1)
@@ -604,7 +604,7 @@ test "progress survives saving and new runs start clean" {
 }
 
 test "fusing uses up the parts" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at: u64 = 0
         while data.gifts[at].recipe.len() < 2 { at += 1 }
@@ -623,7 +623,7 @@ test "newer or broken data is refused" {
     let .Some(newer) = guide.data.header("geodeon\t99\ta\tb\tc\nEND") else { fail std.NotFound {} }
     assert newer.format > guide.data.FORMAT
     let broken: [str; 3] = ["", "geodeon\t1\ta\tb\tc\nG\t기프트", "<html>404</html>"]
-    provide { std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.Unsafe, sqlite.Sqlite } {
         for text in broken {
             let why = (try guide.db.open(std.bytes.of_str(text))).err()
             let refused = if why is .Some(e) { !(e is guide.data.LoadError.Newer) } else { false }
@@ -669,7 +669,7 @@ priv fn odds(data: guide.data.Data, names: [str], sanity: Option<i8>, at: (u64, 
 }
 
 test "checks are weighed with my own team" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         // 분노/탐식 12. 유리한 속성이 아니면 24가 필요하다.
         let at = choice_at(data, "지네사도", "몸에 있는")
@@ -685,7 +685,7 @@ test "checks are weighed with my own team" {
 }
 
 test "identity bonuses change the odds" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         // 검계는 10을 더 받는다.
         let at = choice_at(data, "검계 조직원과 노모", "검을 차고 있는 자를 위협")
@@ -696,7 +696,7 @@ test "identity bonuses change the odds" {
 }
 
 test "harm counts only the ones it hits" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         // 질투가 없는 인격만 다친다.
         let at = choice_at(data, "꿈꾸는 전기양", "바닥에")
@@ -707,7 +707,7 @@ test "harm counts only the ones it hits" {
 
 /// 어떤 편성이어도 모든 선택지에 적을 말이 있고, 긴 원문이 그대로 남지 않는다.
 test "every choice says what happens" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let members: Vec<(u16, Option<i8>)> = []
         for i in 0..data.identities.len() { members.push((i.to_u16(), .None)) }
@@ -738,7 +738,7 @@ priv fn shopper(data: guide.data.Data, in_pack: str, owned: [str]) -> guide.prog
 
 /// 이 층 한정이 없으면 덱 키워드 기프트를 전부 권하고, 4단계 재료를 앞에 둔다.
 test "a shop recommends everything the deck can use" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, LENOIR)
         let progress = shopper(data, "", ["무정전 전원장치"])
@@ -772,7 +772,7 @@ priv fn any_local(list: Vec<guide.shop.Reroll>) -> bool {
 
 /// 들어가는 것을 못 본 팩에서 먹을 것을 다 먹어도, 남은 공략 팩에 있다고 착각하지 않는다.
 test "a finished pack is still the pack we are in" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, LENOIR)
         let progress = shopper(data, "", ["르누아르 메종 슬랙스", "르누아르 메리 제인"])
@@ -806,7 +806,7 @@ test "a finished pack is still the pack we are in" {
 
 /// 이 층 한정이 남았으면 그 키워드, 다 얻었으면 못 만든 4단계가 많은 키워드로 새로고침한다.
 test "a keyword refresh looks for this floor first" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, LENOIR)
         let progress = shopper(data, "워프특급 살인사건 BokGak", [])
@@ -840,7 +840,7 @@ priv fn goal_names(data: guide.data.Data, deck: str, in_pack: str, owned: [str],
 }
 
 test "missing grade four gifts skip other floors" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         // 만들지 말라고 적힌 것은 전부 합성하라고 해도 안 나온다. 여기서는 그것이 없을 때를 본다.
         for i in 0..data.guides.len() {
@@ -866,7 +866,7 @@ test "missing grade four gifts skip other floors" {
 }
 
 test "a ready middle ingredient is worth fusing" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let progress = shopper(data, "", ["무정전 전원장치", "미니어처 전봇대"])
         let a = advisor(data, deck_at(data, LENOIR), progress)
@@ -885,7 +885,7 @@ priv fn recipe_at(list: Vec<guide.shop.Recipe>, id: u16) -> u64 {
 
 /// 합성창에는 이 층 한정 조합이 먼저 나오고, 없는 재료는 얻는 길을 적는다.
 test "recipes put this floor first" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let owned: [str; 10] = [
             "진실의 종",
@@ -925,7 +925,7 @@ test "recipes put this floor first" {
 
 /// 하나뿐인 재료를 두 조합에 같이 쓰라고 하지 않는다.
 test "a part goes into one recipe only" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let progress = fresh(6)
         progress.fuse_all = .Some(true)
@@ -963,7 +963,7 @@ test "skills move towards the guide" {
     assert same(guide.shop.swaps([3, 2, 1], [1, 1, 4]), [0, 1, 2])
     assert same(guide.shop.swaps([3, 2, 1], [0, 4, 2]), [2, 0, 1])
     assert same(guide.shop.swaps([0, 1, 5], [0, 1, 5]), [0, 0, 0])
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let at = deck_at(data, MIDDLE)
         let progress = shopper(data, "", [])
@@ -982,7 +982,7 @@ test "skills move towards the guide" {
 
 /// 공략이 층마다 먹으라고 한 것은 전부 필수다. 11층부터는 클리어하면 주니 상점에서 안 뽑는다.
 test "every gift on a floor is a must" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let data = load()?
         let start = fresh(0)
         for i in 0..data.guides.len() {

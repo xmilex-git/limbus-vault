@@ -1,7 +1,7 @@
 /// 파일로 두던 옛 저장소는 이제 없어서, 옛 파일은 시험이 직접 만든다.
 namespace guide.store
 
-priv fn fill(mut s: Store) needs { std.Unsafe, win.sqlite.Sqlite, std.test.Asserts } fails { StoreError } {
+priv fn fill(mut s: Store) needs { std.Unsafe, sqlite.Sqlite, std.test.Asserts } fails { StoreError } {
     assert s.load("진행")? == .None
     assert s.lines("잘못 읽음")?.is_empty()
     s.save("진행", "층\t3\n")?
@@ -14,7 +14,7 @@ priv fn fill(mut s: Store) needs { std.Unsafe, win.sqlite.Sqlite, std.test.Asser
 }
 
 /// 다시 연 다음에도 그대로인지.
-priv fn keeps_the_promises(s: Store) needs { std.Unsafe, win.sqlite.Sqlite, std.test.Asserts } fails { StoreError } {
+priv fn keeps_the_promises(s: Store) needs { std.Unsafe, sqlite.Sqlite, std.test.Asserts } fails { StoreError } {
     let got = s.get("잘못 읽음: 1/2.png")?
     assert if got is .Some(b) { b.len() == 2 && b[0] == 0 && b[1] == 1 } else { false }
     assert s.load("진행")? == .Some("층\t4\n")
@@ -24,7 +24,7 @@ priv fn keeps_the_promises(s: Store) needs { std.Unsafe, win.sqlite.Sqlite, std.
 }
 
 test "memory" {
-    provide { std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.Unsafe, sqlite.Sqlite } {
         let s = Store.memory()
         fill(mut s)?
         keeps_the_promises(s)?
@@ -32,7 +32,7 @@ test "memory" {
 }
 
 test "sqlite" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let folder = std.r#test.TempDir.with_prefix("mephistopheles-sqlite")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let first = Store.open(folder.path())?
@@ -45,7 +45,7 @@ test "sqlite" {
 }
 
 test "sqlite takes over the old files once" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let folder = std.r#test.TempDir.with_prefix("mephistopheles-move")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let at = folder.path()
@@ -69,7 +69,7 @@ test "sqlite takes over the old files once" {
 }
 
 test "past runs are thrown away" {
-    provide { std.sys.Host, std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
         let folder = std.r#test.TempDir.with_prefix("mephistopheles-past")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let at = folder.path()
@@ -82,9 +82,9 @@ test "past runs are thrown away" {
         s.append(PAST_RUNS, "셋")?
         Store.close(move s)
         // 앞 판이 만든 데이터베이스에 든 것도.
-        let db = win.sqlite.Db.open(std.path.join(at, FILE))?
+        let db = sqlite.Db.open(std.path.join(at, FILE))?
         db.exec("PRAGMA user_version = 1")?
-        win.sqlite.Db.close(move db)?
+        sqlite.Db.close(move db)?
         let again = Store.open(at)?
         assert again.lines(PAST_RUNS)?.is_empty()
         let lines = again.lines("잘못 읽음")?

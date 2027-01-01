@@ -39,7 +39,7 @@ priv fn Column.prose(mut c: Column, mut ui: app.ui.Ui, x: f32, text: str, font: 
 }
 
 /// 그림, 이름, 그 아래 알약들.
-priv fn Column.title(mut c: Column, mut ui: app.ui.Ui, icon: Option<u16>, name: str, chips: [(str, win.paint.Color)]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn Column.title(mut c: Column, mut ui: app.ui.Ui, icon: Option<u16>, name: str, chips: [(str, win.paint.Color)]) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let x: f32 = if icon is .Some(_) { FACE + 12.0 } else { 0.0 }
     let top = c.left.y
     c.prose(mut ui, x, name, NAME, app.ui.TEXT)
@@ -94,7 +94,7 @@ priv fn Column.head(mut c: Column, mut ui: app.ui.Ui, label: str) needs { std.Un
 }
 
 /// 그림과 이름이 짝지어 이어진다. 자리가 없으면 짝째로 다음 줄에 간다.
-priv fn Column.gifts(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, list: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn Column.gifts(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, list: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let x: f32 = 0.0
     let row = c.left.cut_top(PART)
     for g in list {
@@ -154,7 +154,7 @@ priv fn grade(n: u8) -> str {
     }
 }
 
-priv fn fill_gift(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, advisor: Option<view guide.advise.Advisor>, id: u16) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn fill_gift(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, advisor: Option<view guide.advise.Advisor>, id: u16) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let gift = data.gift(id)
     let advice: Option<guide.advise.Advice> = .None
     let owned = false
@@ -204,7 +204,7 @@ priv fn fill_gift(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, advis
     }
 }
 
-priv fn fill_pack(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, id: u16) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn fill_pack(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, id: u16) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let pack = data.pack(id)
     let floors: str = "익스트림 11~15층"
     if !pack.floors.is_empty() {
@@ -224,14 +224,14 @@ priv fn fill_pack(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, id: u
 }
 
 /// `area` 위쪽부터 기프트 설명을 쓰고, 쓴 만큼 깎는다. 바탕은 부르는 쪽이 그린다.
-pub fn gift(mut ui: app.ui.Ui, advisor: guide.advise.Advisor, id: u16, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+pub fn gift(mut ui: app.ui.Ui, advisor: guide.advise.Advisor, id: u16, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let c = Column { left: area, show: true }
     fill_gift(mut c, mut ui, advisor.data, .Some(advisor), id)
     let used = c.left.y - area.y
     let _ = area.cut_top(used)
 }
 
-priv fn fill(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, advisor: Option<view guide.advise.Advisor>, what: Subject) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn fill(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, advisor: Option<view guide.advise.Advisor>, what: Subject) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     match what {
         .Gift(id) => fill_gift(mut c, mut ui, data, advisor, id)
         .Pack(id) => fill_pack(mut c, mut ui, data, id)
@@ -239,7 +239,7 @@ priv fn fill(mut c: Column, mut ui: app.ui.Ui, data: guide.data.Data, advisor: O
 }
 
 /// `at` 가까이에 띄운다. `room`을 벗어나지 않고 `at`을 가리지 않는다.
-priv fn float(mut ui: app.ui.Ui, data: guide.data.Data, advisor: Option<view guide.advise.Advisor>, what: Subject, at: win.paint.Rect, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn float(mut ui: app.ui.Ui, data: guide.data.Data, advisor: Option<view guide.advise.Advisor>, what: Subject, at: win.paint.Rect, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let w = (room.w - 16.0).min(WIDTH)
     let measure = Column { left: win.paint.Rect.new(0.0, 0.0, w - 2.0 * PAD, 10_000.0), show: false }
     fill(mut measure, mut ui, data, advisor, what)
@@ -268,10 +268,10 @@ priv fn shade(mut ui: app.ui.Ui, r: win.paint.Rect, out: f32, by: f32) needs { s
     ui.pen.fill(r.inset(- out).moved(0.0, 4.0), 16.0 + out, .Flat(win.paint.Color { rgb: 0, alpha: by }))
 }
 
-pub fn float_gift(mut ui: app.ui.Ui, data: guide.data.Data, a: Option<view guide.advise.Advisor>, id: u16, at: win.paint.Rect, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+pub fn float_gift(mut ui: app.ui.Ui, data: guide.data.Data, a: Option<view guide.advise.Advisor>, id: u16, at: win.paint.Rect, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     float(mut ui, data, a, .Gift(id), at, room)
 }
 
-pub fn float_pack(mut ui: app.ui.Ui, data: guide.data.Data, id: u16, at: win.paint.Rect, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+pub fn float_pack(mut ui: app.ui.Ui, data: guide.data.Data, id: u16, at: win.paint.Rect, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     float(mut ui, data, .None, .Pack(id), at, room)
 }

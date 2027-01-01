@@ -136,12 +136,13 @@ Blood판(0.2.0)은 2027-01-01에 같은 PC에서 Rust판과 나란히 잼. 가�
 | 위 셋의 버전 | `pack/head` |
 
 ```powershell
-cargo run --release -p packer
+cd blood
+blood run packer.main
 ```
 
 - 없는 공식명, 빈 조합식, 결과 없는 선택지, 깨진 링크가 있으면 전부 적고 실패함
-- `-- --check`는 `pack/`이 최신인지만 봄
-- `-- --gaps [덱]`은 공략마다 비어 있어서 앱이 말해 주지 못하는 칸을 적음
+- 뒤에 `-- --check`를 붙이면 `pack/`이 최신인지만 봄
+- `-- --gaps [덱]`을 붙이면 공략마다 비어 있어서 앱이 말해 주지 못하는 칸을 적음
 - 앱은 켤 때 GitHub `main`의 `overlay/pack/`을 받아 봄. 실패하면 마지막 것, 그것도 없으면 실행 파일에 든 것 사용
 - GitHub에서는 [overlay-pack](../.github/workflows/overlay-pack.yml) 작업이 보관함이 바뀔 때마다 `pack/`을 다시 만들어 **자동으로 커밋**함. push한 뒤에는 `git pull` 필요
 - 그림을 줄일 때 반올림이 운영체제마다 조금 달라서, Windows에서 묶어 올려도 GitHub가 한 번 더 커밋할 수 있음. 내용은 같음
@@ -171,7 +172,7 @@ cargo run --release -p packer
 
 ## 만들기
 
-릴리스하는 앱은 [blood/](blood/README.md)에서 만듦. 아래는 Rust판 앱과, 지금도 쓰는 묶음·수집 도구를 만드는 법.
+릴리스하는 앱은 [blood/](blood/README.md)에서 만듦. 묶음 도구와 화면 수집 도구도 거기 있음. 아래는 예전 Rust판 앱을 만드는 법. `just`의 데이터 명령은 Blood를 씀.
 
 Rust stable(`rustup`)과 Visual Studio 2022 Build Tools(MSVC x64, Windows 11 SDK) 필요.
 
@@ -199,11 +200,9 @@ cargo build --release -p app
 | `crates/guide` | 데이터, 공략 찾기, 추천 규칙, 진행 기록, 글 해석. Windows 없이도 돌아감 |
 | `crates/vision` | 화면 종류 판별, 이름 자리, 아이콘 비교 |
 | `crates/platform` | 창 찾기, 캡처, OCR, 그리기, 유리, 내려받기 |
-| `blood` | 앱 (0.2.0부터) |
+| `blood` | 앱(0.2.0부터), 묶음 도구, 화면 수집 도구 |
 | `crates/app` | 예전 Rust판 앱 |
-| `crates/packer` | 보관함 → 앱용 묶음 |
 | `crates/replay` | 모은 화면을 다시 읽어 정답률 재기 |
-| `crates/collector` | 화면 수집 도구 |
 
 시험:
 
@@ -220,7 +219,8 @@ cargo test --release
 인식률을 높일 화면을 모을 때만 씀.
 
 ```powershell
-cargo run --release -p collector
+cd blood
+blood run collector.main
 ```
 
 - 림버스가 앞에 있을 때 처음 보는 화면이 멈추면 `%USERPROFILE%\limbus-captures\<시작 시각>\`에 PNG로 저장

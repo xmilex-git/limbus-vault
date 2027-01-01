@@ -1,6 +1,6 @@
 /// 앱이 읽는 SQLite 데이터베이스(`pack/data.db`).
 ///
-/// 묶는 도구(Rust)가 쓰고 앱이 [[open]]으로 읽는다. 표의 번호(`id`)는 0부터 빠짐없이 이어지고,
+/// 묶는 도구(`packer`)가 쓰고 앱이 [[open]]으로 읽는다. 표의 번호(`id`)는 0부터 빠짐없이 이어지고,
 /// 다른 표를 가리키는 목록은 그 번호를 `,`로 이어 적는다.
 namespace guide.db
 
@@ -11,14 +11,14 @@ pub fn version(bytes: [u8]) -> str {
 
 /// 데이터베이스 파일의 내용을 읽는다.
 pub fn open(bytes: [u8]) -> guide.data.Data
-    needs { std.Unsafe, win.sqlite.Sqlite } fails { guide.data.LoadError }
+    needs { std.Unsafe, sqlite.Sqlite } fails { guide.data.LoadError }
 {
     try {
-        let db = win.sqlite.Db.open_bytes(bytes.to_vec())?
-        defer win.sqlite.Db.close_quiet(move db)
+        let db = sqlite.Db.open_bytes(bytes.to_vec())?
+        defer sqlite.Db.close_quiet(move db)
         read(db, version(bytes))?
     } catch {
-        win.sqlite.SqlError { why, .. } => fail guide.data.LoadError.Broken("데이터베이스 이상: $why"),
+        sqlite.SqlError { why, .. } => fail guide.data.LoadError.Broken("데이터베이스 이상: $why"),
         guide.data.LoadError.Newer => fail guide.data.LoadError.Newer,
         guide.data.LoadError.Broken(why) => fail guide.data.LoadError.Broken(why.clone()),
     }
@@ -26,39 +26,39 @@ pub fn open(bytes: [u8]) -> guide.data.Data
 
 // ── 칸 ──────────────────────────────────────────────────────────────────
 
-priv fn small(row: win.sqlite.Row, i: i32) -> u8 needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn small(row: sqlite.Row, i: i32) -> u8 needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     row.int_within(i, 0, 255)?.to_u8()
 }
 
-priv fn id(row: win.sqlite.Row, i: i32) -> u16 needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn id(row: sqlite.Row, i: i32) -> u16 needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     row.int_within(i, 0, 65535)?.to_u16()
 }
 
-priv fn signed(row: win.sqlite.Row, i: i32) -> i8 needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn signed(row: sqlite.Row, i: i32) -> i8 needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     row.int_within(i, -128, 127)?.to_i8()
 }
 
-priv fn yes(row: win.sqlite.Row, i: i32) -> bool needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn yes(row: sqlite.Row, i: i32) -> bool needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     row.int_within(i, std.i64.MIN, std.i64.MAX)? != 0
 }
 
-priv fn text(row: win.sqlite.Row, i: i32) -> str needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn text(row: sqlite.Row, i: i32) -> str needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     row.whole_text(i)?
 }
 
-priv fn maybe_small(row: win.sqlite.Row, i: i32) -> Option<u8>
-    needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError }
+priv fn maybe_small(row: sqlite.Row, i: i32) -> Option<u8>
+    needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError }
 {
     if row.is_null(i) { Option<u8>.None } else { Option<u8>.Some(small(row, i)?) }
 }
 
-priv fn odd_cell(i: i32, cell: str) -> win.sqlite.SqlError {
-    win.sqlite.SqlError { code: 20, why: "Invalid column type Text at index: $i, name: $cell" }
+priv fn odd_cell(i: i32, cell: str) -> sqlite.SqlError {
+    sqlite.SqlError { code: 20, why: "Invalid column type Text at index: $i, name: $cell" }
 }
 
 /// 목록 칸. 숫자가 아닌 것이 있으면 상한 파일이다.
-priv fn numbers(row: win.sqlite.Row, i: i32, most: u64) -> Vec<u64>
-    needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError }
+priv fn numbers(row: sqlite.Row, i: i32, most: u64) -> Vec<u64>
+    needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError }
 {
     let all = text(row, i)?
     let out: Vec<u64> = []
@@ -70,19 +70,19 @@ priv fn numbers(row: win.sqlite.Row, i: i32, most: u64) -> Vec<u64>
     out
 }
 
-priv fn ids(row: win.sqlite.Row, i: i32) -> Vec<u16> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn ids(row: sqlite.Row, i: i32) -> Vec<u16> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<u16> = []
     for n in numbers(row, i, 65535)? { out.push(n.to_u16()) }
     out
 }
 
-priv fn floors(row: win.sqlite.Row, i: i32) -> Vec<u8> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn floors(row: sqlite.Row, i: i32) -> Vec<u8> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<u8> = []
     for n in numbers(row, i, 255)? { out.push(n.to_u8()) }
     out
 }
 
-priv fn words(row: win.sqlite.Row, i: i32) -> Vec<str> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn words(row: sqlite.Row, i: i32) -> Vec<str> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<str> = []
     for cell in text(row, i)?.split(",") {
         if !cell.is_empty() { out.push(cell.clone()) }
@@ -90,20 +90,20 @@ priv fn words(row: win.sqlite.Row, i: i32) -> Vec<str> needs { std.Unsafe, win.s
     out
 }
 
-priv fn sin(i: i32, name: str) -> guide.data.Sin fails { win.sqlite.SqlError } {
+priv fn sin(i: i32, name: str) -> guide.data.Sin fails { sqlite.SqlError } {
     let .Some(s) = guide.data.Sin.from_name(name) else { fail odd_cell(i, name) }
     s
 }
 
-priv fn coins(row: win.sqlite.Row, i: i32) -> guide.data.Coins
-    needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError }
+priv fn coins(row: sqlite.Row, i: i32) -> guide.data.Coins
+    needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError }
 {
     guide.data.Coins { base: small(row, i)?, coin: signed(row, i + 1)?, count: small(row, i + 2)? }
 }
 
 // ── 표 ──────────────────────────────────────────────────────────────────
 
-priv fn gifts(db: win.sqlite.Db) -> Vec<guide.data.Gift> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn gifts(db: sqlite.Db) -> Vec<guide.data.Gift> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<guide.data.Gift> = []
     db.query("SELECT name, grade, keyword, packs, recipe, effect, sold, extreme FROM gift ORDER BY id", []) { mut row =>
         out.push(guide.data.Gift {
@@ -120,7 +120,7 @@ priv fn gifts(db: win.sqlite.Db) -> Vec<guide.data.Gift> needs { std.Unsafe, win
     out
 }
 
-priv fn packs(db: win.sqlite.Db) -> Vec<guide.data.Pack> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn packs(db: sqlite.Db) -> Vec<guide.data.Pack> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<guide.data.Pack> = []
     db.query("SELECT name, kind, floors, gifts FROM pack ORDER BY id", []) { mut row =>
         out.push(guide.data.Pack {
@@ -140,8 +140,8 @@ priv fn sinner_at(name: str) -> u8 {
     0
 }
 
-priv fn identities(db: win.sqlite.Db) -> Vec<guide.data.Identity>
-    needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError, guide.data.LoadError }
+priv fn identities(db: sqlite.Db) -> Vec<guide.data.Identity>
+    needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError, guide.data.LoadError }
 {
     let out: Vec<guide.data.Identity> = []
     db.query("SELECT title, sinner FROM identity ORDER BY id", []) { mut row =>
@@ -178,7 +178,7 @@ priv struct Bonus {
     by: i8
 }
 
-priv fn drafts(db: win.sqlite.Db) -> Vec<Draft> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn drafts(db: sqlite.Db) -> Vec<Draft> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<Draft> = []
     db.query("SELECT event, step, text, sins, need, other, gifts, result, fail_gifts, fail, more FROM choice ORDER BY event, id", []) { mut row =>
         let sins: Vec<guide.data.Sin> = []
@@ -203,7 +203,7 @@ priv fn drafts(db: win.sqlite.Db) -> Vec<Draft> needs { std.Unsafe, win.sqlite.S
     out
 }
 
-priv fn bonuses(db: win.sqlite.Db) -> Vec<Bonus> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn bonuses(db: sqlite.Db) -> Vec<Bonus> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<Bonus> = []
     db.query("SELECT event, choice, identity, value FROM bonus ORDER BY event, choice, identity", []) { mut row =>
         out.push(Bonus {
@@ -216,8 +216,8 @@ priv fn bonuses(db: win.sqlite.Db) -> Vec<Bonus> needs { std.Unsafe, win.sqlite.
     out
 }
 
-priv fn events(db: win.sqlite.Db) -> Vec<guide.data.Event>
-    needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError, guide.data.LoadError }
+priv fn events(db: sqlite.Db) -> Vec<guide.data.Event>
+    needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError, guide.data.LoadError }
 {
     let out: Vec<guide.data.Event> = []
     db.query("SELECT name, packs, first_line FROM event ORDER BY id", []) { mut row =>
@@ -248,17 +248,17 @@ priv fn events(db: win.sqlite.Db) -> Vec<guide.data.Event>
 
 // ── 공략 ────────────────────────────────────────────────────────────────
 
-priv fn notes(db: win.sqlite.Db, n: i64) -> Vec<str> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn notes(db: sqlite.Db, n: i64) -> Vec<str> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<str> = []
-    db.query("SELECT text FROM guide_note WHERE guide = ? ORDER BY rowid", [win.sqlite.Value.Int(n)]) { mut row =>
+    db.query("SELECT text FROM guide_note WHERE guide = ? ORDER BY rowid", [sqlite.Value.Int(n)]) { mut row =>
         out.push(text(row, 0)?)
     }?
     out
 }
 
-priv fn members(db: win.sqlite.Db, n: i64) -> Vec<guide.data.Member> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn members(db: sqlite.Db, n: i64) -> Vec<guide.data.Member> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<guide.data.Member> = []
-    db.query("SELECT identity, skill, bench, core FROM guide_member WHERE guide = ? ORDER BY rowid", [win.sqlite.Value.Int(n)]) { mut row =>
+    db.query("SELECT identity, skill, bench, core FROM guide_member WHERE guide = ? ORDER BY rowid", [sqlite.Value.Int(n)]) { mut row =>
         out.push(guide.data.Member {
             identity: id(row, 0)?,
             skill: text(row, 1)?,
@@ -269,17 +269,17 @@ priv fn members(db: win.sqlite.Db, n: i64) -> Vec<guide.data.Member> needs { std
     out
 }
 
-priv fn plans(db: win.sqlite.Db, n: i64) -> Vec<guide.data.Plan> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn plans(db: sqlite.Db, n: i64) -> Vec<guide.data.Plan> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<guide.data.Plan> = []
-    db.query("SELECT name, observe, why FROM guide_plan WHERE guide = ? ORDER BY rowid", [win.sqlite.Value.Int(n)]) { mut row =>
+    db.query("SELECT name, observe, why FROM guide_plan WHERE guide = ? ORDER BY rowid", [sqlite.Value.Int(n)]) { mut row =>
         out.push(guide.data.Plan { name: text(row, 0)?, observe: ids(row, 1)?, why: text(row, 2)? })
     }?
     out
 }
 
-priv fn stops(db: win.sqlite.Db, n: i64) -> Vec<guide.data.Stop> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn stops(db: sqlite.Db, n: i64) -> Vec<guide.data.Stop> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<guide.data.Stop> = []
-    db.query("SELECT floors, best, pack, any, spare, plan, gifts, why, need FROM guide_stop WHERE guide = ? ORDER BY rowid", [win.sqlite.Value.Int(n)]) { mut row =>
+    db.query("SELECT floors, best, pack, any, spare, plan, gifts, why, need FROM guide_stop WHERE guide = ? ORDER BY rowid", [sqlite.Value.Int(n)]) { mut row =>
         let pack: Option<u16> = .None
         if !row.is_null(2) { pack = .Some(id(row, 2)?) }
         out.push(guide.data.Stop {
@@ -297,50 +297,50 @@ priv fn stops(db: win.sqlite.Db, n: i64) -> Vec<guide.data.Stop> needs { std.Uns
     out
 }
 
-priv fn avoid_packs(db: win.sqlite.Db, n: i64) -> Vec<guide.data.AvoidPack> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn avoid_packs(db: sqlite.Db, n: i64) -> Vec<guide.data.AvoidPack> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<guide.data.AvoidPack> = []
-    db.query("SELECT pack, floors, why FROM guide_avoid_pack WHERE guide = ? ORDER BY rowid", [win.sqlite.Value.Int(n)]) { mut row =>
+    db.query("SELECT pack, floors, why FROM guide_avoid_pack WHERE guide = ? ORDER BY rowid", [sqlite.Value.Int(n)]) { mut row =>
         out.push(guide.data.AvoidPack { pack: id(row, 0)?, floors: floors(row, 1)?, why: text(row, 2)? })
     }?
     out
 }
 
-priv fn wants(db: win.sqlite.Db, n: i64) -> Vec<guide.data.Want> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn wants(db: sqlite.Db, n: i64) -> Vec<guide.data.Want> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<guide.data.Want> = []
-    db.query("SELECT gift, must, why FROM guide_want WHERE guide = ? ORDER BY rowid", [win.sqlite.Value.Int(n)]) { mut row =>
+    db.query("SELECT gift, must, why FROM guide_want WHERE guide = ? ORDER BY rowid", [sqlite.Value.Int(n)]) { mut row =>
         out.push(guide.data.Want { gift: id(row, 0)?, must: yes(row, 1)?, why: text(row, 2)? })
     }?
     out
 }
 
-priv fn crafts(db: win.sqlite.Db, n: i64, avoid: i64) -> Vec<guide.data.Craft> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn crafts(db: sqlite.Db, n: i64, avoid: i64) -> Vec<guide.data.Craft> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<guide.data.Craft> = []
     db.query(
         "SELECT gift, must, plan, why FROM guide_craft WHERE guide = ? AND avoid = ? ORDER BY rowid",
-        [win.sqlite.Value.Int(n), win.sqlite.Value.Int(avoid)],
+        [sqlite.Value.Int(n), sqlite.Value.Int(avoid)],
     ) { mut row =>
         out.push(guide.data.Craft { to: id(row, 0)?, must: yes(row, 1)?, plan: maybe_small(row, 2)?, why: text(row, 3)? })
     }?
     out
 }
 
-priv fn avoid_gifts(db: win.sqlite.Db, n: i64) -> Vec<(u16, str)> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn avoid_gifts(db: sqlite.Db, n: i64) -> Vec<(u16, str)> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<(u16, str)> = []
-    db.query("SELECT gift, why FROM guide_avoid_gift WHERE guide = ? ORDER BY rowid", [win.sqlite.Value.Int(n)]) { mut row =>
+    db.query("SELECT gift, why FROM guide_avoid_gift WHERE guide = ? ORDER BY rowid", [sqlite.Value.Int(n)]) { mut row =>
         out.push((id(row, 0)?, text(row, 1)?))
     }?
     out
 }
 
-priv fn answers(db: win.sqlite.Db, n: i64) -> Vec<guide.data.Answer> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn answers(db: sqlite.Db, n: i64) -> Vec<guide.data.Answer> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<guide.data.Answer> = []
-    db.query("SELECT event, step, choice, why FROM guide_answer WHERE guide = ? ORDER BY rowid", [win.sqlite.Value.Int(n)]) { mut row =>
+    db.query("SELECT event, step, choice, why FROM guide_answer WHERE guide = ? ORDER BY rowid", [sqlite.Value.Int(n)]) { mut row =>
         out.push(guide.data.Answer { event: id(row, 0)?, step: small(row, 1)?, choice: id(row, 2)?, why: text(row, 3)? })
     }?
     out
 }
 
-priv fn guides(db: win.sqlite.Db) -> Vec<guide.data.Guide> needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError } {
+priv fn guides(db: sqlite.Db) -> Vec<guide.data.Guide> needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError } {
     let out: Vec<guide.data.Guide> = []
     db.query("SELECT deck, level, keywords, start_keyword, start_gifts, fuse_all, buy_all, crowd, crowd_count FROM guide ORDER BY id", []) { mut row =>
         // 둘 다 있을 때만 무리가 있는 덱이다.
@@ -383,8 +383,8 @@ priv fn guides(db: win.sqlite.Db) -> Vec<guide.data.Guide> needs { std.Unsafe, w
     out
 }
 
-priv fn read(db: win.sqlite.Db, move version: str) -> guide.data.Data
-    needs { std.Unsafe, win.sqlite.Sqlite } fails { win.sqlite.SqlError, guide.data.LoadError }
+priv fn read(db: sqlite.Db, move version: str) -> guide.data.Data
+    needs { std.Unsafe, sqlite.Sqlite } fails { sqlite.SqlError, guide.data.LoadError }
 {
     let found = false
     let format: i64 = 0
@@ -396,7 +396,7 @@ priv fn read(db: win.sqlite.Db, move version: str) -> guide.data.Data
         kept = text(row, 2)?
         found = true
     }?
-    if !found { fail win.sqlite.SqlError { code: 101, why: "Query returned no rows" } }
+    if !found { fail sqlite.SqlError { code: 101, why: "Query returned no rows" } }
     if format > guide.data.FORMAT.to_i64() { fail guide.data.LoadError.Newer }
     let data = guide.data.Data {
         version: move version,

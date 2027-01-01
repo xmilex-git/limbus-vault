@@ -55,7 +55,7 @@ fn create_home(last: Option<vision.frame.Area>, cell: u64) -> u64 needs { std.Un
 }
 
 /// 창 뒤의 화면을 뜬다. 바뀐 것이 없으면 거짓.
-fn Home.look(mut h: Home) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn Home.look(mut h: Home) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
     let .Some(area) = win.window.client_area(h.hwnd) else { return false }
     if h.exposed {
         let _ = try win.layered.hide_from_capture(h.hwnd)
@@ -90,7 +90,7 @@ fn Home.redraw(mut h: Home) needs { std.Unsafe, win.sys.Win, win.com.Com } {
 }
 
 /// 유리 위에 글과 단추를 얹어 창에 올린다.
-fn Home.show(mut h: Home) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn Home.show(mut h: Home) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
     let .Some(area) = win.window.client_area(h.hwnd) else { return }
     let .Some(layer) = h.layer else { return }
     // 그리는 사이에 크기가 바뀌었으면 곧 새 크기로 다시 그린다.
@@ -128,7 +128,7 @@ fn Home.drop_boards(mut h: Home) needs { std.Unsafe, win.sys.Win, win.com.Com } 
     h.lens = .None
 }
 
-fn App.open_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.open_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
     if a.home.hwnd != 0 {
         let _ = win.sys.Win.show_window(a.home.hwnd, win.sys.SW_RESTORE)
         let _ = win.sys.Win.set_foreground_window(a.home.hwnd)
@@ -156,7 +156,7 @@ fn App.pin_home(a: App) needs { std.Unsafe, win.sys.Win, win.com.Com } {
 }
 
 /// 본 창의 자리와 크기를 적어 둔다. 프로그램이 갑자기 꺼져도 남게 때때로 부른다.
-fn App.remember_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.remember_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
     let hwnd = a.home.hwnd
     // 최소화한 창은 화면 밖에 있는 것으로 나온다.
     if hwnd == 0 || win.sys.Win.is_iconic(hwnd) != 0 { return }
@@ -166,7 +166,7 @@ fn App.remember_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, w
     if a.state.settings.window != now { a.state.change_settings { mut s => s.window = now } }
 }
 
-fn App.close_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.close_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
     a.remember_home()
     if a.home.hwnd != 0 {
         a.home.drop_boards()
@@ -187,7 +187,7 @@ fn App.close_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, win.
     if a.game.is_none() { a.drop_painter() }
 }
 
-fn App.paint_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.paint_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
     let hwnd = a.home.hwnd
     if hwnd == 0 { return }
     a.home.dirty = false
@@ -237,7 +237,7 @@ fn App.paint_home(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, win.
     a.home.show()
 }
 
-fn App.draw_home(mut a: App, mut pen: win.paint.Painter, size: (f32, f32), s: f32) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.draw_home(mut a: App, mut pen: win.paint.Painter, size: (f32, f32), s: f32) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
     let .Some(layer) = a.home.layer else { return }
     if (try pen.begin(layer, s)) is .Err(_) { return }
     let ui = app.ui.Ui.new(move pen, a.state.supply.source, a.home.mouse)
@@ -253,7 +253,7 @@ fn App.draw_home(mut a: App, mut pen: win.paint.Painter, size: (f32, f32), s: f3
 }
 
 /// 창 뒤를 다시 본다. `moved`면 바로, 아니면 타이머가 부른 것이다.
-fn App.refresh_home(mut a: App, moved: bool) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.refresh_home(mut a: App, moved: bool) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
     let hwnd = a.home.hwnd
     if hwnd == 0 || a.home.solid || a.home.lens.is_none() { return }
     let still = a.options.visible || a.state.settings.capture
@@ -282,7 +282,7 @@ fn App.refresh_home(mut a: App, moved: bool) needs { std.Unsafe, win.sys.Win, wi
 }
 
 /// 본 창의 마우스와 글쇠. 처리했으면 참.
-fn App.home_input(mut a: App, message: u32, wparam: u64, lparam: i64) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.home_input(mut a: App, message: u32, wparam: u64, lparam: i64) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
     let hwnd = a.home.hwnd
     if hwnd == 0 { return false }
     if message == win.sys.WM_KEYDOWN || message == win.sys.WM_SYSKEYDOWN { return a.home_key(wparam.to_u16().to_i32()) }
@@ -320,7 +320,7 @@ fn App.home_input(mut a: App, message: u32, wparam: u64, lparam: i64) -> bool ne
 
 fn is_down(key: i32) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } { win.sys.Win.get_key_state(key) < 0 }
 
-fn App.home_key(mut a: App, key: i32) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.home_key(mut a: App, key: i32) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
     if a.state.capturing {
         if key != win.sys.VK_ESCAPE {
             let mods: u32 = 0
@@ -385,12 +385,12 @@ pub fn on_front(_hook: u64, _event: u32, _hwnd: u64, _object: i32, _child: i32, 
 
 @c_fn("mephistopheles_main")
 pub fn main_window(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.SystemFs } {
         on_main(hwnd, message, wparam, lparam)
     }
 }
 
-fn on_main(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn on_main(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
     if message == WM_TRAY {
         // 메뉴가 떠 있는 동안 다른 메시지도 돌아야 해서 앱을 꺼내지 않고 띄운다.
         if app.tray.clicked(hwnd, lparam) is .Some(act) {
@@ -439,12 +439,12 @@ fn on_main(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { std
 
 @c_fn("mephistopheles_overlay")
 pub fn overlay_window(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.SystemFs } {
         on_overlay(hwnd, message, wparam, lparam)
     }
 }
 
-fn on_overlay(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn on_overlay(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
     // 눌러도 게임이 앞에 남는다.
     if message == win.sys.WM_MOUSEACTIVATE { return win.sys.MA_NOACTIVATE }
     let mouse = message == win.sys.WM_MOUSEMOVE || message == win.sys.WM_LBUTTONDOWN
@@ -461,12 +461,12 @@ fn on_overlay(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { 
 
 @c_fn("mephistopheles_home")
 pub fn home_window(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.SystemFs } {
         on_home(hwnd, message, wparam, lparam)
     }
 }
 
-fn on_home(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn on_home(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
     // 테두리와 제목 표시줄이 없다. 창 전체가 우리 그림이다.
     if (message == win.sys.WM_NCCALCSIZE && wparam != 0) || message == win.sys.WM_NCPAINT { return 0 }
     // -1이면 Windows가 켜지고 꺼진 제목 표시줄을 그리지 않는다.

@@ -1,0 +1,52 @@
+/// 기프트 아이콘 묶음. 앞에는 비교용 특징, 뒤에는 화면에 그릴 작은 PNG.
+///
+///     "GDIC" | 개수 u32 | 개수 × (특징 SIDE*SIDE*4바이트 RGBA) | (개수+1) × PNG 시작 위치 u32 | PNG들
+///
+/// 순서는 `gifts.tsv`와 같다. 숫자는 모두 리틀 엔디언.
+namespace packer.icons
+
+priv const SIDE: u32 = 16
+priv const THUMB: u32 = 48
+
+/// 그림 파일을 푼다. 실패하면 까닭을 적는다.
+pub fn load(path: str, name: str, mut problems: packer.Problems) -> Option<image.Image> needs { std.sys.Fs } {
+    try {
+        let bytes = std.sys.Fs.read(path)?
+        .Some(image.decode(bytes, image.Caps.default())?)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            problems.add("그림 읽기 실패: $name ($kind)")
+            .None
+        }
+        e => {
+            problems.add("그림 읽기 실패: $name ($e)")
+            .None
+        }
+    }
+}
+
+pub fn build(folder: str, gifts: [guide.data.Gift], mut problems: packer.Problems) -> Vec<u8> needs { std.sys.Fs } {
+    let features: Vec<u8> = []
+    let pngs: Vec<u8> = []
+    let starts: Vec<u64> = []
+    for g in gifts {
+        starts.push(pngs.len())
+        let file = "${g.name}.webp"
+        let .Some(icon) = load(std.path.join(folder, file), file, mut problems) else { continue }
+        try {
+            // 투명한 점의 색은 섞이지 않는다. 투명도는 비교할 때 그 점을 얼마나 믿을지로 쓴다.
+            features.push_bytes(image.resample(icon, SIDE, SIDE, .Bilinear)?.pixels)
+            pngs.push_bytes(image.png_encode(image.resample(icon, THUMB, THUMB, .Bilinear)?)?)
+        } catch {
+            e => problems.add("아이콘 줄이기 실패: $file ($e)")
+        }
+    }
+    starts.push(pngs.len())
+    let out = std.bytes.Bytes.new()
+    out.push_str("GDIC")
+    out.push_u32_le(gifts.len().to_u32())
+    out.push_bytes(features)
+    for at in starts { out.push_u32_le(at.to_u32()) }
+    out.push_bytes(pngs)
+    std.bytes.Bytes.into_vec(move out)
+}

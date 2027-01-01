@@ -2,24 +2,26 @@
 Package {
     name: "mephistopheles"
     version: "0.2.0"
-    toolchain: "0.0.28"
-    entry: "app.main.main"
+    src: "."
+    entry: "mephistopheles.main"
     windows: Windows {
         icon: "icon.ico"
         product: "메피스토펠레스"
         description: "메피스토펠레스"
         copyright: "MIT"
     }
-    deps: [Dep { name: "md", source: .Blood }]
+    deps: [
+        Dep { name: "app", allow_ffi: true }
+        Dep { name: "guide", allow_ffi: true }
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "vision" }
+        Dep { name: "win", allow_ffi: true }
+    ]
     ffi: Ffi {
         symbols: ["*", "@indirect"]
         windows: Link {
-            libs: [
-                "user32", "gdi32", "dwmapi", "shell32", "ole32", "d2d1", "dwrite", "d3d11", "dxgi",
-                "windowscodecs", "winhttp", "windowsapp", "winsqlite3",
-                // C 런타임을 exe 안에 넣는다. Visual C++ 재배포 패키지가 없는 PC에서도 켜진다.
-                "libcmt", "libvcruntime", "libucrt",
-            ]
+            // C 런타임을 exe 안에 넣는다. Visual C++ 재배포 패키지가 없는 PC에서도 켜진다.
+            libs: ["libcmt", "libvcruntime", "libucrt"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }

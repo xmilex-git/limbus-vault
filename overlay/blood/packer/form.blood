@@ -1,0 +1,101 @@
+/// 앱용 공략 파일(TOML)의 칸을 읽는다. 빠진 칸, 모르는 칸, 모양이 다른 칸을 모두 적는다.
+namespace packer.form
+
+pub struct Form {
+    pub file: str
+    pub wrong: Vec<str> = []
+}
+
+pub fn Form.bad(mut f: Form, what: str) { f.wrong.push("공략 「${f.file}」: $what") }
+
+/// 여기 없는 칸이 있으면 틀린 것이다. 오타로 칸이 조용히 무시되지 않게 한다.
+pub fn Form.only(mut f: Form, t: toml.Value, where: str, known: [str]) {
+    let .Table(entries) = t else { return }
+    for e in entries {
+        let found = false
+        for k in known {
+            if k == e.key { found = true }
+        }
+        if !found { f.bad("$where에 모르는 칸 `${e.key}`") }
+    }
+}
+
+pub fn Form.need(mut f: Form, t: toml.Value, where: str, keys: [str]) {
+    for k in keys {
+        if t.get(k).is_none() { f.bad("$where에 `$k` 칸 없음") }
+    }
+}
+
+pub fn Form.text(mut f: Form, t: toml.Value, key: str) -> str {
+    match t.get(key) {
+        .None => "",
+        .Some(.Str(v)) => v,
+        .Some(_) => {
+            f.bad("`$key`는 글이어야 함")
+            ""
+        }
+    }
+}
+
+pub fn Form.flag(mut f: Form, t: toml.Value, key: str) -> bool {
+    match t.get(key) {
+        .None => false,
+        .Some(.Bool(v)) => v,
+        .Some(_) => {
+            f.bad("`$key`는 true나 false여야 함")
+            false
+        }
+    }
+}
+
+pub fn Form.number(mut f: Form, t: toml.Value, key: str) -> u8 {
+    match t.get(key) {
+        .None => 0,
+        .Some(v) => f.small(v, key),
+    }
+}
+
+priv fn Form.small(mut f: Form, v: toml.Value, key: str) -> u8 {
+    if v is .Int(n) {
+        if n >= 0 && n <= 255 { return n.to_u8() }
+    }
+    f.bad("`$key`는 0~255의 수여야 함")
+    0
+}
+
+pub fn Form.numbers(mut f: Form, t: toml.Value, key: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for v in f.items(t, key) { out.push(f.small(v, key)) }
+    out
+}
+
+pub fn Form.texts(mut f: Form, t: toml.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in f.items(t, key) {
+        if v is .Str(s) { out.push(s.clone()) } else { f.bad("`$key`에는 글만 들어감") }
+    }
+    out
+}
+
+/// `[[key]]`로 적은 표들.
+pub fn Form.tables(mut f: Form, t: toml.Value, key: str) -> Vec<toml.Value> {
+    let out = f.items(t, key)
+    for v in out {
+        if !(v is .Table(_)) {
+            f.bad("`$key`는 [[$key]]로 적어야 함")
+            return []
+        }
+    }
+    out
+}
+
+priv fn Form.items(mut f: Form, t: toml.Value, key: str) -> Vec<toml.Value> {
+    match t.get(key) {
+        .None => [],
+        .Some(.Array(items)) => items,
+        .Some(_) => {
+            f.bad("`$key`는 목록이어야 함")
+            []
+        }
+    }
+}

@@ -1,0 +1,13 @@
+/// 모은 화면으로 앱을 시험하는 도구들. 프로그램은 `bin/`에 하나씩 있다.
+Package {
+    name: "tools"
+    src: "."
+    deps: [
+        Dep { name: "app", allow_ffi: true }
+        Dep { name: "guide", allow_ffi: true }
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "vision" }
+        Dep { name: "win", allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["*", "@indirect"] }
+}

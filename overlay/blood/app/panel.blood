@@ -116,7 +116,7 @@ priv fn keep_in(at: f32, room: i32, size: i32) -> i32 {
 }
 
 /// 그리고, 차지한 크기를 돌려준다. `size`를 모르는 첫 번째는 재기만 하는 것이다.
-pub fn paint(mut ui: app.ui.Ui, v: View, size: Option<(f32, f32)>) -> (f32, f32) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+pub fn paint(mut ui: app.ui.Ui, v: View, size: Option<(f32, f32)>) -> (f32, f32) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     match v.shape() {
         .Bar => bar(mut ui, v)
         .Tray => tray(mut ui, v)
@@ -194,7 +194,7 @@ pub fn floor_label(p: guide.progress.Progress) -> str {
     if p.floor == 0 { "시작" } else { "${p.floor}층" }
 }
 
-priv fn bar(mut ui: app.ui.Ui, v: View) -> (f32, f32) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn bar(mut ui: app.ui.Ui, v: View) -> (f32, f32) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let title: str = "공략 선택 필요"
     let under: str = "편성 화면을 열면 자동 선택. 눌러서 직접 선택"
     let gifts: Vec<u16> = []
@@ -298,7 +298,7 @@ pub fn fit_text(mut ui: app.ui.Ui, data: guide.data.Data, progress: guide.progre
 }
 
 /// 펼친 판. 차지한 높이를 돌려준다.
-priv fn open(mut ui: app.ui.Ui, v: View) -> f32 needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn open(mut ui: app.ui.Ui, v: View) -> f32 needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let area = win.paint.Rect.new(PAD, 0.0, OPEN - 2.0 * PAD, 3000.0)
     header(mut ui, v, area.cut_top(56.0))
     if v.fix is .Some(fix) {
@@ -366,7 +366,7 @@ priv fn head(mut ui: app.ui.Ui, mut area: win.paint.Rect, text: str) needs { std
 }
 
 /// 그림, 이름, 이유, 등급이 있는 한 줄. 띠와 같은 모양이다. 이름과 이유가 길면 그만큼 키가 커진다.
-priv fn line(mut ui: app.ui.Ui, mut area: win.paint.Rect, gift: Option<u16>, name: str, why: str, letter: str, color: win.paint.Color) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn line(mut ui: app.ui.Ui, mut area: win.paint.Rect, gift: Option<u16>, name: str, why: str, letter: str, color: win.paint.Color) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let icon: f32 = if gift is .Some(_) { 40.0 } else { 0.0 }
     let badge: f32 = if letter.len() == 0 { 0.0 } else { 34.0 }
     let room = area.w - 16.0 - icon - badge
@@ -394,7 +394,7 @@ priv fn line(mut ui: app.ui.Ui, mut area: win.paint.Rect, gift: Option<u16>, nam
 }
 
 /// 표시에 붙은 의견 하나를 패널에 옮긴 것.
-priv fn tip_row(mut ui: app.ui.Ui, mut area: win.paint.Rect, tip: app.marks.Tip) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn tip_row(mut ui: app.ui.Ui, mut area: win.paint.Rect, tip: app.marks.Tip) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let icon: f32 = if tip.gift is .Some(_) { 42.0 } else { 0.0 }
     let room = area.w - 16.0 - icon - 34.0
     let why = ui.pen.measure(tip.why, SMALL, room).1.min(64.0)
@@ -415,7 +415,7 @@ priv fn tip_row(mut ui: app.ui.Ui, mut area: win.paint.Rect, tip: app.marks.Tip)
     let _ = area.cut_top(5.0)
 }
 
-priv fn now(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn now(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     if v.kind is .StartKeyword | .Observe | .Formation || v.progress.floor == 0 {
         start(mut ui, a, mut area)
     }
@@ -448,7 +448,7 @@ priv fn now(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win.p
 }
 
 /// 그 층에서 갈 만한 팩들.
-priv fn stops(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win.paint.Rect, floor: u8, choosing: bool) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn stops(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win.paint.Rect, floor: u8, choosing: bool) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     // 꼭 가야 할 팩이 있으면 다른 팩은 늘어놓지 않는다.
     let must: Vec<u16> = []
     if a.quarry(floor) is .Some(q) { must = q.packs.clone() }
@@ -479,7 +479,7 @@ priv fn stops(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win
 }
 
 /// 11층부터는 가면 안 되는 팩도 알려 준다. 15층은 갈 팩 말고는 전부다.
-priv fn shunned(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect, floor: u8) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn shunned(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect, floor: u8) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     if floor == 15 {
         line(mut ui, mut area, .None, "나머지 팩 전부 피하기", "15층은 너무 어려움. 안 뜨면 새로고침", "✕", RED)
         return
@@ -493,7 +493,7 @@ priv fn shunned(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.
 }
 
 /// 지금 있는 팩에서만 나오는 것 중 아직 못 얻은 것과 얻는 길.
-priv fn here(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn here(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     if v.kind is .Packs | .PackObserve | .Formation { return }
     let .Some(pack) = a.here() else { return }
     let left = a.local_goals()
@@ -508,7 +508,7 @@ priv fn here(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win.
 }
 
 /// 11층부터 층에 들어갈 때 고르는 제약. 합에 덜 불리한 것부터.
-priv fn limits(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win.paint.Rect, next: u8) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn limits(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: win.paint.Rect, next: u8) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     // 제약을 고르는 화면은 아직 모른다. 막 들어온 층의 것을 보여 준다.
     let floor: u8 = next
     if v.kind is .Other {
@@ -529,7 +529,7 @@ priv fn limits(mut ui: app.ui.Ui, v: View, a: guide.advise.Advisor, mut area: wi
     }
 }
 
-priv fn start(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn start(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let plans = a.guide.plans.len()
     if plans > 1 {
         head(mut ui, mut area, "관측 세트")
@@ -555,7 +555,7 @@ priv fn start(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Re
 }
 
 /// 이름이 붙은 기프트 그림 줄.
-priv fn icons(mut ui: app.ui.Ui, mut area: win.paint.Rect, a: guide.advise.Advisor, gifts: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn icons(mut ui: app.ui.Ui, mut area: win.paint.Rect, a: guide.advise.Advisor, gifts: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     for g in gifts {
         let row = area.cut_top(30.0)
         ui.gift(row.cut_left(28.0).inset(1.0), g, false)
@@ -565,7 +565,7 @@ priv fn icons(mut ui: app.ui.Ui, mut area: win.paint.Rect, a: guide.advise.Advis
     let _ = area.cut_top(6.0)
 }
 
-priv fn gift_tab(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn gift_tab(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let must: Vec<u16> = []
     for w in a.guide.wants {
         if w.must { must.push(w.gift) }
@@ -612,7 +612,7 @@ priv fn gift_tab(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint
 }
 
 /// 제목과 얻은 수, 그 밑의 그림 표. 많아도 27개까지만 보인다.
-priv fn gift_group(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect, label: str, list: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn gift_group(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect, label: str, list: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let count = list.len()
     if count == 0 { return }
     let have: u64 = 0
@@ -624,7 +624,7 @@ priv fn gift_group(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.pai
 }
 
 /// 눌러서 얻음을 바꾸는 그림 표.
-pub fn gift_grid(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect, list: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+pub fn gift_grid(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect, list: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let per = ((area.w + 4.0) / 38.0).floor().max(1.0)
     let cell = (area.w + 4.0) / per
     let row: win.paint.Rect = area
@@ -646,7 +646,7 @@ pub fn gift_grid(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint
     let _ = area.cut_top(4.0)
 }
 
-priv fn crafts(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn crafts(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     head(mut ui, mut area, "덱 키워드 4단계 합성")
     let row = area.cut_top(28.0)
     let w = (row.w - 6.0) / 2.0
@@ -701,7 +701,7 @@ priv fn is_listed(a: guide.advise.Advisor, list: [(u64, Vec<u16>)], id: u16) -> 
 }
 
 /// 고칠 것 한 줄. 이름은 두 줄이 될 만큼 긴 것도 있어 한 줄에 하나씩 놓는다.
-priv fn mend_row(mut ui: app.ui.Ui, mut area: win.paint.Rect, data: guide.data.Data, what: vision.screen.What, act: app.ui.Act) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn mend_row(mut ui: app.ui.Ui, mut area: win.paint.Rect, data: guide.data.Data, what: vision.screen.What, act: app.ui.Act) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let whole = area.cut_top(32.0)
     let over = ui.touch(whole, act)
     ui.pen.fill(whole, 9.0, .Flat(WHITE.fade(if over { 0.14 } else { 0.05 })))
@@ -716,7 +716,7 @@ priv fn mend_row(mut ui: app.ui.Ui, mut area: win.paint.Rect, data: guide.data.D
 }
 
 /// 잘못 읽은 칸을 고르고, 맞는 답을 고른다.
-priv fn mend(mut ui: app.ui.Ui, v: View, fix: app.state.Fix, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn mend(mut ui: app.ui.Ui, v: View, fix: app.state.Fix, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let last: str = "화면 전체가 틀림"
     if fix.wrong is .Some(at) && at < fix.screen.items.len() {
         let item = fix.screen.items[at]
@@ -741,7 +741,7 @@ priv fn mend(mut ui: app.ui.Ui, v: View, fix: app.state.Fix, mut area: win.paint
     ui.text(area.cut_top(18.0), "그 부분 그림과 답은 이 PC에만 저장함", SMALL, DIM)
 }
 
-priv fn choose(mut ui: app.ui.Ui, v: View, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn choose(mut ui: app.ui.Ui, v: View, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     if v.progress.lineup.is_empty() {
         head(mut ui, mut area, "편성 화면을 열면 맞는 공략을 자동 선택함")
         for id in 0..v.data.guides.len() {
@@ -760,7 +760,7 @@ priv fn choose(mut ui: app.ui.Ui, v: View, mut area: win.paint.Rect) needs { std
 }
 
 /// 누르면 그 공략을 고르는 한 줄.
-priv fn choice_row(mut ui: app.ui.Ui, mut area: win.paint.Rect, id: u64, deck: str, under: str, letter: str, color: win.paint.Color) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn choice_row(mut ui: app.ui.Ui, mut area: win.paint.Rect, id: u64, deck: str, under: str, letter: str, color: win.paint.Color) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let top = area.y
     line(mut ui, mut area, .None, deck, under, letter, color)
     let r = win.paint.Rect.new(area.x, top, area.w, area.y - top - 5.0)

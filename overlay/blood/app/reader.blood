@@ -69,7 +69,7 @@ priv enum Spot {
     Web(u16)
 }
 
-pub fn Reader.open(s: app.state.State, which: u64) -> Reader needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } {
+pub fn Reader.open(s: app.state.State, which: u64) -> Reader needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } {
     let g: view guide.data.Guide = s.data().guides[which]
     let shelf: Option<guide.shelf.Shelf> = try {
         .Some(app.supply.shelf(s.saved(), s.data(), s.supply.source)?)
@@ -138,7 +138,7 @@ priv fn settle(mut r: Reader, mut pen: win.paint.Painter, data: guide.data.Data,
     true
 }
 
-pub fn Reader.paint(mut r: Reader, mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+pub fn Reader.paint(mut r: Reader, mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     if !settle(mut r, mut ui.pen, s.data(), area.w) {
         ui.para(mut area, "공략 글 없음. 설정에서 '다시 확인' 필요.", app.ui.BODY, app.ui.DIM)
         return
@@ -174,7 +174,7 @@ pub fn Reader.paint(mut r: Reader, mut ui: app.ui.Ui, s: app.state.State, mut ar
     }
 }
 
-priv fn explain(mut ui: app.ui.Ui, s: app.state.State, which: u64, gift: u16, at: win.paint.Rect, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn explain(mut ui: app.ui.Ui, s: app.state.State, which: u64, gift: u16, at: win.paint.Rect, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let advisor = guide.advise.Advisor { data: s.data(), guide: s.data().guides[which], progress: s.progress }
     app.card.float_gift(mut ui, s.data(), .Some(advisor), gift, at, room)
 }
@@ -188,7 +188,7 @@ priv fn draw(
     y: f32,
     room: win.paint.Rect,
     mut seen: Vec<u32>,
-) -> Option<(win.paint.Rect, Spot)> needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+) -> Option<(win.paint.Rect, Spot)> needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     contents(mut ui, sheet, x, y)
     let over: Option<(win.paint.Rect, Spot)> = .None
     for t in sheet.things {
@@ -308,7 +308,7 @@ priv fn contents(mut ui: app.ui.Ui, sheet: Sheet, x: f32, y: f32) needs { std.Un
 }
 
 /// 그리고, 설명을 띄워야 하면 참.
-priv fn paint_spot(mut ui: app.ui.Ui, spot: Spot, at: win.paint.Rect, shelf: guide.shelf.Shelf) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn paint_spot(mut ui: app.ui.Ui, spot: Spot, at: win.paint.Rect, shelf: guide.shelf.Shelf) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     match spot {
         .Icon(g) => {
             ui.gift(at, g, false)

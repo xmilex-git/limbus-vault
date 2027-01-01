@@ -1,0 +1,13 @@
+/// 공략 데이터와 추천 규칙. 운영 체제를 가리지 않는다.
+Package {
+    name: "guide"
+    src: "."
+    caps: []
+    test_caps: [.Fs, .Env]
+    deps: [
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "md", source: .Blood }
+    ]
+    // `sqlite`의 줄을 읽는 동안 C가 준 자리를 본다.
+    ffi: Ffi {}
+}

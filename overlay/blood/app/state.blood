@@ -79,7 +79,7 @@ pub struct State {
     pub new_version: Option<str>
 }
 
-pub fn State.new(move store: guide.store.Store, move supply: app.supply.Supply) -> State needs { std.Unsafe, win.sqlite.Sqlite } {
+pub fn State.new(move store: guide.store.Store, move supply: app.supply.Supply) -> State needs { std.Unsafe, sqlite.Sqlite } {
     let progress = guide.progress.Progress.from_text(document(store, PROGRESS), supply.data)
     let settings = app.settings.Settings.from_text(document(store, SETTINGS))
     let fits = guide.advise.suggest(supply.data, progress.lineup)
@@ -121,7 +121,7 @@ pub fn State.new(move store: guide.store.Store, move supply: app.supply.Supply) 
 }
 
 /// 저장해 둔 글. 없거나 못 읽으면 빈 글.
-priv fn document(store: guide.store.Store, name: str) -> str needs { std.Unsafe, win.sqlite.Sqlite } {
+priv fn document(store: guide.store.Store, name: str) -> str needs { std.Unsafe, sqlite.Sqlite } {
     let found: Option<str> = store.load(name) catch {
         guide.store.StoreError { .. } => .None,
     }
@@ -176,13 +176,13 @@ pub fn State.view(s: State) -> app.panel.View from { s } {
 pub fn State.saved(s: State) -> view guide.store.Store { s.store }
 
 /// 저장소를 닫는다. 앱이 끝날 때 부른다.
-pub fn State.shut(move s: State) needs { std.Unsafe, win.sqlite.Sqlite } {
+pub fn State.shut(move s: State) needs { std.Unsafe, sqlite.Sqlite } {
     let State { store, .. } = move s
     guide.store.Store.close(move store)
 }
 
 /// 받은 데이터를 남긴다.
-pub fn State.keep_data(mut s: State, got: app.supply.Received) needs { std.Unsafe, win.sqlite.Sqlite } fails { guide.store.StoreError } {
+pub fn State.keep_data(mut s: State, got: app.supply.Received) needs { std.Unsafe, sqlite.Sqlite } fails { guide.store.StoreError } {
     app.supply.keep(mut s.store, got)?
 }
 
@@ -191,7 +191,7 @@ pub fn State.say(mut s: State, text: str) {
 }
 
 /// 문서 하나를 저장하고, 됐는지 돌려준다.
-priv fn save(mut store: guide.store.Store, name: str, text: str) -> bool needs { std.Unsafe, win.sqlite.Sqlite } {
+priv fn save(mut store: guide.store.Store, name: str, text: str) -> bool needs { std.Unsafe, sqlite.Sqlite } {
     try {
         store.save(name, text)?
         true
@@ -200,14 +200,14 @@ priv fn save(mut store: guide.store.Store, name: str, text: str) -> bool needs {
     }
 }
 
-priv fn keep(mut s: State, before: guide.progress.Progress) needs { std.Unsafe, win.sqlite.Sqlite } {
+priv fn keep(mut s: State, before: guide.progress.Progress) needs { std.Unsafe, sqlite.Sqlite } {
     if s.progress != before {
         let text = s.progress.to_text(s.supply.data)
         if !save(mut s.store, PROGRESS, text) { s.say("진행 저장 실패") }
     }
 }
 
-pub fn State.change_settings(mut s: State, f: (mut app.settings.Settings) -> ()) needs { std.Unsafe, win.sqlite.Sqlite } {
+pub fn State.change_settings(mut s: State, f: (mut app.settings.Settings) -> ()) needs { std.Unsafe, sqlite.Sqlite } {
     f(mut s.settings)
     let text = s.settings.to_text()
     if !save(mut s.store, SETTINGS, text) { s.say("설정 저장 실패") }
@@ -253,7 +253,7 @@ priv fn follow(mut s: State, chosen: Option<u64>) {
 }
 
 /// 화면을 읽었다. 믿기 어려운 층이라 한 번 더 봐야 하면 참을 돌려준다.
-pub fn State.seen(mut s: State, move screen: vision.screen.Screen) -> bool needs { std.Unsafe, win.sqlite.Sqlite } {
+pub fn State.seen(mut s: State, move screen: vision.screen.Screen) -> bool needs { std.Unsafe, sqlite.Sqlite } {
     let kind = screen.kind
     if kind is .Shop {
         if !screen.swaps.is_empty() {
@@ -655,7 +655,7 @@ priv fn hits(a: vision.frame.Area, shop: bool, x: i32, y: i32) -> bool {
 
 /// 누른 것을 처리한다. 창이나 인터넷이 필요한 일은 그대로 돌려준다.
 /// `now`는 `2026-12-25 12:00:00` 꼴의 지금 시각이다. 잘못 읽은 것을 남길 때만 쓴다.
-pub fn State.act(mut s: State, act: app.ui.Act, now: str) -> Option<app.ui.Act> needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite } {
+pub fn State.act(mut s: State, act: app.ui.Act, now: str) -> Option<app.ui.Act> needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite } {
     let start = s.progress.clone()
     match act {
         .Choose(g) => {
@@ -777,7 +777,7 @@ priv fn count_up(n: u64) -> Vec<u16> {
 }
 
 /// 답을 이 PC에 남기고, 고친 대로 다시 추천한다.
-priv fn answer(mut s: State, right: Option<u16>, now: str) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite } {
+priv fn answer(mut s: State, right: Option<u16>, now: str) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite } {
     let held = std.mem.take(mut s.fix)
     let .Some(fix) = held else { return }
     let at: Option<u64> = .None

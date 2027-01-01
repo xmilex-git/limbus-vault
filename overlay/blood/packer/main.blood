@@ -1,0 +1,89 @@
+/// 묶는 도구의 명령줄. 저장소 안 어느 폴더에서 켜도 된다.
+///
+///     packer              `overlay/pack`을 새로 쓴다
+///     packer --check      지금 묶음이 최신인지만 본다
+///     packer --gaps [덱]  공략에서 비어 있는 칸을 보여 준다
+namespace packer
+
+pub fn main() -> u8 {
+    provide { std.Unsafe, sqlite.Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
+        try {
+            run(std.os.args())?
+        } catch {
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("$path: $kind")
+                1
+            }
+        }
+    }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+/// `overlay/data`가 있는 폴더를 위로 올라가며 찾는다.
+priv fn find_root() -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = "."
+    for _ in 0u64..8 {
+        if std.sys.Fs.exists(std.path.join(at, "overlay/data/gifts.tsv"))? { return .Some(at) }
+        at = std.path.join(at, "..")
+    }
+    .None
+}
+
+priv fn run(args: [str]) -> u8
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let .Some(root) = find_root()? else {
+        std.sys.Stdio.eprintln("저장소 안에서 켜야 함")
+        return 2
+    }
+    let what: str = if args.is_empty() { "" } else { args[0].clone() }
+    if !what.is_empty() && what != "--check" && what != "--gaps" {
+        std.sys.Stdio.eprintln("모르는 옵션 $what. 쓰는 법: packer [--check | --gaps [덱]]")
+        return 2
+    }
+    let problems: Problems = Problems {}
+    if what == "--gaps" {
+        let data = collect(root, mut problems)
+        if !problems.list.is_empty() { return refuse(problems) }
+        show_gaps(data, if args.len() > 1 { args[1].clone() } else { "" })?
+        return 0
+    }
+    let made = build(root, mut problems)
+    for note in problems.notes { say("알림: $note")? }
+    let .Some(pack) = made else { return refuse(problems) }
+    let out = std.path.join(root, "overlay/pack")
+    if what == "--check" {
+        for i in 0..pack.files.len() {
+            let kept: Vec<u8> = std.sys.Fs.read(std.path.join(out, pack.files[i].0)) ?? []
+            if kept != pack.files[i].1 {
+                std.sys.Stdio.eprintln("묶음이 낡음. packer를 옵션 없이 다시 돌릴 것.")
+                return 1
+            }
+        }
+        say("묶음 최신.")?
+        return 0
+    }
+    std.sys.Fs.make_dir_all(out)?
+    for i in 0..pack.files.len() {
+        std.sys.Fs.write(std.path.join(out, pack.files[i].0), pack.files[i].1)?
+        say("${pack.files[i].0} ${pack.files[i].1.len() / 1024}KB")?
+    }
+    0
+}
+
+priv fn refuse(problems: Problems) -> u8 needs { std.sys.Stdio } {
+    for p in problems.list { std.sys.Stdio.eprintln("- $p") }
+    std.sys.Stdio.eprintln("틀린 곳 ${problems.list.len()}개. 묶지 않음.")
+    1
+}
+
+priv fn show_gaps(data: guide.data.Data, deck: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for g in data.guides {
+        if !g.deck.contains(deck) { continue }
+        say("\n${g.deck} - ${g.level}")?
+        let gaps = packer.gaps.of(data, g)
+        for gap in gaps { say("- $gap")? }
+        if gaps.is_empty() { say("- 빈 곳 없음")? }
+    }
+}

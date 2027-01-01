@@ -1,0 +1,21 @@
+/// 화면 한 장에 추천을 그려 본다. 쓰는 법은 `tools/preview.blood`에 있다.
+Package {
+    name: "preview"
+    src: "."
+    entry: "preview.main"
+    deps: [
+        Dep { name: "tools", allow_ffi: true }
+        Dep { name: "app", allow_ffi: true }
+        Dep { name: "guide", allow_ffi: true }
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "vision" }
+        Dep { name: "win", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        windows: Link {
+            libs: ["libcmt", "libvcruntime", "libucrt"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

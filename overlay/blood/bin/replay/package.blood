@@ -1,0 +1,21 @@
+/// 모은 화면을 다시 읽어 정답률을 잰다. 쓰는 법은 `tools/replay.blood`에 있다.
+Package {
+    name: "replay"
+    src: "."
+    entry: "replay.main"
+    deps: [
+        Dep { name: "tools", allow_ffi: true }
+        Dep { name: "app", allow_ffi: true }
+        Dep { name: "guide", allow_ffi: true }
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "vision" }
+        Dep { name: "win", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        windows: Link {
+            libs: ["libcmt", "libvcruntime", "libucrt"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

@@ -336,6 +336,9 @@ pub fn parse_within(text: str, most: u64) -> Option<u64> {
     if n > most { .None } else { .Some(n) }
 }
 
+/// 묶음의 `head` 파일. [[header]]가 읽는다.
+pub fn head_line(version: str, icons: str, notes: str) -> str { "$MAGIC\t$FORMAT\t$version\t$icons\t$notes\n" }
+
 /// 첫 줄. 이것만 봐도 새 데이터인지 안다.
 pub struct Header {
     pub format: u32

@@ -1,0 +1,28 @@
+namespace packer.tables
+
+priv fn someone(title: str, sinner: u8) -> guide.data.Identity { guide.data.Identity { title: title.clone(), sinner, skills: [] } }
+
+test "check bonuses are spread over the identities" {
+    let who = [someone("검계 살수", 0), someone("검계 살수", 1), someone("검지 대행자", 0)].to_vec()
+    let groups: Vec<Group> = [Group { name: "검계", rules: ["검계", "-우두머리"] }]
+    assert bonus("검계:7;이상:-3", groups, who)? == [(0, 4), (1, 7), (2, -3)]
+    assert (try bonus("없는 모임:1", groups, who)).is_err()
+    assert (try bonus("검계", groups, who)).is_err()
+}
+
+test "goals and coins are read" {
+    let .Some(plain) = check("분노/오만 16") else { fail std.NotFound {} }
+    assert plain.sins == [guide.data.Sin.Wrath, guide.data.Sin.Pride] && plain.need == 16 && plain.other == 32
+    let .Some(both) = check("색욕 14(18)") else { fail std.NotFound {} }
+    assert both.need == 14 && both.other == 18
+    assert check("색욕").is_none() && check("노랑 3").is_none()
+    let .Some(s) = skill("나태 6+2x3|16-1x3") else { fail std.NotFound {} }
+    assert s.coins[0] == guide.data.Coins { base: 6, coin: 2, count: 3 }
+    assert s.coins[1] == guide.data.Coins { base: 16, coin: -1, count: 3 }
+}
+
+test "the effect is one plain line" {
+    let note = "# 가\n\n## 효과 요약\n\n- **화상**을 [부여](../키워드/화상.md)해요.\n- 둘째\n"
+    assert effect(note) == "화상을 부여해요."
+    assert effect("## 효과 요약\n\n## 다음\n글") == "" && effect("없음") == ""
+}

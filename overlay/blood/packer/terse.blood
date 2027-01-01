@@ -1,0 +1,101 @@
+/// 노트의 해요체를 앱에서 쓰는 짧은 말투로 바꾼다. "부여해요." → "부여함."
+namespace packer.terse
+
+priv const FIRST: u32 = 0xAC00
+/// 받침 ㅁ.
+priv const M: u32 = 16
+priv const YO: u32 = 0xC694
+
+/// 한글 한 글자의 첫소리, 가운뎃소리, 받침 번호.
+@derive(Copy)
+priv struct Jamo {
+    first: u32
+    vowel: u32
+    last: u32
+}
+
+priv fn split(c: u32) -> Option<Jamo> {
+    if c < FIRST || c - FIRST >= 11_172 { return .None }
+    let i = c - FIRST
+    .Some(Jamo { first: i / 588, vowel: i % 588 / 28, last: i % 28 })
+}
+
+priv fn join(j: Jamo) -> u32 { FIRST + j.first * 588 + j.vowel * 28 + j.last }
+
+priv fn letters(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in text.chars() {
+        let n: u32 = c
+        out.push(n)
+    }
+    out
+}
+
+pub fn terse(text: str) -> str {
+    let all = letters(text)
+    let out: Vec<u32> = []
+    for i in 0..all.len() {
+        let ends = i + 1 == all.len() || !is_word(all[i + 1])
+        if all[i] == YO && ends && shorten(mut out) { continue }
+        out.push(all[i])
+    }
+    let made = ""
+    for c in out { made.push(std.text.from_scalar(c)) }
+    made
+}
+
+priv fn is_word(c: u32) -> bool {
+    for x in std.text.from_scalar(c).chars() { return std.text.is_alphanumeric(x) }
+    false
+}
+
+/// `out`의 끝이 `from`이면 `to`로 바꾼다.
+priv fn swap_end(mut out: Vec<u32>, from: str, to: str) -> bool {
+    let tail = letters(from)
+    if out.len() < tail.len() { return false }
+    let start = out.len() - tail.len()
+    for i in 0..tail.len() {
+        if out[start + i] != tail[i] { return false }
+    }
+    out.truncate(start)
+    for c in letters(to) { out.push(c) }
+    true
+}
+
+/// `out`은 "요" 바로 앞까지다. 풀이말이 아니면 거짓이고 그대로 둔다.
+priv fn shorten(mut out: Vec<u32>) -> bool {
+    // 규칙대로 하면 어색한 것.
+    if swap_end(mut out, "이에", "") || swap_end(mut out, "예", "") { return true }
+    if swap_end(mut out, "올라", "오름") || swap_end(mut out, "늘어", "늘어남") { return true }
+    if out.is_empty() { return false }
+    let .Some(end) = split(out[out.len() - 1]) else { return false }
+    if end.last != 0 { return false }
+    if end.first == 11 && (end.vowel == 0 || end.vowel == 4) {
+        // 없어, 맞아, 바뀌어: 어·아를 떼고 앞 글자에 붙인다.
+        if out.len() < 2 { return false }
+        let .Some(stem) = split(out[out.len() - 2]) else { return false }
+        out.truncate(out.len() - 1)
+        if stem.last == 0 {
+            out[out.len() - 1] = join(Jamo { last: M, ..stem })
+        } else {
+            // 음
+            out.push(join(Jamo { first: 11, vowel: 18, last: M }))
+        }
+        return true
+    }
+    let vowel: u32 = match end.vowel {
+        // 해 → 함
+        1 if end.first == 18 => 0,
+        // 돼 → 됨
+        10 => 11,
+        // 져 → 짐, 줘 → 줌, 와 → 옴, 써 → 씀
+        6 => 20,
+        14 => 13,
+        9 => 8,
+        4 => 18,
+        0 => 0,
+        _ => return false,
+    }
+    out[out.len() - 1] = join(Jamo { first: end.first, vowel, last: M })
+    true
+}

@@ -1,0 +1,268 @@
+/// `overlay/guides/*.toml`을 읽어 이름을 확인하고 데이터에 넣는다.
+namespace packer.guides
+
+pub fn read(root: str, names: packer.tables.Names, mut data: guide.data.Data, mut problems: packer.Problems)
+    needs { std.sys.Fs }
+{
+    let folder = std.path.join(root, "overlay/guides")
+    let files = packer.stems(folder, ".toml")
+    if files.is_empty() { problems.add("앱용 공략 파일 없음") }
+    let notes = packer.stems(std.path.join(root, "림버스/공략"), ".md")
+    for stem in files {
+        let text: str = std.sys.Fs.read_text(std.path.join(folder, "$stem.toml")) ?? ""
+        let form = packer.form.Form { file: stem.clone() }
+        let made = one(text, names, data, mut form)
+        problems.list.append_move(move form.wrong)
+        if made is .Some(g) { data.guides.push(g) }
+        if !notes.contains(stem) { problems.add("공략 「$stem」: 같은 이름의 공략 노트 없음") }
+    }
+    for note in notes {
+        if !files.contains(note) { problems.notes.push("앱용 파일이 아직 없는 공략: $note") }
+    }
+}
+
+/// 파일 이름에 못 써서 바꿔 둔 쌍점을 읽는 글에서는 되돌린다.
+priv fn spoken(text: str) -> str { text.replace("：：", "::") }
+
+priv fn why(t: toml.Value, mut f: packer.form.Form) -> str { spoken(f.text(t, "why")) }
+
+priv fn gift(name: str, names: packer.tables.Names, mut f: packer.form.Form) -> u16 {
+    if names.gifts.lookup(name) is .Some(id) { return id }
+    f.bad("모르는 기프트 「$name」")
+    0
+}
+
+priv fn gifts(t: toml.Value, key: str, names: packer.tables.Names, mut f: packer.form.Form) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for name in f.texts(t, key) { out.push(gift(name, names, mut f)) }
+    out
+}
+
+priv fn pack(name: str, names: packer.tables.Names, mut f: packer.form.Form) -> u16 {
+    if names.packs.lookup(name) is .Some(id) { return id }
+    f.bad("모르는 테마팩 「$name」")
+    0
+}
+
+priv fn floors(t: toml.Value, mut f: packer.form.Form) -> Vec<u8> {
+    let out = f.numbers(t, "floors")
+    let odd = out.is_empty()
+    for n in out {
+        if n < 1 || n > 15 { odd = true }
+    }
+    if odd { f.bad("층이 1~15가 아님 $out") }
+    out
+}
+
+/// 관측 안의 이름을 번호로.
+priv fn plan(t: toml.Value, plans: Vec<guide.data.Plan>, mut f: packer.form.Form) -> Option<u8> {
+    let name = f.text(t, "plan")
+    if name.is_empty() { return .None }
+    for i in 0..plans.len() {
+        if plans[i].name == name { return .Some(i.to_u8()) }
+    }
+    f.bad("없는 관측 안 「$name」")
+    .None
+}
+
+/// `all`이면 참. 덱 키워드 것을 다 챙기는지, 공략에 적힌 것만 챙기는지.
+priv fn range(t: toml.Value, key: str, mut f: packer.form.Form) -> bool {
+    let word = f.text(t, key)
+    if word != "all" && word != "listed" && !word.is_empty() { f.bad("`$key`는 all이나 listed여야 함") }
+    word == "all"
+}
+
+/// 이름이 이 말로 시작하는 인격이 있는 수감자 수. 한 수감자는 한 자리뿐이다.
+priv fn sinners_with(data: guide.data.Data, start: str) -> u64 {
+    let seen: [bool; 12] = [false; 12]
+    for i in data.identities {
+        if i.title.starts_with(start) { seen[i.sinner.to_u64()] = true }
+    }
+    let count: u64 = 0
+    for s in seen {
+        if s { count += 1 }
+    }
+    count
+}
+
+priv fn crowd(t: toml.Value, data: guide.data.Data, mut f: packer.form.Form) -> Option<(str, u8)> {
+    let c = t.get("crowd")?
+    f.only(c, "crowd", ["name", "count"])
+    f.need(c, "crowd", ["name", "count"])
+    let name = f.text(c, "name")
+    let count = f.number(c, "count")
+    let known = sinners_with(data, name)
+    if name.is_empty() || count == 0 || known < count.to_u64() {
+        f.bad("「$name」 인격은 $known명인데 $count명을 찾음")
+    }
+    .Some((name, count))
+}
+
+/// `1-0-5`처럼 셋을 더해 여섯인지. 안 적었으면 괜찮다.
+priv fn whole_skill(text: str) -> bool {
+    if text.is_empty() { return true }
+    let m = guide.data.Member { identity: 0, skill: text.clone(), bench: false, core: false }
+    m.goal().is_some()
+}
+
+priv fn members(t: toml.Value, names: packer.tables.Names, mut f: packer.form.Form) -> Vec<guide.data.Member> {
+    let core = f.texts(t, "core")
+    let out: Vec<guide.data.Member> = []
+    let met: Vec<str> = []
+    for m in f.tables(t, "member") {
+        f.only(m, "member", ["name", "skill", "bench"])
+        f.need(m, "member", ["name"])
+        let name = f.text(m, "name")
+        let skill = f.text(m, "skill")
+        let bench = f.flag(m, "bench")
+        let identity: u16 = names.identities.lookup(name) ?? {
+            f.bad("모르는 인격 「$name」")
+            0
+        }
+        if !whole_skill(skill) { f.bad("스킬 구성이 여섯 개가 아님 「$skill」") }
+        out.push(guide.data.Member { identity, skill, bench, core: core.contains(name) })
+        if !bench { met.push(name) }
+    }
+    for name in core {
+        if !met.contains(name) { f.bad("핵심 인격이 편성에 없음 「$name」") }
+    }
+    out
+}
+
+priv fn stop(t: toml.Value, plans: Vec<guide.data.Plan>, names: packer.tables.Names, mut f: packer.form.Form) -> guide.data.Stop {
+    f.only(t, "pack", ["floors", "best", "names", "any", "spare", "plan", "gifts", "need", "why"])
+    f.need(t, "pack", ["floors", "best"])
+    let named = f.texts(t, "names")
+    let any = f.flag(t, "any")
+    if named.len() > 1 { f.bad("테마팩 칸에는 팩 하나만 가능") }
+    if any != named.is_empty() { f.bad("테마팩 칸은 팩 이름이나 any 중 하나여야 함") }
+    let which: Option<u16> = .None
+    if !named.is_empty() { which = .Some(pack(named[0], names, mut f)) }
+    let best = f.number(t, "best")
+    let over = floors(t, mut f)
+    if !over.contains(best) { f.bad("best $best층이 floors에 없음") }
+    let need = gifts(t, "need", names, mut f)
+    if !need.is_empty() && !any { f.bad("need는 any인 칸에만 가능") }
+    guide.data.Stop {
+        floors: over,
+        best,
+        pack: which,
+        any,
+        spare: f.flag(t, "spare"),
+        plan: plan(t, plans, mut f),
+        gifts: gifts(t, "gifts", names, mut f),
+        why: why(t, mut f),
+        need,
+    }
+}
+
+priv fn crafts(
+    t: toml.Value, key: str, plans: Vec<guide.data.Plan>, names: packer.tables.Names, mut f: packer.form.Form,
+) -> Vec<guide.data.Craft> {
+    let out: Vec<guide.data.Craft> = []
+    for c in f.tables(t, key) {
+        f.only(c, key, ["to", "must", "plan", "why"])
+        f.need(c, key, ["to"])
+        out.push(guide.data.Craft {
+            to: gift(f.text(c, "to"), names, mut f),
+            must: f.flag(c, "must"),
+            plan: plan(c, plans, mut f),
+            why: why(c, mut f),
+        })
+    }
+    out
+}
+
+/// 선택지는 앞부분만 적어도 된다. 하나로 정해지지 않으면 틀린 것이다.
+priv fn answer(t: toml.Value, names: packer.tables.Names, data: guide.data.Data, mut f: packer.form.Form) -> Option<guide.data.Answer> {
+    f.only(t, "event", ["name", "step", "pick", "why"])
+    f.need(t, "event", ["name", "step", "pick"])
+    let name = f.text(t, "name")
+    let step = f.number(t, "step")
+    let pick = f.text(t, "pick")
+    let found: Vec<u16> = []
+    let event = names.events.lookup(name)
+    if event is .Some(e) {
+        let choices: view Vec<guide.data.Choice> = data.events[e.to_u64()].choices
+        for i in 0..choices.len() {
+            if choices[i].step == step && choices[i].text.starts_with(pick) { found.push(i.to_u16()) }
+        }
+    }
+    if found.len() != 1 {
+        f.bad("이벤트 선택지 못 찾음 「$name」 $step단계 「$pick」")
+        return .None
+    }
+    .Some(guide.data.Answer { event: event ?? 0, step, choice: found[0], why: why(t, mut f) })
+}
+
+priv const KEYS: [str; 19] = [
+    "format", "deck", "level", "core", "crowd", "keywords", "fuse", "buy", "start_keyword", "start_gifts", "notes",
+    "member", "plan", "pack", "avoid_pack", "gift", "craft", "avoid", "avoid_craft",
+]
+
+/// 글이 TOML이 아니면 `None`. 칸이 틀린 것은 `f.wrong`에 적고 읽을 수 있는 데까지 읽는다.
+pub fn one(text: str, names: packer.tables.Names, data: guide.data.Data, mut f: packer.form.Form) -> Option<guide.data.Guide> {
+    let t: toml.Value = toml.parse(text) catch {
+        toml.Error { line, msg, .. } => {
+            f.bad("$line번째 줄: $msg")
+            return .None
+        }
+    }
+    let known = KEYS.to_vec()
+    known.push("event")
+    f.only(t, "공략", known)
+    f.need(t, "공략", ["format", "deck", "level", "core", "keywords", "fuse", "buy", "member", "plan", "pack"])
+    let deck = f.text(t, "deck")
+    let level = f.text(t, "level")
+    if "$deck - $level" != f.file { f.bad("파일 이름이 「덱 - 난이도」와 다름") }
+    let format = f.number(t, "format")
+    if format != 1 { f.bad("모르는 형식 $format") }
+
+    let plans: Vec<guide.data.Plan> = []
+    for p in f.tables(t, "plan") {
+        f.only(p, "plan", ["name", "observe", "why"])
+        f.need(p, "plan", ["name", "observe"])
+        plans.push(guide.data.Plan { name: f.text(p, "name"), observe: gifts(p, "observe", names, mut f), why: why(p, mut f) })
+    }
+    if plans.is_empty() { f.bad("관측 안이 하나는 있어야 함") }
+
+    let stops: Vec<guide.data.Stop> = []
+    for p in f.tables(t, "pack") { stops.push(stop(p, plans, names, mut f)) }
+    let avoid_packs: Vec<guide.data.AvoidPack> = []
+    for p in f.tables(t, "avoid_pack") {
+        f.only(p, "avoid_pack", ["name", "floors", "why"])
+        f.need(p, "avoid_pack", ["name", "floors", "why"])
+        avoid_packs.push(guide.data.AvoidPack { pack: pack(f.text(p, "name"), names, mut f), floors: floors(p, mut f), why: why(p, mut f) })
+    }
+    let wants: Vec<guide.data.Want> = []
+    for g in f.tables(t, "gift") {
+        f.only(g, "gift", ["name", "must", "why"])
+        f.need(g, "gift", ["name"])
+        wants.push(guide.data.Want { gift: gift(f.text(g, "name"), names, mut f), must: f.flag(g, "must"), why: why(g, mut f) })
+    }
+    let avoid_gifts: Vec<(u16, str)> = []
+    for a in f.tables(t, "avoid") {
+        f.only(a, "avoid", ["gifts", "why"])
+        f.need(a, "avoid", ["gifts", "why"])
+        let reason = why(a, mut f)
+        for id in gifts(a, "gifts", names, mut f) { avoid_gifts.push((id, reason.clone())) }
+    }
+    let answers: Vec<guide.data.Answer> = []
+    for e in f.tables(t, "event") {
+        if answer(e, names, data, mut f) is .Some(a) { answers.push(a) }
+    }
+    let made = guide.data.Guide {
+        keywords: f.texts(t, "keywords"),
+        start_keyword: f.text(t, "start_keyword"),
+        start_gifts: gifts(t, "start_gifts", names, mut f),
+        notes: f.texts(t, "notes").map { n => spoken(n) },
+        members: members(t, names, mut f),
+        crafts: crafts(t, "craft", plans, names, mut f),
+        avoid_crafts: crafts(t, "avoid_craft", plans, names, mut f),
+        fuse_all: range(t, "fuse", mut f),
+        buy_all: range(t, "buy", mut f),
+        crowd: crowd(t, data, mut f),
+        deck, level, plans, stops, avoid_packs, wants, avoid_gifts, answers,
+    }
+    .Some(made)
+}

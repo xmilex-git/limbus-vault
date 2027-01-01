@@ -1,0 +1,188 @@
+/// 거울 던전 화면 수집 도구.
+///
+/// 게임 창이 앞에 있을 때만, 처음 보는 화면이 떠서 멈추면 원본 크기 PNG로 저장한다.
+/// 보이지 않는 창 하나가 타이머, 단축키, 알림 아이콘의 메시지를 받는다.
+namespace collector
+
+pub const TITLE: str = "거울 던전 화면 수집"
+priv const CLASS: str = "limbus-vault-collector"
+priv const HOTKEY: i32 = 1
+priv const WM_FRONT: u32 = win.sys.WM_APP + 1
+priv const WM_TRAY: u32 = win.sys.WM_APP + 2
+priv const GWLP_USERDATA: i32 = -21
+
+/// 창에 번호를 적어 두는 함수와, Windows가 부르는 우리 함수의 주소.
+pub extern service Procs {
+    fn set_window_long_ptr(hwnd: u64, index: i32, value: i64) -> i64 = "SetWindowLongPtrW"
+    @c_symbol("collector_window") fn window_proc() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+    @c_symbol("collector_front") fn front_proc() -> std.ffi.CFn<fn(u64, u32, u64, i32, i32, u32, u32) -> ()>
+}
+
+/// 평소에는 아무것도 주지 않는다. 시험할 때만 쓴다.
+pub struct Options {
+    /// 찍을 프로그램의 실행 파일 이름.
+    pub exe: str
+    /// 저장할 폴더.
+    pub out: str
+    /// 창이 앞에 있지 않아도 찍는다. 시작할 때 창이 이미 떠 있어야 한다.
+    pub ignore_focus: bool
+}
+
+pub fn Options.parse(args: [str], home: str) -> Options {
+    // 문서나 사진 폴더는 OneDrive로 올라갈 수 있어서 쓰지 않는다.
+    let o = Options { exe: "LimbusCompany.exe", out: std.path.join(home, "limbus-captures"), ignore_focus: false }
+    let i: u64 = 0
+    while i < args.len() {
+        let value: Option<str> = if i + 1 < args.len() { .Some(args[i + 1].clone()) } else { .None }
+        if args[i] == "--ignore-focus" {
+            o.ignore_focus = true
+        } else if args[i] == "--exe" {
+            o.exe = value ?? o.exe
+            i += 1
+        } else if args[i] == "--out" {
+            o.out = value ?? o.out
+            i += 1
+        }
+        i += 1
+    }
+    o
+}
+
+pub fn main() {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, Procs, std.sys.SystemFs, std.sys.SystemEnv } {
+        try {
+            begin()?
+        } catch {
+            win.com.Failed { code, what } => tell("시작 실패.\n$what ($code)", win.sys.MB_ICONERROR),
+            std.sys.IoError { path, kind } => tell("시작 실패.\n$path: $kind", win.sys.MB_ICONERROR),
+        }
+    }
+}
+
+priv fn tell(text: str, icon: u32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let _ = win.sys.Win.message_box(0, win.sys.wide(text), win.sys.wide(TITLE), icon)
+}
+
+priv fn begin()
+    needs { std.Unsafe, win.sys.Win, win.com.Com, Procs, std.sys.Fs, std.sys.Env } fails { win.com.Failed, std.sys.IoError }
+{
+    let options = Options.parse(std.os.args(), std.sys.Env.var("USERPROFILE") ?? "")
+    let _ = win.sys.Win.set_process_dpi_awareness_context(win.sys.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    let _ = win.com.start()
+    // 끝날 때까지 쥐고 있는다. 끝나면 Windows가 치운다.
+    let _ = win.sys.Win.create_mutex(0, 1, win.sys.wide("Local\\$CLASS"))
+    if win.sys.Win.get_last_error() == win.sys.ERROR_ALREADY_EXISTS {
+        tell("이미 실행 중. 작업 표시줄 오른쪽 아이콘 확인.", win.sys.MB_ICONINFORMATION)
+        return
+    }
+    let store = collector.store.Store.create(options.out)?
+    let main = open_window()?
+    let keys = win.sys.MOD_CONTROL | win.sys.MOD_SHIFT | win.sys.MOD_NOREPEAT
+    let hotkey = win.sys.Win.register_hot_key(main, HOTKEY, keys, win.sys.VK_F9) != 0
+    let icon = collector.tray.icon(main, WM_TRAY)
+    collector.tray.show(icon, hotkey)
+    defer collector.tray.remove(icon)
+    let front = win.sys.EVENT_SYSTEM_FOREGROUND
+    let _ = win.sys.Win.set_win_event_hook(front, front, 0, Procs.front_proc().raw(), 0, 0, win.sys.WINEVENT_OUTOFCONTEXT)
+
+    let c = collector.watch.Collector.new(move options, move store, main)
+    c.refresh_focus()
+    match std.hot.try_box_new<collector.watch.Collector>(move c) {
+        .Err(back) => collector.watch.Collector.close(move back)
+        .Ok(cell) => {
+            let _ = Procs.set_window_long_ptr(main, GWLP_USERDATA, cell.to_i64())
+            let m: win.sys.Msg = std.Default.default()
+            while win.sys.Win.get_message(mut m, 0, 0, 0) > 0 { let _ = win.sys.Win.dispatch_message(m) }
+            collector.watch.Collector.close(std.hot.box_into_inner<collector.watch.Collector>(cell))
+        }
+    }
+}
+
+priv fn open_window() -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com, Procs } fails { win.com.Failed } {
+    let instance = win.sys.Win.get_module_handle(0)
+    let class = win.sys.WndClass {
+        wnd_proc: Procs.window_proc().raw(),
+        instance,
+        class_name: win.sys.keep_wide(CLASS),
+    }
+    let _ = win.sys.Win.register_class(class)
+    win.sys.Win.co_task_mem_free(class.class_name)
+    win.com.must_have(win.sys.Win.create_window_ex(
+        0, win.sys.wide(CLASS), win.sys.wide(TITLE), 0, 0, 0, 0, 0, 0, 0, instance, 0,
+    ))?
+}
+
+/// 다른 창이 앞으로 나왔다. 어느 창인지는 그때 다시 본다.
+@c_fn("collector_front")
+pub fn on_front(_hook: u64, _event: u32, _hwnd: u64, _object: i32, _child: i32, _thread: u32, _time: u32) {
+    provide { std.Unsafe, win.sys.Win, win.com.Com } {
+        let main = win.sys.Win.find_window(win.sys.wide(CLASS), 0)
+        if main != 0 { let _ = win.sys.Win.post_message(main, WM_FRONT, 0, 0) }
+    }
+}
+
+@c_fn("collector_window")
+pub fn on_message(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, std.sys.SystemFs } {
+        if message == WM_TRAY {
+            if collector.tray.wants_menu(lparam) { menu(hwnd) }
+            return 0
+        }
+        // 0xC000부터는 이름으로 등록한 메시지다. 탐색기가 다시 켜지면 아이콘을 다시 단다.
+        if message >= 0xC000 && message == win.sys.Win.register_window_message(win.sys.wide("TaskbarCreated")) {
+            collector.tray.show_quietly(collector.tray.icon(hwnd, WM_TRAY))
+            return 0
+        }
+        let ours = message == WM_FRONT || message == win.sys.WM_TIMER || message == win.sys.WM_HOTKEY
+        if !ours { return win.sys.Win.def_window_proc(hwnd, message, wparam, lparam) }
+        let saved = false
+        if borrow(hwnd) is .Some(c) {
+            if message == WM_FRONT {
+                c.refresh_focus()
+            } else if message == win.sys.WM_TIMER {
+                c.tick()
+            } else {
+                saved = c.save_now()
+            }
+            give_back(hwnd, move c)
+        }
+        if message == win.sys.WM_HOTKEY { collector.tray.beep(saved) }
+        0
+    }
+}
+
+priv fn cell_of(hwnd: u64) -> u64 needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    win.sys.Win.get_window_long_ptr(hwnd, GWLP_USERDATA).to_u64()
+}
+
+/// 창에 적어 둔 상자에서 꺼낸다. 이미 꺼내 쓰는 중이면 `None`.
+priv fn borrow(hwnd: u64) -> Option<collector.watch.Collector> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let cell = cell_of(hwnd)
+    if cell == 0 { return .None }
+    std.hot.try_box_take<collector.watch.Collector>(cell)
+}
+
+priv fn give_back(hwnd: u64, move c: collector.watch.Collector) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    std.hot.box_put<collector.watch.Collector>(cell_of(hwnd), move c)
+}
+
+/// 메뉴가 떠 있는 동안에도 수집이 돌아야 해서 상자를 비우지 않고 띄운다.
+priv fn menu(hwnd: u64) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let .Some(c) = borrow(hwnd) else { return }
+    let summary = c.store.summary()
+    let paused = c.paused
+    let folder = c.store.dir.clone()
+    give_back(hwnd, move c)
+    let .Some(picked) = collector.tray.menu(hwnd, summary, paused) else { return }
+    match picked {
+        .TogglePause => {
+            if borrow(hwnd) is .Some(again) {
+                again.paused = !again.paused
+                again.refresh_focus()
+                give_back(hwnd, move again)
+            }
+        }
+        .OpenFolder => collector.tray.open_folder(folder),
+        .Quit => win.sys.Win.post_quit_message(0),
+    }
+}

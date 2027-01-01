@@ -290,7 +290,7 @@ pub fn Ui.rim(mut ui: Ui, area: win.paint.Rect, radius: f32) needs { std.Unsafe,
 }
 
 /// 기프트 그림. `faded`면 흐리게.
-pub fn Ui.gift(mut ui: Ui, area: win.paint.Rect, id: u16, faded: bool) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+pub fn Ui.gift(mut ui: Ui, area: win.paint.Rect, id: u16, faded: bool) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     ui.pen.fill(area, area.h * 0.2, .Flat(win.paint.Color { rgb: 0x05_070B, alpha: 0.75 }))
     let key = id.to_u32()
     if !ui.pen.has_picture(key) {

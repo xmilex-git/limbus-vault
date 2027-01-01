@@ -52,18 +52,8 @@ priv struct Score {
     millis: u64 = 0
 }
 
-pub fn main() -> u8 {
-    provide {
-        std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, Kernel, std.sys.SystemFs, std.sys.SystemEnv,
-    } {
-        let args: Vec<str> = std.os.args()
-        if args.is_empty() { return 2 }
-        start(args)
-    }
-}
-
-priv fn start(args: [str]) -> u8
-    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, Kernel, std.sys.Fs, std.sys.Env }
+pub fn start(args: [str]) -> u8
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, Kernel, std.sys.Fs, std.sys.Env }
 {
     let out: std.os.Fd = try {
         std.sys.Fs.open(args[0], std.sys.OpenHow.Truncate)?
@@ -98,7 +88,7 @@ pub fn put(out: std.os.Fd, text: str) needs { std.sys.Fs } fails { std.sys.IoErr
 }
 
 priv fn run(out: std.os.Fd, args: [str])
-    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, Kernel, std.sys.Fs, std.sys.Env }
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, Kernel, std.sys.Fs, std.sys.Env }
     fails { Wrong, std.sys.IoError, win.com.Failed, app.supply.Broken, guide.data.LoadError }
 {
     if args.len() < 3 { fail Wrong { why: "사용법: replay <out.txt> <화면 폴더> <pack 폴더> [번호,번호…]" } }

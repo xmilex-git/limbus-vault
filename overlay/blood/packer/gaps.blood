@@ -1,0 +1,97 @@
+/// 묶을 수는 있지만 비어 있어서 앱이 말해 주지 못하는 칸을 찾는다. 공략을 보충할 때 쓴다.
+namespace packer.gaps
+
+/// 여덟 개까지만 이름을 적는다.
+priv fn say(mut out: Vec<str>, what: str, names: Vec<str>, then: str) {
+    if names.is_empty() { return }
+    let count = names.len()
+    let shown = std.text.join(names.slice(0, std.num.min<u64>(count, 8)), ", ")
+    if count > 8 { shown.push(" 외 ${count - 8}개") }
+    out.push("$what $count개: $shown → $then")
+}
+
+/// 그 층에 들를 팩이 공략에 있는지.
+priv fn covered(g: guide.data.Guide, floor: u8) -> bool {
+    for s in g.stops {
+        if !s.spare && s.floors.contains(floor) { return true }
+    }
+    false
+}
+
+/// 만들지 말지를 공략이 이미 말한 기프트인지. 만들라고 한 것의 중간 재료도 말한 셈이다.
+priv fn spoken_of(data: guide.data.Data, g: guide.data.Guide, id: u16) -> bool {
+    for c in g.crafts {
+        if c.to == id || data.gift(c.to).recipe.contains(id) { return true }
+    }
+    for c in g.avoid_crafts {
+        if c.to == id { return true }
+    }
+    for w in g.wants {
+        if w.gift == id { return true }
+    }
+    for i in 0..g.avoid_gifts.len() {
+        if g.avoid_gifts[i].0 == id { return true }
+    }
+    false
+}
+
+/// 공략 하나의 빈 곳. 앞이 급한 것이다.
+pub fn of(data: guide.data.Data, g: guide.data.Guide) -> Vec<str> {
+    let out: Vec<str> = []
+    let who: Vec<str> = []
+    for m in g.members {
+        if !m.bench && m.goal().is_none() { who.push(data.identities[m.identity.to_u64()].name()) }
+    }
+    say(mut out, "스킬 구성 없는 출전 인격", who, "스킬 교체 추천 안 나옴")
+
+    let last: u8 = if g.level.starts_with("15") { 15 } else { 5 }
+    let empty: Vec<str> = []
+    for f in 1..=last {
+        if !covered(g, f) { empty.push("$f층") }
+    }
+    say(mut out, "갈 팩이 없는 층", empty, "테마팩 추천 안 나옴")
+    let bare: Vec<str> = []
+    for s in g.stops {
+        if !s.any && !s.spare && s.gifts.is_empty() && s.why.is_empty() { bare.push(s.name(data)) }
+    }
+    say(mut out, "노릴 기프트도 까닭도 없는 팩", bare, "왜 가는지 안 보임")
+
+    let silent: Vec<str> = []
+    let must: Vec<str> = []
+    for w in g.wants {
+        if !w.why.is_empty() { continue }
+        let gift = data.gift(w.gift)
+        if gift.effect.is_empty() { silent.push(gift.name.clone()) }
+        if w.must { must.push(gift.name.clone()) }
+    }
+    say(mut out, "까닭도 효과도 없는 기프트", silent, "why를 적거나 기프트 노트를 만듦")
+    say(mut out, "까닭 없는 필수 기프트", must, "why 필요")
+
+    // 공략이 다 만들라고 하지 않으면, 덱 키워드 4단계마다 만들지 말지를 적어 둬야 한다.
+    if !g.fuse_all {
+        let unsaid: Vec<str> = []
+        for i in 0..data.gifts.len() {
+            let gift: view guide.data.Gift = data.gifts[i]
+            if gift.grade != 4 || gift.recipe.is_empty() || !g.keywords.contains(gift.keyword) { continue }
+            if !spoken_of(data, g, i.to_u16()) { unsaid.push(gift.name.clone()) }
+        }
+        say(mut out, "만들지 말지 안 적힌 덱 키워드 4단계", unsaid, "craft나 avoid_craft")
+    }
+
+    if g.start_keyword.is_empty() { out.push("시작 키워드 없음") }
+    if g.start_gifts.is_empty() { out.push("시작 기프트 없음") }
+    let observed = false
+    let vague = false
+    for p in g.plans {
+        if !p.observe.is_empty() { observed = true }
+        if p.why.is_empty() && g.plans.len() > 1 { vague = true }
+    }
+    if !observed { out.push("관측 기프트 없음 → 관측 화면 안내 안 나옴") }
+    if vague { out.push("관측 안이 여럿인데 언제 고르는지(why) 없음") }
+    if g.answers.is_empty() { out.push("이벤트 정답 없음 → 손익과 확률로만 추천함") }
+    if g.avoid_packs.is_empty() { out.push("지뢰 팩 없음. 원글에 정말 없는지 확인") }
+    if g.avoid_gifts.is_empty() && g.avoid_crafts.is_empty() {
+        out.push("먹지 말 것·만들지 말 것 없음. 원글에 정말 없는지 확인")
+    }
+    out
+}

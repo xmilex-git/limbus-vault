@@ -1,0 +1,12 @@
+namespace collector
+
+test "options are read in any order" {
+    let o = Options.parse(["--ignore-focus", "--exe", "a.exe", "--out", "D:/x"], "C:/u")
+    assert o.ignore_focus && o.exe == "a.exe" && o.out == "D:/x"
+    let plain = Options.parse(["--exe"], "C:/u")
+    assert !plain.ignore_focus && plain.exe == "LimbusCompany.exe" && plain.out.ends_with("limbus-captures")
+}
+
+test "numbers are padded" {
+    assert collector.store.padded(7, 4) == "0007" && collector.store.padded(12345, 4) == "12345"
+}

@@ -1,0 +1,165 @@
+/// 게임 화면을 보다가 저장할 것을 고른다.
+namespace collector.watch
+
+priv const POLL_MS: u32 = 500
+priv const TIMER: u64 = 1
+/// 캡처가 실패하면 이만큼(마이크로초) 쉬었다가 다시 한다. 실패할 때마다 그래픽 장치를 만드는 걸 막는다.
+priv const RETRY: u64 = 5_000_000
+
+/// 게임이 앞에 있는 동안만 있다.
+priv struct Active {
+    game: u64
+    small: win.gdi.Canvas
+}
+
+pub struct Collector {
+    pub paused: bool
+    pub store: collector.store.Store
+    priv options: collector.Options
+    priv main: u64
+    priv watcher: vision.change.Watcher
+    priv active: Option<Active>
+    priv last_size: (i32, i32)
+    priv retry_after: u64
+    /// 축소 화면을 읽는 버퍼.
+    priv pixels: Vec<u8>
+}
+
+priv enum Shot {
+    Got { frame: vision.frame.Frame, method: str }
+    /// 정말 검은 화면이거나 두 방식 모두 막힌 경우.
+    Blank
+    Failed(str)
+}
+
+pub fn Collector.new(move options: collector.Options, move store: collector.store.Store, main: u64) -> Collector {
+    Collector {
+        paused: false, store, options, main,
+        watcher: vision.change.Watcher.new(),
+        active: .None,
+        last_size: (0, 0),
+        retry_after: 0,
+        pixels: [],
+    }
+}
+
+pub fn Collector.close(move c: Collector) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let Collector { active, .. } = move c
+    if move active is .Some(a) { win.gdi.Canvas.close(move a.small) }
+}
+
+fn Collector.wanted(c: Collector) -> Option<u64> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if c.paused { return .None }
+    if c.options.ignore_focus { return win.window.find(c.options.exe) }
+    let front = win.sys.Win.get_foreground_window()
+    if front != 0 && win.window.belongs_to(front, c.options.exe) { .Some(front) } else { .None }
+}
+
+fn Collector.game(c: Collector) -> Option<u64> { if c.active is .Some(a) { .Some(a.game) } else { .None } }
+
+/// 앞에 있는 창이 바뀌었다. 게임이 아니면 타이머까지 꺼서 아무 일도 하지 않는다.
+pub fn Collector.refresh_focus(mut c: Collector) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let game = c.wanted()
+    if game == c.game() { return }
+    c.watcher.interrupt()
+    let old = std.mem.take(mut c.active)
+    if move old is .Some(a) { win.gdi.Canvas.close(move a.small) }
+    let .Some(hwnd) = game else {
+        let _ = win.sys.Win.kill_timer(c.main, TIMER)
+        return
+    }
+    let made = (try win.gdi.Canvas.new(vision.change.THUMB_W.to_i32(), vision.change.THUMB_H.to_i32())).ok()
+    let .Some(small) = move made else { return }
+    c.active = .Some(Active { game: hwnd, small })
+    let _ = win.sys.Win.set_timer(c.main, TIMER, POLL_MS, 0)
+}
+
+/// 화면을 64×36으로 줄여 온다.
+fn Collector.glance(mut c: Collector, area: vision.frame.Area) -> Option<vision.change.Thumb> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let held = std.mem.take(mut c.active)
+    let .Some(a) = move held else { return .None }
+    let grabbed = (try a.small.grab(area)).is_ok()
+    if grabbed { a.small.load(mut c.pixels) }
+    c.active = .Some(move a)
+    if grabbed { .Some(vision.change.Thumb.from_bgra(c.pixels)) } else { .None }
+}
+
+pub fn Collector.tick(mut c: Collector) needs { std.Unsafe, win.sys.Win, win.com.Com, std.sys.Fs } {
+    let .Some(game) = c.game() else { return }
+    let .Some(area) = win.window.client_area(game) else {
+        c.watcher.interrupt()
+        return
+    }
+    if c.last_size != (area.width, area.height) {
+        c.last_size = (area.width, area.height)
+        c.watcher.forget_saved()
+    }
+    let .Some(thumb) = c.glance(area) else { return }
+    let now = win.sys.micros()
+    let .Some(reason) = c.watcher.observe(thumb, now / 1000) else { return }
+    if now < c.retry_after { return }
+    let label = if reason is .Settled { "auto" } else { "moving" }
+    let done = match best_shot(game, area) {
+        .Got { frame, method } => c.store.save(frame, label, method),
+        .Blank => {
+            // 같은 화면을 계속 다시 찍지 않는다.
+            c.store.note("검은 화면이라 저장하지 않음")
+            true
+        }
+        .Failed(why) => {
+            c.store.note(why)
+            false
+        }
+    }
+    if done { c.watcher.mark_saved(thumb) } else { c.retry_after = now + RETRY }
+}
+
+/// 단축키. 두 캡처 방식을 모두 저장해서 어느 쪽이 되는지 비교할 수 있게 한다.
+pub fn Collector.save_now(mut c: Collector) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, std.sys.Fs } {
+    let .Some(game) = c.game() else { return false }
+    let .Some(area) = win.window.client_area(game) else { return false }
+    let window = c.keep(try win.live.capture(game, area), "wgc")
+    if win.window.is_covered(game, area) {
+        c.store.note("gdi 건너뜀: 다른 창이 겹쳐 있음")
+        return window
+    }
+    let screen = c.keep(try win.gdi.capture(area), "gdi")
+    window || screen
+}
+
+fn Collector.keep(mut c: Collector, move shot: Result<vision.frame.Frame, win.com.Failed>, method: str) -> bool
+    needs { std.Unsafe, win.sys.Win, win.com.Com, std.sys.Fs }
+{
+    match move shot {
+        .Err(e) => {
+            c.store.note("$method 실패: ${e.text()}")
+            false
+        }
+        .Ok(frame) => {
+            if frame.is_blank() {
+                c.store.note("$method: 검은 화면")
+                return false
+            }
+            c.store.save(move frame, "manual", method)
+        }
+    }
+}
+
+/// 창만 찍는 방식을 먼저 쓴다. 안 되면 화면에서 복사하되, 남의 창이 겹쳐 있으면 찍지 않는다.
+priv fn best_shot(game: u64, area: vision.frame.Area) -> Shot needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let first = ""
+    match (try win.live.capture(game, area)) {
+        .Ok(frame) => {
+            if !frame.is_blank() { return .Got { frame, method: "wgc" } }
+        }
+        .Err(e) => first = "wgc 실패: ${e.text()}, "
+    }
+    if win.window.is_covered(game, area) {
+        if first.is_empty() { first = "wgc 검은 화면, " }
+        return .Failed("${first}다른 창이 겹쳐 있음")
+    }
+    match (try win.gdi.capture(area)) {
+        .Ok(frame) => if frame.is_blank() { .Blank } else { .Got { frame, method: "gdi" } }
+        .Err(e) => .Failed("${first}gdi 실패: ${e.text()}")
+    }
+}

@@ -1345,7 +1345,7 @@ pub fn hoops(tips: Tips, game: (i32, i32)) -> Vec<Hoop> {
 
 pub fn Plan.scale(p: Plan) -> f32 { p.s }
 
-pub fn Plan.paint(p: Plan, mut ui: app.ui.Ui, tips: Tips, data: guide.data.Data) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+pub fn Plan.paint(p: Plan, mut ui: app.ui.Ui, tips: Tips, data: guide.data.Data) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let s = p.s
     let dx = 0.0 - p.area.x.to_f32() / s
     let dy = 0.0 - p.area.y.to_f32() / s
@@ -1444,7 +1444,7 @@ priv fn pack(mut ui: app.ui.Ui, area: win.paint.Rect, tip: Tip, sought: bool) ne
 }
 
 /// 선택지 하나에 붙는 띠: 그림, 이름과 알약, 한 줄 이유, 등급.
-priv fn strip(mut ui: app.ui.Ui, area: win.paint.Rect, tip: Tip) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn strip(mut ui: app.ui.Ui, area: win.paint.Rect, tip: Tip) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let color = tip.look.color()
     if tip.look is .Extra {
         ui.pen.fill(area, 16.0, .Flat(BACK))
@@ -1494,7 +1494,7 @@ priv fn title(mut ui: app.ui.Ui, top: win.paint.Rect, tip: Tip) needs { std.Unsa
 }
 
 /// 상점 이름판 아래의 까닭 한 줄.
-priv fn tag(mut ui: app.ui.Ui, area: win.paint.Rect, tip: Tip) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn tag(mut ui: app.ui.Ui, area: win.paint.Rect, tip: Tip) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     if tip.look is .Plain {
         let w = (ui.pen.measure(tip.why, TINY, 2000.0).0 + 18.0).min(area.w)
         let r = win.paint.Rect.new(area.x + (area.w - w) / 2.0, area.y + 2.0, w, 20.0)
@@ -1525,7 +1525,7 @@ priv fn board_rows(goals: u64, height: f32) -> u64 {
 }
 
 /// 아직 없는데 바로 살 수 있는 4단계의 이름과 속성.
-priv fn board(mut ui: app.ui.Ui, area: win.paint.Rect, tips: Tips) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn board(mut ui: app.ui.Ui, area: win.paint.Rect, tips: Tips) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     ui.plate(area, GREY)
     let left = win.paint.Rect.new(area.x + 12.0, area.y, area.w - 24.0, area.h)
     let top = left.cut_top(BOARD_HEAD)
@@ -1550,7 +1550,7 @@ priv fn board(mut ui: app.ui.Ui, area: win.paint.Rect, tips: Tips) needs { std.U
 }
 
 /// 키워드 새로고침으로 찾을 기프트들의 아이콘.
-priv fn sought_gifts(mut ui: app.ui.Ui, area: win.paint.Rect, seek: Seek) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn sought_gifts(mut ui: app.ui.Ui, area: win.paint.Rect, seek: Seek) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     ui.plate(area, MINT)
     let left = win.paint.Rect.new(area.x + 12.0, area.y + 8.0, area.w - 24.0, area.h - 14.0)
     let d: f32 = 32.0
@@ -1657,7 +1657,7 @@ priv fn Card.height(c: Card) -> f32 {
     16.0 + (c.rows[0] + c.rows[1] + c.rows[2]) + RECIPE_ICON + 6.0
 }
 
-priv fn Card.paint(c: Card, mut ui: app.ui.Ui, r: guide.shop.Recipe, area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn Card.paint(c: Card, mut ui: app.ui.Ui, r: guide.shop.Recipe, area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let color: win.paint.Color = if !c.ready { YELLOW } else if r.local { TIER_S } else { MINT }
     ui.pen.fill(area, 11.0, .Flat(color.fade(0.09)))
     ui.pen.stroke(area.inset(0.5), 11.0, 1.2, .Flat(color.fade(0.55)))
@@ -1715,7 +1715,7 @@ priv fn cards_of(mut ui: app.ui.Ui, tips: Tips, data: guide.data.Data, local: bo
 }
 
 /// 합성창 왼쪽의 조합법. 이 층 한정은 맨 위에 다른 칸으로 떼어 강조한다.
-priv fn recipes(mut ui: app.ui.Ui, area: win.paint.Rect, tips: Tips, data: guide.data.Data) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn recipes(mut ui: app.ui.Ui, area: win.paint.Rect, tips: Tips, data: guide.data.Data) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let inner = area.w - 20.0
     let left: win.paint.Rect = area
     let special = cards_of(mut ui, tips, data, true, inner)

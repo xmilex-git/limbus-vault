@@ -3,13 +3,13 @@ namespace app.state
 priv const NOW: str = "2026-12-25 12:00:00"
 priv const JINDONG: str = "르누아르 진동·충전덱"
 
-priv fn state() -> State needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
+priv fn state() -> State needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
     let supply = app.supply.Supply.open(app.supply.Source.folder("../pack")?)?
     State.new(guide.store.Store.memory(), move supply)
 }
 
 /// 그 덱을 직접 고른 상태.
-priv fn chose(name: str) -> State needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
+priv fn chose(name: str) -> State needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
     let s = state()?
     let n = deck(s, name)
     do(mut s, .Choose(n))
@@ -17,7 +17,7 @@ priv fn chose(name: str) -> State needs { std.Unsafe, win.sys.Win, win.com.Com, 
 }
 
 /// 창 일이 아닌 것을 누른다.
-priv fn do(mut s: State, act: app.ui.Act) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite } {
+priv fn do(mut s: State, act: app.ui.Act) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite } {
     assert s.act(act, NOW).is_none()
 }
 
@@ -137,7 +137,7 @@ priv fn survives(s: State) -> bool {
 }
 
 /// 고난이 붙은 카드 넷에서 권하는 것들.
-priv fn two_cards(names: [str], floor: u8) -> Vec<str> needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
+priv fn two_cards(names: [str], floor: u8) -> Vec<str> needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
     let s = chose(JINDONG)?
     s.progress.floor = floor
     let shot = screen(.Cards, .None, gifts(s, names))
@@ -154,7 +154,7 @@ priv fn two_cards(names: [str], floor: u8) -> Vec<str> needs { std.Unsafe, win.s
 }
 
 /// 상점에서 두 사람의 스킬 교체를 본 상태.
-priv fn swap_shop() -> State needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
+priv fn swap_shop() -> State needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
     let s = chose(JINDONG)?
     let shot = wide(screen(.Shop, .None, gifts(s, ["모조발전기"])), 2560, 1369)
     shot.swaps.push((3, area(1471, 420, 168, 148)))
@@ -171,7 +171,7 @@ priv fn swap_window(title: str) -> vision.screen.Screen {
 }
 
 /// 1층에서 첫 팩에 들어간 상태.
-priv fn first_floor() -> State needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
+priv fn first_floor() -> State needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
     let s = chose(JINDONG)?
     let first = pack_id(s, "둥지, 공방, 기술")
     let _ = s.seen(screen(.Map, .Some(1), [pack(first)]))
@@ -233,7 +233,7 @@ priv fn five_packs(from: u16) -> vision.screen.Screen {
 }
 
 test "two cards are chosen by what they do to clashes" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 고난이 붙은 카드는 합에 덜 불리한 둘을 권하고, 필수 기프트가 있으면 그것이 먼저다.
         assert two_cards(["흰 목화", "부적 묶음", "녹슨 입마개", "재에서 재로"], 4)? == ["녹슨 입마개", "재에서 재로"]
         assert two_cards(["생강꽃 가지", "부적 묶음", "녹슨 입마개", "재에서 재로"], 4)? == ["생강꽃 가지", "녹슨 입마개"]
@@ -243,7 +243,7 @@ test "two cards are chosen by what they do to clashes" {
 }
 
 test "local gifts are drawn by keyword" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 탄환이 찍은 마침표에 들어가는 것을 못 봤어도, 거기서만 나오는 노릴 기프트를 키워드로 뽑으라고 한다.
         let s = chose(JINDONG)?
         s.progress.floor = 4
@@ -271,7 +271,7 @@ test "local gifts are drawn by keyword" {
 }
 
 test "a missed bokgak is known from the offer" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 지도에서 「BokGak」을 놓쳐도 고르는 화면에서 본 팩으로 안다.
         let s = chose(JINDONG)?
         s.progress.floor = 6
@@ -287,7 +287,7 @@ test "a missed bokgak is known from the offer" {
 }
 
 test "a swap is known by the cell that was pressed" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 교체 창에서 이름을 못 읽어도 상점에서 누른 칸이나 비슷한 글자로 누구인지 안다.
         let s = swap_shop()?
         // 추천이 없는 자리.
@@ -309,7 +309,7 @@ test "a swap is known by the cell that was pressed" {
 }
 
 test "a missed floor is worked out from the pack" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 지도에서 층 번호를 못 읽어도 팩 이름으로 층을 따라잡고, 클리어 보너스에 필수 기프트가 없으면
         // 상점에서 일반 새로고침부터 권한다.
         let s = first_floor()?
@@ -349,7 +349,7 @@ test "a missed floor is worked out from the pack" {
 }
 
 test "a missed floor is worked out from the shelf" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 지도를 못 봤어도 낙화 한정이 진열돼 있으면 안다.
         let s = first_floor()?
         let fall = pack_id(s, "낙화")
@@ -371,7 +371,7 @@ test "a missed floor is worked out from the shelf" {
 }
 
 test "an unseen pack is written down from its gifts" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 들어가는 것을 못 봤어도 그 팩에서만 나오는 기프트를 얻거나 다음 층으로 가면 어디였는지 적는다.
         let s = chose(JINDONG)?
         let faith = pack_id(s, "보존의 신념")
@@ -388,7 +388,7 @@ test "an unseen pack is written down from its gifts" {
 }
 
 test "a run is followed from the screens" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         let s = state()?
         do(mut s, .Choose(0))
         assert !s.seen(bare(.Packs, .Some(1)))
@@ -410,7 +410,7 @@ test "a run is followed from the screens" {
 }
 
 test "the deck is recognised from the lineup" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         let s = state()?
         for name in ["르루주", "중지덱", "네오", "르누아르", "정통"] {
             let items = lineup(s, name, 12)
@@ -438,7 +438,7 @@ test "the deck is recognised from the lineup" {
 }
 
 test "one famous identity is not a whole deck" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         let s = state()?
         let solo = deck(s, "거미집")
         let web = web_of(s.data())
@@ -464,7 +464,7 @@ test "one famous identity is not a whole deck" {
 }
 
 test "the start keyword stands out" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 시작 키워드는 하나만 고른다. 그 칸에 고리를 두르고 나머지는 어둡게 한다.
         let s = chose("르루주")?
         let shot = screen(.StartKeyword, .None, keywords(8))
@@ -488,7 +488,7 @@ test "the start keyword stands out" {
 }
 
 test "starting gifts are counted without every window" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 시작 키워드 셋과 관측 셋. 획득 창은 하나만 봤다.
         let s = state()?
         do(mut s, .Choose(0))
@@ -509,7 +509,7 @@ test "starting gifts are counted without every window" {
 }
 
 test "entering the dungeon again clears the old run" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 1층에서 나갔다 다시 들어오면 공략과 기프트를 비운다.
         let s = state()?
         do(mut s, .Choose(0))
@@ -531,7 +531,7 @@ test "entering the dungeon again clears the old run" {
 }
 
 test "a fading pack screen does not take gifts away" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 테마팩 화면이 나타나는 중이면 「보유 중」이 안 보여도 가진 것을 지우지 않는다.
         let s = state()?
         do(mut s, .Choose(0))
@@ -550,7 +550,7 @@ test "a fading pack screen does not take gifts away" {
 }
 
 test "the map tells the next floor when the pack screen did not" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 고르는 화면에서 2층을 못 읽어도, 지도에 2층이라고 나오면 2층이다.
         let s = state()?
         do(mut s, .Choose(0))
@@ -563,7 +563,7 @@ test "the map tells the next floor when the pack screen did not" {
 }
 
 test "a misread floor does not clear the run" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 길 선이 겹쳐 1층이 11층으로 읽혀도 층이 안 바뀌고, 이미 바뀌었어도 기록은 남는다.
         let s = state()?
         do(mut s, .Choose(0))
@@ -593,7 +593,7 @@ test "a misread floor does not clear the run" {
 }
 
 test "a covered name stays in the lineup" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         let s = state()?
         let all: Vec<vision.screen.What> = []
         for i in 0u16..6 { all.push(vision.screen.What.Identity(i)) }
@@ -613,7 +613,7 @@ test "a covered name stays in the lineup" {
 }
 
 test "five new sets of packs mean no refreshes left" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         let s = state()?
         do(mut s, .Choose(0))
         for n in 0u16..5 {
@@ -627,7 +627,7 @@ test "five new sets of packs mean no refreshes left" {
 }
 
 test "only what the game says is owned" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 기프트 창은 탭이 넷이고 첫 탭만 가진 것이다. 잘못 적힌 것은 게임의 표시를 보고 지운다.
         let s = state()?
         s.progress.floor = 8
@@ -667,7 +667,7 @@ test "only what the game says is owned" {
 }
 
 test "fusing uses up the ingredients" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         let s = state()?
         let made: u16 = 0
         let found = false
@@ -689,7 +689,7 @@ test "fusing uses up the ingredients" {
 }
 
 test "a missed fusion still uses up the ingredients" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 합성창을 못 읽고 지나갔어도 상점에서 안 파는 것이 생겼으면 재료를 쓴 것이다.
         let s = state()?
         let made = gift_id(s, "연성진동")
@@ -717,7 +717,7 @@ test "a missed fusion still uses up the ingredients" {
 }
 
 test "a shop marks every gift worth buying" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         let s = chose("르누아르")?
         let sold = gift_id(s, "극독성 외피")
         let shelf = wide(screen(.Shop, .None, gifts(s, ["모조발전기", "순찰용 손전등", "흔들리는 술통"])), 2560, 1440)
@@ -752,7 +752,7 @@ test "a shop marks every gift worth buying" {
 }
 
 test "a keyword refresh buys what is on the shelf first" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 하나만 추천하고, 진열된 살 것을 먼저 사라고 한다.
         let s = chose(JINDONG)?
         let shelf = gifts(s, ["모조발전기"])
@@ -775,7 +775,7 @@ test "a keyword refresh buys what is on the shelf first" {
 }
 
 test "a skill swap is planned toward the goal" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         let s = chose("중지덱")?
         let shot = wide(bare(.SkillSwap, .None), 2560, 1440)
         shot.skills = .Some((.Some(6), .Some([3, 2, 1])))
@@ -804,7 +804,7 @@ test "a skill swap is planned toward the goal" {
 }
 
 test "progress and settings come back" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         let s = state()?
         do(mut s, .Choose(1))
         do(mut s, .FloorUp)
@@ -818,7 +818,7 @@ test "progress and settings come back" {
 }
 
 test "a misreading is saved and corrected" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         let _ = win.com.start()
         let s = state()?
         let shot = screen(.GiftList, .None, gifts(s, ["안식처"]))
@@ -843,7 +843,7 @@ test "a misreading is saved and corrected" {
 }
 
 test "window work is handed back" {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         let s = state()?
         assert s.act(.Close, NOW) == .Some(.Close)
         do(mut s, .Fold)

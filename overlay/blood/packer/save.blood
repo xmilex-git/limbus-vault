@@ -1,0 +1,160 @@
+/// 데이터를 SQLite 파일(`pack/data.db`)로 쓴다. 읽는 쪽은 `guide.db`다.
+///
+/// 표의 번호(`id`)는 0부터 빠짐없이 이어지고, 다른 표를 가리키는 목록은 그 번호를 `,`로 이어 적는다.
+/// 같은 데이터면 언제나 같은 바이트다.
+namespace packer.save
+
+priv const SCHEMA: [str; 18] = [
+    "CREATE TABLE meta(format INTEGER, icons TEXT, notes TEXT) STRICT;",
+    "CREATE TABLE gift(id INTEGER PRIMARY KEY, name TEXT, grade INTEGER, keyword TEXT, packs TEXT, recipe TEXT, effect TEXT, sold INTEGER, extreme INTEGER) STRICT;",
+    "CREATE TABLE pack(id INTEGER PRIMARY KEY, name TEXT, kind TEXT, floors TEXT, gifts TEXT) STRICT;",
+    "CREATE TABLE event(id INTEGER PRIMARY KEY, name TEXT, packs TEXT, first_line TEXT) STRICT;",
+    "CREATE TABLE choice(event INTEGER, id INTEGER, step INTEGER, text TEXT, sins TEXT, need INTEGER, other INTEGER, gifts TEXT, result TEXT, fail_gifts TEXT, fail TEXT, more INTEGER, PRIMARY KEY(event, id)) STRICT, WITHOUT ROWID;",
+    "CREATE TABLE bonus(event INTEGER, choice INTEGER, identity INTEGER, value INTEGER, PRIMARY KEY(event, choice, identity)) STRICT, WITHOUT ROWID;",
+    "CREATE TABLE identity(id INTEGER PRIMARY KEY, title TEXT, sinner TEXT) STRICT;",
+    "CREATE TABLE skill(identity INTEGER, slot INTEGER, sin TEXT, base INTEGER, coin INTEGER, coins INTEGER, base3 INTEGER, coin3 INTEGER, coins3 INTEGER, PRIMARY KEY(identity, slot)) STRICT, WITHOUT ROWID;",
+    "CREATE TABLE guide(id INTEGER PRIMARY KEY, deck TEXT, level TEXT, keywords TEXT, start_keyword TEXT, start_gifts TEXT, fuse_all INTEGER, buy_all INTEGER, crowd TEXT, crowd_count INTEGER) STRICT;",
+    "CREATE TABLE guide_note(guide INTEGER, text TEXT) STRICT;",
+    "CREATE TABLE guide_member(guide INTEGER, identity INTEGER, skill TEXT, bench INTEGER, core INTEGER) STRICT;",
+    "CREATE TABLE guide_plan(guide INTEGER, name TEXT, observe TEXT, why TEXT) STRICT;",
+    "CREATE TABLE guide_stop(guide INTEGER, floors TEXT, best INTEGER, pack INTEGER, any INTEGER, spare INTEGER, plan INTEGER, gifts TEXT, why TEXT, need TEXT) STRICT;",
+    "CREATE TABLE guide_avoid_pack(guide INTEGER, pack INTEGER, floors TEXT, why TEXT) STRICT;",
+    "CREATE TABLE guide_want(guide INTEGER, gift INTEGER, must INTEGER, why TEXT) STRICT;",
+    "CREATE TABLE guide_craft(guide INTEGER, avoid INTEGER, gift INTEGER, must INTEGER, plan INTEGER, why TEXT) STRICT;",
+    "CREATE TABLE guide_avoid_gift(guide INTEGER, gift INTEGER, why TEXT) STRICT;",
+    "CREATE TABLE guide_answer(guide INTEGER, event INTEGER, step INTEGER, choice INTEGER, why TEXT) STRICT;",
+]
+
+priv fn text(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }
+priv fn int(n: u64) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Int(n.to_i64()) }
+priv fn yes(on: bool) -> bsqlite.OwnedVal { bsqlite.OwnedVal.bool(on) }
+
+priv fn maybe(n: Option<u64>) -> bsqlite.OwnedVal {
+    if n is .Some(x) { int(x) } else { bsqlite.OwnedVal.Null }
+}
+
+priv fn joined<T: std.Show>(list: [T]) -> bsqlite.OwnedVal {
+    let out = ""
+    for i in 0..list.len() {
+        if i > 0 { out.push(",") }
+        out.push("${list[i]}")
+    }
+    text(out)
+}
+
+priv fn put(mut db: bsqlite.Database, table: str, cells: [bsqlite.OwnedVal]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let marks = "?"
+    for _ in 1..cells.len() { marks.push(",?") }
+    let _ = db.exec_params("INSERT INTO $table VALUES($marks)", cells)?
+}
+
+pub fn save(data: guide.data.Data) -> Vec<u8> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_memory_rw()?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN")?
+    for line in SCHEMA { let _ = db.exec(line)? }
+    put(mut db, "meta", [int(guide.data.FORMAT.to_u64()), text(data.icons), text(data.notes)])?
+    for i in 0..data.gifts.len() {
+        let g: view guide.data.Gift = data.gifts[i]
+        put(mut db, "gift", [
+            int(i), text(g.name), int(g.grade.to_u64()), text(g.keyword), joined(g.packs), joined(g.recipe), text(g.effect),
+            yes(g.sold), yes(g.extreme),
+        ])?
+    }
+    for i in 0..data.packs.len() {
+        let p: view guide.data.Pack = data.packs[i]
+        put(mut db, "pack", [int(i), text(p.name), text(p.kind.name()), joined(p.floors), joined(p.gifts)])?
+    }
+    for i in 0..data.identities.len() { identity(mut db, i, data.identities[i])? }
+    for i in 0..data.events.len() { event(mut db, i, data.events[i])? }
+    for i in 0..data.guides.len() { one_guide(mut db, i, data.guides[i])? }
+    let _ = db.exec("COMMIT")?
+    // 빈자리를 없앤다.
+    let _ = db.exec("VACUUM")?
+    db.export_bytes()?
+}
+
+priv fn identity(mut db: bsqlite.Database, at: u64, i: guide.data.Identity) needs { std.sys.Fs } fails { bsqlite.Error } {
+    put(mut db, "identity", [int(at), text(i.title), text(guide.data.SINNERS[i.sinner.to_u64()])])?
+    for n in 0..i.skills.len() {
+        let s = i.skills[n]
+        let cells: Vec<bsqlite.OwnedVal> = [int(at), int(n + 1), text(s.sin.name())]
+        for c in s.coins {
+            cells.push(int(c.base.to_u64()))
+            cells.push(bsqlite.OwnedVal.Int(c.coin.to_i64()))
+            cells.push(int(c.count.to_u64()))
+        }
+        put(mut db, "skill", cells)?
+    }
+}
+
+priv fn event(mut db: bsqlite.Database, at: u64, e: guide.data.Event) needs { std.sys.Fs } fails { bsqlite.Error } {
+    put(mut db, "event", [int(at), text(e.name), joined(e.packs), text(e.first_line)])?
+    for i in 0..e.choices.len() {
+        let c: view guide.data.Choice = e.choices[i]
+        let sins: Vec<str> = []
+        let need: Option<u64> = .None
+        let other: Option<u64> = .None
+        if c.check is .Some(k) {
+            for s in k.sins { sins.push(s.name()) }
+            need = .Some(k.need.to_u64())
+            other = .Some(k.other.to_u64())
+        }
+        put(mut db, "choice", [
+            int(at), int(i), int(c.step.to_u64()), text(c.text), joined(sins), maybe(need), maybe(other), joined(c.gifts),
+            text(c.result), joined(c.fail_gifts), text(c.fail), yes(c.more),
+        ])?
+        if c.check is .Some(k) {
+            for n in 0..k.bonus.len() {
+                let (who, by) = k.bonus[n]
+                put(mut db, "bonus", [int(at), int(i), int(who.to_u64()), bsqlite.OwnedVal.Int(by.to_i64())])?
+            }
+        }
+    }
+}
+
+priv fn wide(n: Option<u8>) -> Option<u64> { if n is .Some(x) { .Some(x.to_u64()) } else { .None } }
+
+priv fn crafts(mut db: bsqlite.Database, n: u64, avoid: bool, list: [guide.data.Craft]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for c in list {
+        put(mut db, "guide_craft", [int(n), yes(avoid), int(c.to.to_u64()), yes(c.must), maybe(wide(c.plan)), text(c.why)])?
+    }
+}
+
+priv fn one_guide(mut db: bsqlite.Database, n: u64, g: guide.data.Guide) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let crowd = bsqlite.OwnedVal.Null
+    let count = bsqlite.OwnedVal.Null
+    if g.crowd is .Some(c) {
+        crowd = text(c.0)
+        count = int(c.1.to_u64())
+    }
+    put(mut db, "guide", [
+        int(n), text(g.deck), text(g.level), joined(g.keywords), text(g.start_keyword), joined(g.start_gifts),
+        yes(g.fuse_all), yes(g.buy_all), crowd, count,
+    ])?
+    for line in g.notes { put(mut db, "guide_note", [int(n), text(line)])? }
+    for m in g.members {
+        put(mut db, "guide_member", [int(n), int(m.identity.to_u64()), text(m.skill), yes(m.bench), yes(m.core)])?
+    }
+    for p in g.plans { put(mut db, "guide_plan", [int(n), text(p.name), joined(p.observe), text(p.why)])? }
+    for s in g.stops {
+        let pack: Option<u64> = .None
+        if s.pack is .Some(p) { pack = .Some(p.to_u64()) }
+        put(mut db, "guide_stop", [
+            int(n), joined(s.floors), int(s.best.to_u64()), maybe(pack), yes(s.any), yes(s.spare), maybe(wide(s.plan)),
+            joined(s.gifts), text(s.why), joined(s.need),
+        ])?
+    }
+    for a in g.avoid_packs {
+        put(mut db, "guide_avoid_pack", [int(n), int(a.pack.to_u64()), joined(a.floors), text(a.why)])?
+    }
+    for w in g.wants { put(mut db, "guide_want", [int(n), int(w.gift.to_u64()), yes(w.must), text(w.why)])? }
+    crafts(mut db, n, false, g.crafts)?
+    crafts(mut db, n, true, g.avoid_crafts)?
+    for i in 0..g.avoid_gifts.len() {
+        put(mut db, "guide_avoid_gift", [int(n), int(g.avoid_gifts[i].0.to_u64()), text(g.avoid_gifts[i].1)])?
+    }
+    for a in g.answers {
+        put(mut db, "guide_answer", [int(n), int(a.event.to_u64()), int(a.step.to_u64()), int(a.choice.to_u64()), text(a.why)])?
+    }
+}

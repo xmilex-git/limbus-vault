@@ -1,4 +1,5 @@
 # 거울 던전 오버레이 「메피스토펠레스」 만들기·실행·시험.
+# 데이터 묶음에는 Blood가 필요하고(overlay/blood/README.md), 앱·시험 묶음은 예전 Rust판을 쓴다.
 # 저장소 어디에서든 `just`만 치면 목록이 나옴. 설치: winget install Casey.Just
 
 set working-directory := 'overlay'
@@ -82,19 +83,19 @@ snap out:
 # 공략·표를 앱용 묶음(pack/)으로 만들기
 [group('데이터')]
 pack:
-    cargo run --release -p packer
+    cd blood; blood run packer.main
 
-# pack/이 최신인지만 보기. GitHub가 묶은 것은 그림 반올림이 달라 내용이 같아도 다르다고 나옴
+# pack/이 최신인지만 보기
 [group('데이터')]
 pack-check:
-    cargo run --release -p packer -- --check
+    cd blood; blood run packer.main -- --check
 
 # 공략에서 비어 있는 칸 보기. 예: just gaps 르누아르
 [group('데이터')]
 gaps deck='':
-    cargo run --release -p packer -- --gaps '{{ deck }}'
+    cd blood; blood run packer.main -- --gaps '{{ deck }}'
 
 # 화면 수집 도구. 인식률 높일 화면을 모을 때만
 [group('데이터')]
 collect:
-    cargo run --release -p collector
+    cd blood; blood run collector.main

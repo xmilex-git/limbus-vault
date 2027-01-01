@@ -42,7 +42,7 @@ priv fn received(bytes: Vec<u8>) -> Received {
 }
 
 test "kept data is used next time and damage is noticed" {
-    provide { std.Unsafe, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, sqlite.Sqlite, std.sys.SystemFs } {
         let store = guide.store.Store.memory()
         let built = own()?
         assert cached(store, FILE, built)?.is_none()
@@ -64,7 +64,7 @@ test "kept data is used next time and damage is noticed" {
 }
 
 test "the head matches the built in data" {
-    provide { std.Unsafe, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, sqlite.Sqlite, std.sys.SystemFs } {
         let built = own()?
         let (format, head) = built_in(built)?
         assert format == guide.data.FORMAT
@@ -73,7 +73,7 @@ test "the head matches the built in data" {
 }
 
 test "received guide notes are used only when whole" {
-    provide { std.Unsafe, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, sqlite.Sqlite, std.sys.SystemFs } {
         let store = guide.store.Store.memory()
         let built = own()?
         let data = guide.db.open(built.read(DATA)?)?
@@ -90,7 +90,7 @@ test "received guide notes are used only when whole" {
 }
 
 test "data from another app version is ignored" {
-    provide { std.Unsafe, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, sqlite.Sqlite, std.sys.SystemFs } {
         let store = guide.store.Store.memory()
         let built = own()?
         keep(mut store, received(built.read(DATA)?))?
@@ -131,7 +131,7 @@ priv fn attached_bytes(exe: str, name: str, body: str) -> Vec<u8> {
 }
 
 test "packs behind the exe are found and read" {
-    provide { std.Unsafe, win.sqlite.Sqlite, std.sys.MemFs } {
+    provide { std.Unsafe, sqlite.Sqlite, std.sys.MemFs } {
         std.sys.Fs.write("/app.exe", attached_bytes("exe", "head", "hello"))?
         let .Some(s) = Source.attached("/app.exe")? else {
             assert false

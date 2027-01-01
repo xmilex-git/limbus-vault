@@ -243,6 +243,7 @@ pub shareable extern service Win {
     fn load_icon(instance: u64, name: u64) -> u64 = "LoadIconW"
     fn get_system_metrics(index: i32) -> i32 = "GetSystemMetrics"
     fn system_parameters_info(action: u32, param: u32, mut value: i32, update: u32) -> i32 = "SystemParametersInfoW"
+    fn message_beep(kind: u32) -> i32 = "MessageBeep"
     fn message_box(hwnd: u64, @ptr text: [u16], @ptr title: [u16], flags: u32) -> i32 = "MessageBoxW"
 
     // user32: 메시지와 입력
@@ -503,6 +504,8 @@ pub const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: u64 = 0xFFFF_FFFF_FFFF_FFF
 pub const IDC_ARROW: u64 = 32512
 pub const IDI_APPLICATION: u64 = 32512
 pub const MB_ICONERROR: u32 = 16
+pub const MB_OK: u32 = 0
+pub const MB_ICONINFORMATION: u32 = 64
 
 // 메시지
 pub const WM_NULL: u32 = 0
@@ -554,6 +557,7 @@ pub const VK_CONTROL: i32 = 17
 pub const VK_MENU: i32 = 18
 pub const VK_ESCAPE: i32 = 27
 pub const VK_SPACE: i32 = 32
+pub const VK_F9: u32 = 120
 pub const MOD_ALT: u32 = 1
 pub const MOD_CONTROL: u32 = 2
 pub const MOD_SHIFT: u32 = 4
@@ -567,7 +571,10 @@ pub const NIF_MESSAGE: u32 = 1
 pub const NIF_ICON: u32 = 2
 pub const NIF_TIP: u32 = 4
 pub const NIF_INFO: u32 = 16
+pub const NIIF_INFO: u32 = 1
 pub const MF_STRING: u32 = 0
+pub const MF_GRAYED: u32 = 1
+pub const MF_CHECKED: u32 = 8
 pub const MF_SEPARATOR: u32 = 2048
 pub const TPM_NONOTIFY: u32 = 128
 pub const TPM_RETURNCMD: u32 = 256

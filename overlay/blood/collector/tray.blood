@@ -1,0 +1,77 @@
+/// 작업 표시줄 알림 아이콘과 메뉴.
+namespace collector.tray
+
+@derive(Copy, Eq)
+pub enum Command {
+    TogglePause
+    OpenFolder
+    Quit
+}
+
+pub fn icon(owner: u64, message: u32) -> win.sys.NotifyIconData needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let flags = win.sys.NIF_ICON | win.sys.NIF_MESSAGE | win.sys.NIF_TIP
+    let d = win.sys.NotifyIconData.new(owner, 1, flags, message, win.sys.Win.load_icon(0, win.sys.IDI_APPLICATION))
+    d.set_tip(collector.TITLE)
+    d
+}
+
+/// 아이콘을 달고 시작했다고 알린다.
+pub fn show(icon: win.sys.NotifyIconData, hotkey: bool) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let d = icon
+    d.flags |= win.sys.NIF_INFO
+    d.info_flags = win.sys.NIIF_INFO
+    d.set_info("화면 수집 시작함", if hotkey {
+        "림버스 화면이 바뀔 때마다 이 PC에 저장함. 바로 저장: Ctrl+Shift+F9"
+    } else {
+        "림버스 화면이 바뀔 때마다 이 PC에 저장함. Ctrl+Shift+F9는 다른 프로그램이 사용 중."
+    })
+    show_quietly(d)
+}
+
+pub fn show_quietly(icon: win.sys.NotifyIconData) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let _ = win.sys.Win.shell_notify_icon(win.sys.NIM_ADD, icon)
+}
+
+pub fn remove(icon: win.sys.NotifyIconData) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let _ = win.sys.Win.shell_notify_icon(win.sys.NIM_DELETE, icon)
+}
+
+pub fn wants_menu(lparam: i64) -> bool {
+    let what = lparam.to_u32()
+    what == win.sys.WM_RBUTTONUP || what == win.sys.WM_LBUTTONUP
+}
+
+pub fn menu(owner: u64, summary: str, paused: bool) -> Option<Command> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let menu = win.sys.Win.create_popup_menu()
+    if menu == 0 { return .None }
+    let plain = win.sys.MF_STRING
+    let _ = win.sys.Win.append_menu(menu, plain | win.sys.MF_GRAYED, 0, .Some(win.sys.wide(summary)))
+    let _ = win.sys.Win.append_menu(menu, win.sys.MF_SEPARATOR, 0, .None)
+    let pause = if paused { win.sys.MF_CHECKED } else { plain }
+    let _ = win.sys.Win.append_menu(menu, pause, 1, .Some(win.sys.wide("잠시 멈춤")))
+    let _ = win.sys.Win.append_menu(menu, plain, 2, .Some(win.sys.wide("저장 폴더 열기")))
+    let _ = win.sys.Win.append_menu(menu, plain, 3, .Some(win.sys.wide("종료")))
+    let at = win.sys.Point { x: 0, y: 0 }
+    let _ = win.sys.Win.get_cursor_pos(mut at)
+    // 이렇게 해야 메뉴 바깥을 눌렀을 때 메뉴가 닫힌다 (TrackPopupMenu 문서).
+    let _ = win.sys.Win.set_foreground_window(owner)
+    let flags = win.sys.TPM_RETURNCMD | win.sys.TPM_NONOTIFY
+    let picked = win.sys.Win.track_popup_menu(menu, flags, at.x, at.y, 0, owner, 0)
+    let _ = win.sys.Win.post_message(owner, win.sys.WM_NULL, 0, 0)
+    let _ = win.sys.Win.destroy_menu(menu)
+    match picked {
+        1 => .Some(Command.TogglePause),
+        2 => .Some(Command.OpenFolder),
+        3 => .Some(Command.Quit),
+        _ => .None,
+    }
+}
+
+pub fn open_folder(dir: str) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let _ = win.sys.Win.shell_execute(0, win.sys.wide("open"), win.sys.wide(dir), 0, 0, win.sys.SW_SHOWNORMAL)
+}
+
+/// 바로 저장의 결과를 소리로 알린다. 게임 화면을 가리지 않기 위해서다.
+pub fn beep(ok: bool) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let _ = win.sys.Win.message_beep(if ok { win.sys.MB_OK } else { win.sys.MB_ICONERROR })
+}

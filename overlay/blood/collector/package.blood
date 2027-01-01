@@ -1,0 +1,24 @@
+/// 거울 던전 화면 수집 도구. 그림은 이 PC에만 남는다. 네트워크 기능이 없다.
+Package {
+    name: "collector"
+    version: "0.2.0"
+    src: "."
+    entry: "collector.main"
+    windows: Windows {
+        product: "거울 던전 화면 수집"
+        description: "거울 던전 화면 수집"
+        copyright: "MIT"
+    }
+    caps: [.Fs, .Env]
+    deps: [
+        Dep { name: "vision" }
+        Dep { name: "win", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["SetWindowLongPtrW", "collector_*"]
+        windows: Link {
+            libs: ["libcmt", "libvcruntime", "libucrt"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

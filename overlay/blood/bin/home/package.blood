@@ -1,0 +1,21 @@
+/// 본 창을 그림으로 뽑는다. 쓰는 법은 `tools/home.blood`에 있다.
+Package {
+    name: "home"
+    src: "."
+    entry: "home.main"
+    deps: [
+        Dep { name: "tools", allow_ffi: true }
+        Dep { name: "app", allow_ffi: true }
+        Dep { name: "guide", allow_ffi: true }
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "vision" }
+        Dep { name: "win", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        windows: Link {
+            libs: ["libcmt", "libvcruntime", "libucrt"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

@@ -4,10 +4,13 @@
 /// 본 창(점마다 투명도가 있는 창, 닫으면 설정에 따라 앱도 끝남).
 ///
 /// 스레드는 셋이다. 이 스레드가 창을 맡고, 하나는 게임 화면을 보고, 하나는 인터넷에서 데이터를 받는다.
-namespace app.main
+namespace mephistopheles
 
 pub fn main() {
-    provide { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, app.shell.Procs, std.sys.Host, std.tasks.PoolTasks } {
+    provide {
+        std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, app.shell.Procs,
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.tasks.PoolTasks,
+    } {
         try {
             begin()?
         } catch {
@@ -24,7 +27,7 @@ fn complain(why: str) needs { std.Unsafe, win.sys.Win, win.com.Com } {
 }
 
 fn begin() needs {
-    std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, app.hoops.Rows, app.shell.Procs,
+    std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, app.shell.Procs,
     std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks,
 } fails { win.com.Failed, app.supply.Broken } {
     let options = app.shell.Options.read()
@@ -65,7 +68,7 @@ fn begin() needs {
 
 /// 인터넷에서 새 데이터와 새 앱 버전을 본다.
 fn run_errands(errands: std.sync.Channel<app.supply.Versions>, move out: std.sync.Sink<app.eye.Mail>, main: u64)
-    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite }
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite }
 {
     let _ = win.com.start()
     while (try errands.recv()) is .Ok(now) {

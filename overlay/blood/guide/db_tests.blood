@@ -7,7 +7,7 @@ test "the version is eight hex digits" {
 }
 
 test "the packed data opens whole" {
-    provide { std.Unsafe, win.sqlite.Sqlite, std.sys.SystemFs } {
+    provide { std.Unsafe, sqlite.Sqlite, std.sys.SystemFs } {
         let bytes = std.sys.Fs.read("../pack/data.db")?
         let data = open(bytes)?
         assert data.version == version(bytes) && data.version.len() == 8
@@ -30,7 +30,7 @@ test "the packed data opens whole" {
 }
 
 test "broken bytes are refused" {
-    provide { std.Unsafe, win.sqlite.Sqlite } {
+    provide { std.Unsafe, sqlite.Sqlite } {
         let none: Vec<u8> = []
         for bytes in [none, std.bytes.of_str("geodeon\t4\ta\tb\tc\n")] {
             let why = (try open(bytes)).err()

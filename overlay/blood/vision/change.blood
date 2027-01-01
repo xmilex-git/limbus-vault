@@ -1,5 +1,4 @@
-/// 축소한 화면을 비교해 화면이 움직이는지, 멈췄는지 판단한다.
-/// 화면을 모으는 도구만 쓰는 `Watcher`는 Rust 쪽에 남아 있다.
+/// 축소한 화면을 비교해 화면이 움직이는지, 멈췄는지, 새 화면이 떴는지 판단한다.
 namespace vision.change
 
 pub const THUMB_W: u64 = 64
@@ -103,4 +102,77 @@ pub fn Motion.still(m: Motion) -> bool {
 /// 평소보다 훨씬 크게 바뀌는 중이다.
 pub fn Motion.jumped(m: Motion) -> bool {
     m.jump
+}
+
+// 새 화면 찾기. 화면을 모으는 도구(`collector`)가 쓴다.
+
+/// 이미 저장한 화면과 바뀐 칸이 이 이상이어야 새 화면이다. `STILL_CELLS`보다 커야 떨림을 새 화면으로
+/// 착각하지 않는다.
+priv const NEW_CELLS: u64 = 28
+/// 전투처럼 계속 움직이는 화면은 이 간격으로만 한 장씩 남긴다.
+priv const MOVING_MS: u64 = 60_000
+/// 비교용으로 기억하는 저장 화면 수. 한 장에 약 2.3KB다.
+priv const REMEMBERED: u64 = 512
+
+@derive(Copy, Eq, Show)
+pub enum Reason {
+    /// 처음 보는 화면이 떠서 멈췄다.
+    Settled
+    /// 화면이 오래 계속 움직인다.
+    Moving
+}
+
+pub struct Watcher {
+    priv previous: Option<Thumb> = Option.None,
+    /// 꽉 차면 가장 오래된 자리(`next`)부터 다시 쓴다.
+    priv saved: Vec<Thumb> = [],
+    priv next: u64 = 0,
+    priv moving_since: Option<u64> = Option.None,
+}
+
+pub fn Watcher.new() -> Watcher { Watcher {} }
+
+/// 새로 읽은 축소 화면을 넣는다. 저장할 만한 화면이면 이유를 돌려준다.
+/// 실제로 저장했으면 [[Watcher.mark_saved]]를 불러야 같은 화면이 다시 나오지 않는다.
+pub fn Watcher.observe(mut w: Watcher, thumb: Thumb, now_ms: u64) -> Option<Reason> {
+    let still = if w.previous is .Some(p) { p.changed_cells(thumb) <= STILL_CELLS } else { false }
+    w.previous = .Some(thumb)
+    if still {
+        w.moving_since = .None
+        return if w.is_new(thumb) { .Some(Reason.Settled) } else { .None }
+    }
+    let since = w.moving_since ?? now_ms
+    w.moving_since = .Some(since)
+    if now_ms.saturating_sub(since) < MOVING_MS { return .None }
+    w.moving_since = .Some(now_ms)
+    if w.is_new(thumb) { .Some(Reason.Moving) } else { .None }
+}
+
+pub fn Watcher.mark_saved(mut w: Watcher, thumb: Thumb) {
+    if w.saved.len() < REMEMBERED {
+        w.saved.push(thumb)
+    } else {
+        w.saved[w.next] = thumb
+        w.next = (w.next + 1) % REMEMBERED
+    }
+}
+
+/// 게임을 떠났다 돌아오면 직전 화면과의 비교를 새로 시작한다.
+pub fn Watcher.interrupt(mut w: Watcher) {
+    w.previous = .None
+    w.moving_since = .None
+}
+
+/// 창 크기가 달라지면 같은 화면이라도 다시 모아야 하므로 저장 기억까지 지운다.
+pub fn Watcher.forget_saved(mut w: Watcher) {
+    w.interrupt()
+    w.saved.clear()
+    w.next = 0
+}
+
+fn Watcher.is_new(w: Watcher, thumb: Thumb) -> bool {
+    for s in w.saved {
+        if s.changed_cells(thumb) < NEW_CELLS { return false }
+    }
+    true
 }

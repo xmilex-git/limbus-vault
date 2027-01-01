@@ -1,0 +1,341 @@
+/// `overlay/data`의 표. 칸은 탭, 목록은 `;`로 나뉜다. 이름은 읽으면서 바로 번호로 바꾼다.
+namespace packer.tables
+
+/// 이름마다의 번호. 기록에 나오는 이름이 실제로 있는지도 이걸로 안다.
+pub struct Names {
+    pub gifts: Map<str, u16>
+    pub packs: Map<str, u16>
+    pub events: Map<str, u16>
+    /// 「인격 수감자」. 같은 인격 이름이 여러 수감자에게 있다.
+    pub identities: Map<str, u16>
+}
+
+/// 판정 보정을 같이 받는 모임. `-`로 시작하는 말이 든 인격은 뺀다.
+priv struct Group {
+    name: str
+    rules: Vec<str>
+}
+
+priv fn table(root: str, file: str, mut problems: packer.Problems) -> Vec<Vec<str>> needs { std.sys.Fs } {
+    let path = std.path.join(root, "overlay/data/$file")
+    let text: str = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => {
+            problems.add("$file: $kind")
+            return []
+        }
+        std.Malformed { .. } => {
+            problems.add("$file: UTF-8이 아님")
+            return []
+        }
+    }
+    let rows: Vec<Vec<str>> = []
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with("#") { continue }
+        rows.push(line.split("\t").map { c => c.trim() })
+    }
+    rows
+}
+
+priv fn cell(row: Vec<str>, i: u64) -> str { if i < row.len() { row[i].clone() } else { "" } }
+
+pub fn list(cell: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in cell.split(";") {
+        let name = part.trim()
+        if !name.is_empty() { out.push(name) }
+    }
+    out
+}
+
+/// 목록의 이름을 번호로. 없는 이름은 `where`에서 틀린 것으로 적는다.
+priv fn ids(cell: str, names: Map<str, u16>, where: str, mut problems: packer.Problems) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for name in list(cell) {
+        if names.lookup(name) is .Some(id) {
+            out.push(id)
+        } else {
+            problems.add("${where} 없는 이름: 「$name」")
+        }
+    }
+    out
+}
+
+/// 첫 칸의 이름마다 번호를 매긴다.
+priv fn index(rows: Vec<Vec<str>>, what: str, mut problems: packer.Problems) -> Map<str, u16> {
+    let out: Map<str, u16> = Map.new()
+    for i in 0..rows.len() {
+        let name = cell(rows[i], 0)
+        if out.contains(name) { problems.add("$what 이름 중복: 「$name」") }
+        out.insert(name, i.to_u16())
+    }
+    out
+}
+
+pub fn read(root: str, mut problems: packer.Problems) -> (guide.data.Data, Names) needs { std.sys.Fs } {
+    let gifts = table(root, "gifts.tsv", mut problems)
+    let packs = table(root, "packs.tsv", mut problems)
+    let events = table(root, "events.tsv", mut problems)
+    let who = table(root, "identities.tsv", mut problems)
+    let groups: Vec<Group> = []
+    for row in table(root, "groups.tsv", mut problems) {
+        groups.push(Group { name: cell(row, 0), rules: list(cell(row, 1)) })
+    }
+    let names = Names {
+        gifts: index(gifts, "기프트", mut problems),
+        packs: index(packs, "테마팩", mut problems),
+        events: Map.new(),
+        identities: Map.new(),
+    }
+    let data = guide.data.Data {
+        version: "", icons: "", notes: "", gifts: [], packs: [], events: [], identities: [], guides: [],
+    }
+    for row in who {
+        let name = "${cell(row, 0)} ${cell(row, 1)}"
+        names.identities.insert(name.clone(), data.identities.len().to_u16())
+        data.identities.push(identity(row, name, mut problems))
+    }
+    for row in gifts { data.gifts.push(gift(root, row, names, mut problems)) }
+    for row in packs { data.packs.push(pack(row, names, mut problems)) }
+    for row in events {
+        if (try cell(row, 0).strip_prefix("@")) is .Ok(name) {
+            if names.events.contains(name) { problems.add("이벤트 이름 중복: 「$name」") }
+            names.events.insert(name.clone(), data.events.len().to_u16())
+            data.events.push(guide.data.Event {
+                name: name.clone(),
+                packs: ids(cell(row, 1), names.packs, "이벤트 「$name」의 테마팩이", mut problems),
+                first_line: cell(row, 2),
+                choices: [],
+            })
+            continue
+        }
+        if data.events.is_empty() {
+            problems.add("이벤트 없는 선택지: 「${cell(row, 1)}」")
+            continue
+        }
+        let last = data.events.len() - 1
+        let made = choice(row, data.events[last].name, names, groups, data.identities, mut problems)
+        data.events[last].choices.push(move made)
+    }
+    // 노트가 있는데 표에 없으면 이름이 바뀌었거나 표가 낡은 것이다.
+    for note in packer.stems(std.path.join(root, "림버스/에고기프트"), ".md") {
+        if !names.gifts.contains(note) { problems.add("에고기프트 노트가 표에 없음: 「$note」") }
+    }
+    for note in packer.stems(std.path.join(root, "림버스/테마팩"), ".md") {
+        if !names.packs.contains(note) { problems.add("테마팩 노트가 표에 없음: 「$note」") }
+    }
+    (data, names)
+}
+
+priv fn gift(root: str, row: Vec<str>, names: Names, mut problems: packer.Problems) -> guide.data.Gift needs { std.sys.Fs } {
+    let name = cell(row, 0)
+    let recipe: Vec<u16> = []
+    let from = cell(row, 7)
+    if !from.is_empty() {
+        // `가 + `는 줄 끝이 다듬어져 `가 +`로 온다.
+        let parts = "$from ".split(" + ").map { p => p.trim() }
+        let bare = parts.len() < 2 || from.ends_with("+")
+        for p in parts {
+            if p.is_empty() { bare = true }
+        }
+        if bare {
+            problems.add("기프트 「$name」의 조합식 비어 있음")
+        } else {
+            for p in parts { recipe.append_copy(ids(p, names.gifts, "기프트 「$name」의 재료가", mut problems)) }
+        }
+    }
+    let grade: u8 = number(cell(row, 1), 6) ?? {
+        problems.add("기프트 「$name」의 등급 이상: 「${cell(row, 1)}」")
+        0
+    }
+    let note: str = std.sys.Fs.read_text(std.path.join(root, "림버스/에고기프트/$name.md")) ?? ""
+    guide.data.Gift {
+        grade,
+        keyword: cell(row, 2),
+        packs: ids(cell(row, 6), names.packs, "기프트 「$name」의 테마팩이", mut problems),
+        recipe,
+        effect: packer.terse.terse(effect(note)),
+        sold: cell(row, 4) == "예",
+        extreme: cell(row, 5) == "익스트림",
+        name,
+    }
+}
+
+priv fn pack(row: Vec<str>, names: Names, mut problems: packer.Problems) -> guide.data.Pack {
+    let name = cell(row, 0)
+    let floors: Vec<u8> = []
+    // `123`처럼 한 자리씩 붙어 있다.
+    for c in std.bytes.of_str(cell(row, 3)) {
+        if c >= '1' && c <= '5' {
+            floors.push(c - '0')
+        } else {
+            problems.add("테마팩 「$name」의 층 이상: 「${cell(row, 3)}」")
+            break
+        }
+    }
+    guide.data.Pack {
+        kind: guide.data.PackKind.from_name(cell(row, 1)),
+        floors,
+        gifts: ids(cell(row, 5), names.gifts, "테마팩 「$name」의 기프트가", mut problems),
+        name,
+    }
+}
+
+priv fn number(text: str, most: u64) -> Option<u8> { guide.data.parse_within(text, most).map { move n => n.to_u8() } }
+
+priv fn identity(row: Vec<str>, name: str, mut problems: packer.Problems) -> guide.data.Identity {
+    let sinner = cell(row, 1)
+    let at: Option<u8> = .None
+    for i in 0..guide.data.SINNERS.len() {
+        if guide.data.SINNERS[i] == sinner { at = .Some(i.to_u8()) }
+    }
+    if at.is_none() { problems.add("모르는 수감자: 「$sinner」") }
+    let skills: Vec<guide.data.Skill> = []
+    for i in 2u64..5 {
+        if skill(cell(row, i)) is .Some(s) {
+            skills.push(s)
+        } else {
+            problems.add("인격 「$name」의 이상한 스킬 「${cell(row, i)}」")
+        }
+    }
+    guide.data.Identity { title: cell(row, 0), sinner: at ?? 0, skills }
+}
+
+/// 처음 나오는 `mark`의 앞과 뒤.
+priv fn halves(text: str, mark: str) -> Option<(str, str)> {
+    let at: u64 = text.find(mark) ?? return .None
+    .Some((text[0..at].clone(), text[at + mark.len()..].clone()))
+}
+
+/// `우울 4+7x1|3+7x1`. 두 동기화가 같으면 하나만 적는다.
+pub fn skill(text: str) -> Option<guide.data.Skill> {
+    let (name, rest) = halves(text, " ")?
+    let (four, three) = halves(rest, "|") ?? (rest.clone(), rest)
+    .Some(guide.data.Skill { sin: guide.data.Sin.from_name(name)?, coins: [coins(four)?, coins(three)?] })
+}
+
+/// `4+7x1`이나 `16-5x3`.
+priv fn coins(text: str) -> Option<guide.data.Coins> {
+    let minus = text.contains("-")
+    let (base, rest) = halves(text, if minus { "-" } else { "+" })?
+    let (coin, count) = halves(rest, "x")?
+    let by = guide.data.parse_within(coin, 127)?.to_i8()
+    .Some(guide.data.Coins { base: number(base, 255)?, coin: if minus { -by } else { by }, count: number(count, 255)? })
+}
+
+/// `분노/오만 16`이나 `색욕 14(18)`. 괄호가 없으면 다른 속성의 목표치는 두 배다.
+pub fn check(text: str) -> Option<guide.data.Check> {
+    let (names, goal) = halves(text, " ")?
+    let sins: Vec<guide.data.Sin> = []
+    for name in names.split("/") { sins.push(guide.data.Sin.from_name(name)?) }
+    if halves(goal, "(") is .Some(both) {
+        let other = both.1.strip_suffix(")") ?? return .None
+        return .Some(guide.data.Check { sins, need: number(both.0, 255)?, other: number(other, 255)?, bonus: [] })
+    }
+    let need = number(goal, 127)?
+    .Some(guide.data.Check { sins, need, other: need * 2, bonus: [] })
+}
+
+priv fn choice(
+    row: Vec<str>, event: str, names: Names, groups: Vec<Group>, who: Vec<guide.data.Identity>, mut problems: packer.Problems,
+) -> guide.data.Choice {
+    let text = cell(row, 1)
+    let step = number(cell(row, 0), 255) ?? 0
+    if step == 0 || text.is_empty() {
+        problems.add("이벤트 「$event」에 이상한 줄: ${std.text.join(row, " | ")}")
+    }
+    if cell(row, 4).is_empty() && cell(row, 7).is_empty() { problems.add("이벤트 「$event」의 「$text」에 결과 없음") }
+    let extra: Vec<(u16, i8)> = bonus(cell(row, 8), groups, who) catch {
+        packer.tables.Odd { why } => {
+            problems.add("이벤트 「$event」의 $why")
+            []
+        }
+    }
+    let goal: Option<guide.data.Check> = .None
+    let wanted = cell(row, 2)
+    if !wanted.is_empty() {
+        if check(wanted) is .Some(g) {
+            goal = .Some(guide.data.Check { bonus: extra, ..g })
+        } else {
+            problems.add("이벤트 「$event」의 이상한 판정 「$wanted」")
+        }
+    }
+    guide.data.Choice {
+        step,
+        text,
+        check: goal,
+        gifts: ids(cell(row, 3), names.gifts, "이벤트 「$event」의 기프트가", mut problems),
+        result: cell(row, 4),
+        fail_gifts: ids(cell(row, 5), names.gifts, "이벤트 「$event」의 기프트가", mut problems),
+        fail: cell(row, 6),
+        more: !cell(row, 7).is_empty(),
+    }
+}
+
+@derive(Eq, Show)
+pub struct Odd { pub why: str }
+
+/// `who`는 모임 이름, 수감자 이름, 인격 공식명 중 하나다.
+priv fn belongs(who: str, i: guide.data.Identity, groups: Vec<Group>) -> bool {
+    for g in groups {
+        if g.name != who { continue }
+        let hit = false
+        for rule in g.rules {
+            if (try rule.strip_prefix("-")) is .Ok(no) {
+                if i.title.contains(no) { return false }
+            } else if i.title.contains(rule) {
+                hit = true
+            }
+        }
+        return hit
+    }
+    let sinner = guide.data.SINNERS[i.sinner.to_u64()]
+    sinner == who || "${i.title} $sinner" == who
+}
+
+/// `검계:7;로쟈:7`을 인격마다의 값으로 푼다. 여러 번 걸리면 더한다. 인격 번호 차례다.
+priv fn bonus(text: str, groups: Vec<Group>, who: Vec<guide.data.Identity>) -> Vec<(u16, i8)> fails { Odd } {
+    let sums: Vec<Option<i64>> = Vec.filled(who.len(), Option<i64>.None)
+    for rule in list(text) {
+        let at: u64 = rule.rfind(":") ?? fail Odd { why: "이상한 보정 「$rule」" }
+        let name = rule[0..at].clone()
+        let value: i64 = std.num.parse_i64(rule[at + 1..]) ?? fail Odd { why: "이상한 보정 「$rule」" }
+        let found = false
+        for i in 0..who.len() {
+            if !belongs(name, who[i], groups) { continue }
+            sums[i] = .Some((sums[i] ?? 0) + value)
+            found = true
+        }
+        if !found { fail Odd { why: "보정 받을 인격이 없는 이름: 「$name」" } }
+    }
+    let out: Vec<(u16, i8)> = []
+    for i in 0..sums.len() {
+        if sums[i] is .Some(n) {
+            if n < -128 || n > 127 { fail Odd { why: "너무 큰 보정 「$text」" } }
+            out.push((i.to_u16(), n.to_i8()))
+        }
+    }
+    out
+}
+
+/// 노트의 「효과 요약」 첫 줄. 링크와 꾸밈을 벗긴다.
+pub fn effect(note: str) -> str {
+    let (_, rest) = halves(note, "## 효과 요약") ?? return ""
+    let line = ""
+    for l in rest.lines() {
+        line = l.trim()
+        if !line.is_empty() { break }
+    }
+    if line.starts_with("#") || line.starts_with(">") { return "" }
+    while line.starts_with("- ") { line = line[2..].clone() }
+    let out = ""
+    // [글](주소) → 글
+    while halves(line, "](") is .Some(both) {
+        let open: u64 = both.0.rfind("[") ?? break
+        let close: u64 = both.1.find(")") ?? break
+        out.push(both.0[0..open])
+        out.push(both.0[open + 1..])
+        line = both.1[close + 1..].clone()
+    }
+    out.push(line)
+    out.replace("**", "").replace("\t", " ")
+}

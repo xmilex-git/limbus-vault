@@ -1,0 +1,11 @@
+/// 게임 화면 읽기. 글자 인식은 밖에서 받는다.
+Package {
+    name: "vision"
+    src: "."
+    caps: []
+    test_caps: [.Fs, .Env]
+    deps: [
+        Dep { name: "guide" }
+        Dep { name: "sqlite", allow_ffi: true }
+    ]
+}

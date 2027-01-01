@@ -1,0 +1,70 @@
+/// 묶음 하나를 만드는 순서. 표와 공략 파일에서 앱의 데이터를 바로 만든다.
+namespace packer
+
+/// 틀린 곳을 모아 두는 곳. 하나 고칠 때마다 다시 돌리지 않게 전부 모아서 보여 준다.
+pub struct Problems {
+    pub list: Vec<str> = []
+    /// 틀린 것은 아니지만 알아 둘 것.
+    pub notes: Vec<str> = []
+}
+
+pub fn Problems.add(mut p: Problems, move text: str) { p.list.push(move text) }
+
+/// 앱이 읽는 파일들. `head`만 받아 봐도 나머지가 바뀌었는지 안다.
+pub struct Pack { pub files: Vec<(str, Vec<u8>)> }
+
+/// 폴더에서 이 확장자를 가진 파일의 이름들. 확장자는 떼고 차례대로.
+pub fn stems(folder: str, extension: str) -> Vec<str> needs { std.sys.Fs } {
+    let none: Vec<std.sys.DirEntry> = []
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(folder) ?? none
+    let out: Vec<str> = []
+    for e in entries {
+        if (try e.name.strip_suffix(extension)) is .Ok(stem) { out.push(stem.clone()) }
+    }
+    out.sort()
+    out
+}
+
+/// 표와 공략 파일로 만든 데이터. `icons`와 `notes`의 버전은 비어 있다.
+pub fn collect(root: str, mut problems: Problems) -> guide.data.Data needs { std.sys.Fs } {
+    let (data, names) = packer.tables.read(root, mut problems)
+    packer.guides.read(root, names, mut data, mut problems)
+    if problems.list.is_empty() {
+        data.sound() catch { e => problems.add("서로 안 맞는 데이터: $e") }
+    }
+    data
+}
+
+/// 틀린 곳이 있으면 `None`이고 까닭은 `problems`에 있다.
+pub fn build(root: str, mut problems: Problems) -> Option<Pack> needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } {
+    let data = collect(root, mut problems)
+    let icons = packer.icons.build(std.path.join(root, "림버스/_첨부/기프트"), data.gifts, mut problems)
+    let notes = packer.notes.build(root, data, mut problems)
+    if !problems.list.is_empty() { return .None }
+    data.icons = guide.db.version(icons)
+    data.notes = guide.db.version(notes)
+    let bytes = try {
+        let first = packer.save.save(data)?
+        // 쓴 것을 앱처럼 진짜 SQLite로 다시 읽고 한 번 더 써서 빠진 것이 없는지 본다.
+        let again = guide.db.open(first)?
+        if packer.save.save(again)? != first { fail guide.data.LoadError.Broken("다시 읽으면 다름") }
+        first
+    } catch {
+        guide.data.LoadError.Newer => {
+            problems.add("묶은 파일을 앱이 못 읽음: 앱보다 새로운 형식")
+            return .None
+        }
+        guide.data.LoadError.Broken(why) => {
+            problems.add("묶은 파일을 앱이 못 읽음: $why")
+            return .None
+        }
+        e => {
+            problems.add("데이터베이스 쓰기 실패: $e")
+            return .None
+        }
+    }
+    let head = guide.data.head_line(guide.db.version(bytes), data.icons, data.notes)
+    .Some(Pack {
+        files: [("head", std.bytes.of_str(head)), ("data.db", bytes), ("icons.bin", icons), ("notes.bin", notes)],
+    })
+}

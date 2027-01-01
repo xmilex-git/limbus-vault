@@ -1,0 +1,12 @@
+/// 메피스토펠레스의 창과 표시. 프로그램은 `bin/mephistopheles`.
+Package {
+    name: "app"
+    src: "."
+    deps: [
+        Dep { name: "guide", allow_ffi: true }
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "vision" }
+        Dep { name: "win", allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["*", "@indirect"] }
+}

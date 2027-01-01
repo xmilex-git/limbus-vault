@@ -288,7 +288,7 @@ struct Eye {
 /// 시키는 것이 끊길 때까지 돈다. 스레드 하나를 통째로 쓴다.
 pub fn run(
     orders: std.sync.Channel<Order>, move out: std.sync.Sink<Mail>, main: u64, move source: app.supply.Source, mirrored: bool,
-) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let _ = win.com.start()
     let e = Eye { source, seer: .None, reader: .None, watch: .None, no_reader: false, mirrored, main }
     while true {
@@ -322,7 +322,7 @@ fn Eye.rest(mut e: Eye) needs { std.Unsafe, win.sys.Win, win.com.Com } {
     if move watch is .Some(w) { w.shut() }
 }
 
-fn Eye.obey(mut e: Eye, move order: Order, out: std.sync.Sink<Mail>) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+fn Eye.obey(mut e: Eye, move order: Order, out: std.sync.Sink<Mail>) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     match move order {
         .Watch { game, keen } => {
             e.rest()
@@ -379,7 +379,7 @@ fn Eye.obey(mut e: Eye, move order: Order, out: std.sync.Sink<Mail>) needs { std
 }
 
 /// 읽는 데 필요한 것을 미리 만든다.
-fn Eye.ready(mut e: Eye, out: std.sync.Sink<Mail>) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+fn Eye.ready(mut e: Eye, out: std.sync.Sink<Mail>) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     if e.seer.is_none() { e.seer = (try e.source.seer()).ok() }
     if e.reader.is_none() {
         let made: Option<win.ocr.Reader> = win.ocr.Reader.new() catch { win.com.Failed { .. } => .None }
@@ -391,7 +391,7 @@ fn Eye.ready(mut e: Eye, out: std.sync.Sink<Mail>) needs { std.Unsafe, win.sys.W
     }
 }
 
-fn Eye.tick(mut e: Eye, out: std.sync.Sink<Mail>) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+fn Eye.tick(mut e: Eye, out: std.sync.Sink<Mail>) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     e.ready(out)
     let watch = std.mem.take(mut e.watch)
     let .Some(w) = move watch else { return }

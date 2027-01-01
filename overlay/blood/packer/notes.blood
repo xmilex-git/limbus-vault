@@ -1,0 +1,71 @@
+/// 공략 글(마크다운)과 그 안의 그림을 `notes.bin`으로 묶는다. 형식은 `guide.shelf`에 있다.
+///
+/// 기프트 아이콘은 `icons.bin`에 이미 있어서 넣지 않는다.
+namespace packer.notes
+
+/// 인격 그림 한 변.
+priv const FACE: u32 = 80
+/// 공략표의 너비와 JPEG 품질. 글씨가 뭉개지지 않는 선에서 줄인다.
+priv const CHART: u32 = 1600
+priv const QUALITY: u32 = 80
+
+pub fn build(root: str, data: guide.data.Data, mut problems: packer.Problems) -> Vec<u8> needs { std.sys.Fs } {
+    let vault = std.path.join(root, "림버스")
+    let files: Vec<(str, Vec<u8>)> = []
+    let pictures: Vec<str> = []
+    for stem in packer.stems(std.path.join(vault, "공략"), ".md") {
+        let text: str = std.sys.Fs.read_text(std.path.join(vault, "공략/$stem.md")) catch {
+            std.sys.IoError { kind, .. } => {
+                problems.add("공략 글 「$stem」 읽기 실패: $kind")
+                continue
+            }
+            std.Malformed { .. } => {
+                problems.add("공략 글 「$stem」: UTF-8이 아님")
+                continue
+            }
+        }
+        text = text.replace("\r\n", "\n")
+        let note = guide.note.Note.parse(text)
+        for link in note.links {
+            if link is .Note(folder, name) {
+                let there: bool = std.sys.Fs.exists(std.path.join(vault, "$folder/$name.md")) ?? false
+                if !there { problems.add("공략 글 「$stem」의 깨진 링크: $folder/$name") }
+            }
+        }
+        for p in note.pictures() {
+            if (try p.strip_prefix("기프트/")) is .Ok(file) {
+                let name: str = (file.strip_suffix(".webp") ?? file).clone()
+                if data.gift_id(name).is_none() { problems.add("공략 글 「$stem」의 없는 기프트 그림: $name") }
+            } else {
+                pictures.push(p.clone())
+            }
+        }
+        files.push(("공략/$stem.md", std.bytes.of_str(text)))
+    }
+    pictures.sort()
+    pictures.dedup()
+    for name in pictures {
+        let path = std.path.join(vault, std.path.join("_첨부", name))
+        let .Some(picture) = packer.icons.load(path, name, mut problems) else { continue }
+        try {
+            files.push((name.clone(), shrink(picture)?))
+        } catch {
+            e => problems.add("그림 줄이기 실패: $name ($e)")
+        }
+    }
+    guide.shelf.pack(files)
+}
+
+/// `side`×`side` 안에 꽉 차는 크기.
+pub fn fit(w: u32, h: u32, side: u32) -> (u32, u32) {
+    let by = std.num.min(side.to_f64() / w.to_f64(), side.to_f64() / h.to_f64())
+    let wide = (w.to_f64() * by).round().max(1.0).to_u32()
+    let tall = (h.to_f64() * by).round().max(1.0).to_u32()
+    (wide, tall)
+}
+
+priv fn shrink(picture: image.Image) -> Vec<u8> fails { image.Error } {
+    if picture.w <= 256 { return image.png_encode(image.resample(picture, FACE, FACE, .Bilinear)?)? }
+    let (w, h) = fit(picture.w, picture.h, CHART)
+    image.jpeg_encode(image.resample(picture, w, h, .Lanczos)?, QUALITY)?
+}

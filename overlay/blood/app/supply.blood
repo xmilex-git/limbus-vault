@@ -190,17 +190,17 @@ priv fn built_size(entries: [Entry], name: str) -> u64 fails { Broken } {
 }
 
 /// 데이터베이스에 받아 둔 덩어리. 스레드마다 따로 열고, 고치지 않는다.
-priv fn read_blob(file: str, name: str) -> Vec<u8> needs { std.Unsafe, win.sqlite.Sqlite } fails { Broken } {
+priv fn read_blob(file: str, name: str) -> Vec<u8> needs { std.Unsafe, sqlite.Sqlite } fails { Broken } {
     let found: Option<Vec<u8>> = .None
     try {
-        let db = win.sqlite.Db.open(file)?
-        defer win.sqlite.Db.close(move db)?
+        let db = sqlite.Db.open(file)?
+        defer sqlite.Db.close(move db)?
         db.exec("PRAGMA query_only = 1")?
-        db.query("SELECT bytes FROM blob WHERE name = ?", [win.sqlite.Value.Text(name.clone())]) { mut row =>
+        db.query("SELECT bytes FROM blob WHERE name = ?", [sqlite.Value.Text(name.clone())]) { mut row =>
             found = .Some(row.blob(0))
         }?
     } catch {
-        win.sqlite.SqlError { .. } => fail Broken { why: "받아 둔 $name 읽기 실패" },
+        sqlite.SqlError { .. } => fail Broken { why: "받아 둔 $name 읽기 실패" },
     }
     let .Some(bytes) = found else { fail Broken { why: "받아 둔 $name 없음" } }
     bytes
@@ -224,7 +224,7 @@ priv fn kept_in(s: Source, name: str) -> Option<(str, str)> {
 
 /// 묶음 하나를 통째로 읽는다. 받아 둔 것이면 깨지지 않았는지도 본다.
 pub fn Source.read(s: Source, name: str) -> Vec<u8>
-    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { Broken }
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
 {
     if kept_in(s, name) is .Some(place) {
         let bytes = read_blob(place.0, name)?
@@ -262,14 +262,14 @@ priv fn built_in(s: Source) -> (u32, Versions) needs { std.sys.Fs } fails { Brok
 }
 
 /// 화면에 그릴 48×48 PNG. 처음 그릴 때 한 번만 부른다. 못 읽으면 빈 것이다.
-pub fn picture(source: Source, id: u16) -> Vec<u8> needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } {
+pub fn picture(source: Source, id: u16) -> Vec<u8> needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } {
     find_picture(source, id) catch {
         Broken { .. } => [],
     }
 }
 
 priv fn find_picture(source: Source, id: u16) -> Vec<u8>
-    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { Broken }
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
 {
     let n = id.to_u64()
     if kept_in(source, PICTURES) is .Some(place) {
@@ -305,7 +305,7 @@ priv fn number(bytes: [u8], at: u64) -> u64 fails { Broken } {
 /// 받아 둔 것이 멀쩡하면 그것, 아니면 앱에 든 것. `file`은 `store`의 데이터베이스 파일이고
 /// `built`는 [[Source.find]]가 찾은 것이다.
 pub fn Supply.load(store: guide.store.Store, file: str, built: Source) -> Supply
-    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { Broken }
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
 {
     let .Some(s) = cached(store, file, built)? else { return Supply.open(built.base())? }
     s
@@ -313,7 +313,7 @@ pub fn Supply.load(store: guide.store.Store, file: str, built: Source) -> Supply
 
 /// 그 자리에 있는 것을 읽는다. 자리만 받으므로 어느 스레드에서나 부를 수 있다.
 pub fn Supply.open(move source: Source) -> Supply
-    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { Broken }
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
 {
     let data = source.data()?
     let icons = source.icons()?
@@ -325,7 +325,7 @@ pub fn Supply.versions(s: Supply) -> Versions {
 }
 
 priv fn Source.data(s: Source) -> guide.data.Data
-    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { Broken }
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
 {
     let bytes = s.read(DATA)?
     let data = guide.db.open(bytes) catch {
@@ -336,7 +336,7 @@ priv fn Source.data(s: Source) -> guide.data.Data
 }
 
 priv fn Source.icons(s: Source) -> vision.icon.Icons
-    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { Broken }
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
 {
     if kept_in(s, PICTURES).is_none() { return built_icons(s)? }
     let .Some(icons) = vision.icon.Icons.parse(s.read(PICTURES)?) else { fail Broken { why: "그림 깨짐" } }
@@ -352,7 +352,7 @@ priv fn built_icons(s: Source) -> vision.icon.Icons needs { std.sys.Fs } fails {
 
 /// 화면을 읽는 스레드가 쓸 것. 그 스레드에서 부른다. 화면 스레드와 나눠 갖는 것이 없다.
 pub fn Source.seer(s: Source) -> vision.screen.Seer
-    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { Broken }
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
 {
     let data = s.data()?
     let icons = s.icons()?
@@ -363,20 +363,20 @@ pub fn Source.seer(s: Source) -> vision.screen.Seer
 }
 
 pub fn Supply.seer(s: Supply) -> vision.screen.Seer
-    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { Broken }
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
 {
     s.source.seer()?
 }
 
 /// 저장소에서 읽는다. 읽다가 실패한 것은 없는 것으로 친다.
-priv fn blob_of(store: guide.store.Store, name: str) -> Option<Vec<u8>> needs { std.Unsafe, win.sqlite.Sqlite } {
+priv fn blob_of(store: guide.store.Store, name: str) -> Option<Vec<u8>> needs { std.Unsafe, sqlite.Sqlite } {
     store.get(name) catch {
         guide.store.StoreError { .. } => .None,
     }
 }
 
 priv fn cached(store: guide.store.Store, file: str, built: Source) -> Option<Supply>
-    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { Broken }
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
 {
     let saved: Option<str> = store.load(STAMP) catch {
         guide.store.StoreError { .. } => .None,
@@ -417,7 +417,7 @@ priv fn cached(store: guide.store.Store, file: str, built: Source) -> Option<Sup
 
 /// 공략 글과 그림. 몇 MB라서 글을 펼칠 때만 읽는다. 받아 둔 것이 상했으면 앱에 든 것을 쓴다.
 pub fn shelf(store: guide.store.Store, data: guide.data.Data, source: Source) -> guide.shelf.Shelf
-    needs { std.Unsafe, win.sqlite.Sqlite, std.sys.Fs } fails { Broken }
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
 {
     let (_, own) = built_in(source)?
     if data.notes != own.notes {
@@ -434,7 +434,7 @@ pub fn shelf(store: guide.store.Store, data: guide.data.Data, source: Source) ->
 
 /// 형식뿐 아니라 받다가 깨지지 않았는지도 본다.
 priv fn check(bytes: Vec<u8>, wanted: str) -> guide.data.Data
-    needs { std.Unsafe, win.sqlite.Sqlite } fails { guide.data.LoadError }
+    needs { std.Unsafe, sqlite.Sqlite } fails { guide.data.LoadError }
 {
     if guide.db.version(bytes) != wanted { fail guide.data.LoadError.Broken("덜 받았거나 깨짐") }
     guide.db.open(bytes)?
@@ -464,7 +464,7 @@ pub struct Pack { pub name: str, pub bytes: Vec<u8> }
 
 /// 인터넷에서 새 데이터를 본다. 오래 걸릴 수 있어 화면 스레드에서 부르지 않는다.
 pub fn fetch(move now: Versions) -> Fresh
-    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite }
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite }
 {
     look_for(now) catch {
         Broken { why } => Fresh.Failed(why.clone()),
@@ -472,7 +472,7 @@ pub fn fetch(move now: Versions) -> Fresh
 }
 
 priv fn look_for(now: Versions) -> Fresh
-    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite } fails { Broken }
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite } fails { Broken }
 {
     let line = std.text.from_utf8_lossy(download(HEAD, 1 << 10)?)
     let .Some(head) = guide.data.header(line) else { fail Broken { why: "데이터 버전 못 읽음" } }
@@ -518,7 +518,7 @@ priv fn pack(name: str, wanted: str) -> Vec<u8> needs { std.Unsafe, win.sys.Win,
 
 /// 받은 것을 남긴다. 실패하면 지금 쓰던 것을 그대로 쓴다.
 pub fn keep(mut store: guide.store.Store, got: Received)
-    needs { std.Unsafe, win.sqlite.Sqlite } fails { guide.store.StoreError }
+    needs { std.Unsafe, sqlite.Sqlite } fails { guide.store.StoreError }
 {
     for p in got.packs {
         store.put(p.name, p.bytes)?

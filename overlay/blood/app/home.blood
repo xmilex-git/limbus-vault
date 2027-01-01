@@ -27,7 +27,7 @@ pub fn panes(size: (f32, f32)) -> [win.paint.Rect; 2] {
 }
 
 /// 창 전체를 그린다. `solid`면 뒤를 볼 수 없는 PC라 바탕을 칠한다.
-pub fn paint(mut ui: app.ui.Ui, s: app.state.State, size: (f32, f32), scroll: f32, solid: bool) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+pub fn paint(mut ui: app.ui.Ui, s: app.state.State, size: (f32, f32), scroll: f32, solid: bool) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let both = panes(size)
     let side = both[0]
     let pane = both[1]
@@ -119,7 +119,7 @@ priv fn hover(mut ui: app.ui.Ui, area: win.paint.Rect, radius: f32) needs { std.
 
 priv fn skip(mut area: win.paint.Rect, h: f32) { let _ = area.cut_top(h) }
 
-priv fn read_page(mut ui: app.ui.Ui, s: app.state.State, g: u64, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn read_page(mut ui: app.ui.Ui, s: app.state.State, g: u64, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let held = std.mem.take(mut ui.reader)
     let r = match move held {
         .Some(old) => old
@@ -130,7 +130,7 @@ priv fn read_page(mut ui: app.ui.Ui, s: app.state.State, g: u64, mut area: win.p
 }
 
 /// 마우스를 올린 기프트의 설명.
-priv fn float_gift(mut ui: app.ui.Ui, s: app.state.State, gift: u16, at: win.paint.Rect, pane: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn float_gift(mut ui: app.ui.Ui, s: app.state.State, gift: u16, at: win.paint.Rect, pane: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let which: Option<u64> = if s.looking.is_some() { s.looking } else { s.progress.guide }
     if which is .Some(g) {
         let advisor = guide.advise.Advisor { data: s.data(), guide: s.data().guides[g], progress: s.progress }
@@ -140,7 +140,7 @@ priv fn float_gift(mut ui: app.ui.Ui, s: app.state.State, gift: u16, at: win.pai
     }
 }
 
-priv fn sidebar(mut ui: app.ui.Ui, s: app.state.State, area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn sidebar(mut ui: app.ui.Ui, s: app.state.State, area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     sheet(mut ui, area, RADIUS)
     let inner = win.paint.Rect.new(area.x + 12.0, area.y + 18.0, area.w - 24.0, area.h)
     let brand = inner.cut_top(44.0)
@@ -210,7 +210,7 @@ priv const LOGO_SIDE: f32 = 256.0
 
 /// 버스 메피스토펠레스의 앞모습. 실행 파일 아이콘도 이것을 쓴다.
 /// 작으면 가늘어서 안 보이므로 시계가 있는 얼굴을 키운다.
-pub fn logo(mut ui: app.ui.Ui, area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+pub fn logo(mut ui: app.ui.Ui, area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let r = area.h * 0.24
     ui.pen.fill(area, r, .Down(win.paint.Color.of(0x34_1A1A, 1.0), win.paint.Color.of(0x0E_0A0C, 1.0)))
     // 원본에서 보여 줄 네모: 왼쪽, 위, 한 변.
@@ -237,7 +237,7 @@ pub fn logo(mut ui: app.ui.Ui, area: win.paint.Rect) needs { std.Unsafe, win.sys
 }
 
 /// 못 읽으면 바탕만 보인다.
-priv fn load_logo(mut ui: app.ui.Ui, most: u32) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn load_logo(mut ui: app.ui.Ui, most: u32) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let frame = try {
         let bytes = ui.source.logo()?
         win.image.unpack_within(bytes, most)?
@@ -322,7 +322,7 @@ priv fn card(mut ui: app.ui.Ui, mut area: win.paint.Rect, h: f32) -> win.paint.R
     win.paint.Rect.new(r.x + 16.0, r.y, r.w - 32.0, r.h)
 }
 
-priv fn guides_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn guides_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let known = !s.progress.lineup.is_empty()
     let hint = if known {
         "게임에서 읽은 편성과 잘 맞는 순서. 맨 앞 덱을 자동 선택하고, 직접 고르면 그것을 씀."
@@ -352,7 +352,7 @@ priv fn guides_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.R
     }
 }
 
-priv fn guide_card(mut ui: app.ui.Ui, s: app.state.State, r: win.paint.Rect, id: u64, fit: Option<guide.advise.Fit>) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn guide_card(mut ui: app.ui.Ui, s: app.state.State, r: win.paint.Rect, id: u64, fit: Option<guide.advise.Fit>) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let g: view guide.data.Guide = s.data().guides[id]
     let over = ui.touch(r, .Look(id))
     let chosen = s.progress.guide == .Some(id)
@@ -395,7 +395,7 @@ priv fn guide_card(mut ui: app.ui.Ui, s: app.state.State, r: win.paint.Rect, id:
     }
 }
 
-priv fn guide_page(mut ui: app.ui.Ui, s: app.state.State, id: u64, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn guide_page(mut ui: app.ui.Ui, s: app.state.State, id: u64, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let g: view guide.data.Guide = s.data().guides[id]
     let advisor = guide.advise.Advisor { data: s.data(), guide: g, progress: s.progress }
     let x = area.x
@@ -526,7 +526,7 @@ priv fn member(mut ui: app.ui.Ui, s: app.state.State, m: guide.data.Member, r: w
 }
 
 /// 글 한두 줄과 기프트 그림들이 든 카드. 글이 길면 그만큼 커진다.
-priv fn gift_line(mut ui: app.ui.Ui, mut area: win.paint.Rect, label: str, why: str, gifts: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn gift_line(mut ui: app.ui.Ui, mut area: win.paint.Rect, label: str, why: str, gifts: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let count: u64 = if gifts.len() < 7 { gifts.len() } else { 7 }
     let icons = count.to_f32() * 38.0
     let room = area.w - 32.0 - icons - (if count > 0 { 12.0 } else { 0.0 })
@@ -550,7 +550,7 @@ priv fn gift_line(mut ui: app.ui.Ui, mut area: win.paint.Rect, label: str, why: 
 }
 
 /// 눌리지 않는 그림 표.
-priv fn plain_grid(mut ui: app.ui.Ui, mut area: win.paint.Rect, gifts: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn plain_grid(mut ui: app.ui.Ui, mut area: win.paint.Rect, gifts: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let per = ((area.w + 6.0) / 44.0).floor().max(1.0).to_u64()
     let line = area
     for i in 0..gifts.len() {
@@ -576,7 +576,7 @@ priv fn have(p: guide.progress.Progress, list: [u16]) -> u64 {
     n
 }
 
-priv fn run_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn run_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let .Some(a) = s.advisor() else {
         let text = "고른 공략 없음. 편성 화면을 열면 자동 선택함. 공략이 있으면 층과 얻은 기프트가 자동으로 기록됨."
         ui.para(mut area, text, app.ui.BODY, app.ui.DIM)
@@ -643,7 +643,7 @@ priv fn run_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect
     hint(mut ui, mut area)
 }
 
-priv fn gift_list(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect, label: str, list: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs } {
+priv fn gift_list(mut ui: app.ui.Ui, a: guide.advise.Advisor, mut area: win.paint.Rect, label: str, list: [u16]) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     if list.is_empty() { return }
     section(mut ui, mut area, "$label  ${have(a.progress, list)}/${list.len()}")
     app.panel.gift_grid(mut ui, a, mut area, list)

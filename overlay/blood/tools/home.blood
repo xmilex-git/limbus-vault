@@ -9,18 +9,8 @@ priv const SCALE: f32 = 1.5
 /// 예로 고른 공략.
 priv const DECK: u64 = 3
 
-pub fn main() -> u8 {
-    provide {
-        std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.SystemFs, std.sys.SystemEnv,
-    } {
-        let args: Vec<str> = std.os.args()
-        if args.is_empty() { return 2 }
-        start(args)
-    }
-}
-
-priv fn start(args: [str]) -> u8
-    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs, std.sys.Env }
+pub fn start(args: [str]) -> u8
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs, std.sys.Env }
 {
     let out: std.os.Fd = try {
         std.sys.Fs.open(args[0], std.sys.OpenHow.Truncate)?
@@ -41,7 +31,7 @@ priv fn start(args: [str]) -> u8
 }
 
 priv fn run(out: std.os.Fd, args: [str])
-    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs, std.sys.Env }
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs, std.sys.Env }
     fails { tools.replay.Wrong, std.sys.IoError, win.com.Failed, app.supply.Broken }
 {
     if args.len() < 4 {
@@ -88,7 +78,7 @@ priv fn run(out: std.os.Fd, args: [str])
 
 /// 한창 오르는 중인 앱처럼 꾸민다.
 priv fn set_up(mut s: app.state.State, page: str, article: u64)
-    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite }
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite }
 {
     let lineup: Vec<u16> = []
     let owned: Vec<u16> = []
@@ -129,7 +119,7 @@ priv fn mouse() -> Option<(f32, f32)> needs { std.sys.Env } {
 }
 
 priv fn draw(out: std.os.Fd, s: app.state.State, canvas: win.gdi.Canvas, scroll: f32, solid: bool)
-    needs { std.Unsafe, win.sys.Win, win.com.Com, win.sqlite.Sqlite, std.sys.Fs, std.sys.Env }
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs, std.sys.Env }
     fails { win.com.Failed, std.sys.IoError }
 {
     let brush = win.paint.Painter.new()?
