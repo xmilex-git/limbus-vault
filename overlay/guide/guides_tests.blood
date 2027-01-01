@@ -499,6 +499,26 @@ test "the middle deck follows one route" {
     }
 }
 
+/// 중지덱은 화상 인격이 셋뿐이라 5인 조건 합성과 못 받는 화상 기프트를 막는다.
+test "the middle deck rejects burn gifts it cannot use" {
+    provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
+        let data = load()?
+        let at = deck_at(data, MIDDLE)
+        let progress = fresh(5)
+        let bad = gift_ids(data, [
+            "진혼", "훔쳐온 불꽃", "제식 복장 - 리우 협회", "요리 비법 전서",
+            "업화 조각", "만년 동안 끓는 솥", "융해된 파라핀", "날개 모양 양초",
+        ])
+        let a = advisor(data, at, progress)
+        for id in bad { assert avoided(a.gift(id)) }
+        let good = gift_ids(data, ["꿈을 꾸는 전기양", "일점타격논리회로", "잔불"])
+        for id in good { assert a.gift(id).is_some() && !avoided(a.gift(id)) }
+        // 재료가 하나만 모자라도 합성하지 말라고 한다.
+        let _ = progress.has(gift(data, "융해된 파라핀"))
+        assert advisor(data, at, progress).banned().contains(gift(data, "요리 비법 전서"))
+    }
+}
+
 /// 중지덱의 4~10층 팩은 뜬 것부터 간다. 어디로 갔는지는 짐작하지 않는다.
 test "the middle deck takes whatever comes from the fourth floor" {
     provide { std.sys.Host, std.Unsafe, sqlite.Sqlite } {
