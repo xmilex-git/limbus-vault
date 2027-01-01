@@ -420,12 +420,15 @@ fn on_main(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { std
         a.front()
         a.refresh_home(true)
     } else if message == WM_OPEN {
+        // 켜진 앱을 또 켰다. 새로 켠 것처럼 데이터도 다시 본다.
         a.open_home()
+        a.look_for_data()
     } else if message == win.sys.WM_HOTKEY {
         a.hotkey()
     } else if wparam == CHECK {
         a.remember_home()
         a.front()
+        a.keep_fresh()
     } else if wparam == SPIN {
         // 다른 창을 쓰는 동안에는 멈춘다.
         if a.playing() { let _ = a.turn_hoops() }

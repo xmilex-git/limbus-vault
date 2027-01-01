@@ -854,3 +854,23 @@ test "window work is handed back" {
         assert s.open
     }
 }
+
+test "an open guide stays open when new data arrives" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        let s = state()?
+        let n = deck(s, JINDONG)
+        do(mut s, .Read(n))
+        // 앞에 있던 공략이 빠져 번호가 밀린 새 데이터.
+        let fresh = app.supply.Supply.open(app.supply.Source.folder("pack")?)?
+        let other: u64 = if n == 0 { 1 } else { 0 }
+        let _ = fresh.data.guides.remove(other)?
+        s.swap(move fresh)
+        assert s.reading && s.looking == .Some(deck(s, JINDONG))
+
+        // 보던 공략이 없어졌으면 목록으로 돌아간다.
+        let without = app.supply.Supply.open(app.supply.Source.folder("pack")?)?
+        let _ = without.data.guides.remove(n)?
+        s.swap(move without)
+        assert s.looking.is_none()
+    }
+}

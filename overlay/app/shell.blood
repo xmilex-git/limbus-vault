@@ -175,6 +175,8 @@ pub linear struct App {
     painter: Option<win.paint.Painter>
     orders: std.sync.Sink<app.eye.Order>
     errands: std.sync.Sink<app.supply.Versions>
+    /// 새 데이터를 언제 다시 볼지.
+    rounds: app.supply.Rounds
     game: Option<u64>
     area: vision.frame.Area
     /// 읽은 화면이 사라졌다. 표시를 내린다.
@@ -281,6 +283,7 @@ pub fn App.new(
         home: Home.closed(),
         painter: .None,
         orders, errands,
+        rounds: app.supply.Rounds.new(),
         game: .None,
         area: no_area(),
         gone: true,
@@ -460,8 +463,11 @@ fn App.open(mut a: App, move item: app.eye.Mail) needs { std.Unsafe, win.sys.Win
         .Eye(news) => a.hear(move news)
         .Data(fresh) => a.data(move fresh)
         .NewVersion(v) => {
-            if v is .Some(n) { a.tray.say(app.tray.NAME, "새 버전 $n 나옴. 설정에서 다운로드 가능") }
-            a.state.new_version = v
+            // 켜 둔 동안 여러 번 본다. 못 봤으면 아는 것을 그대로 두고, 같은 버전은 한 번만 알린다.
+            if v is .Some(n) {
+                if a.state.new_version != v { a.tray.say(app.tray.NAME, "새 버전 $n 나옴. 설정에서 다운로드 가능") }
+                a.state.new_version = v
+            }
         }
     }
 }
@@ -517,16 +523,23 @@ fn App.hear(mut a: App, move news: app.eye.News) needs { std.Unsafe, win.sys.Win
     }
 }
 
+/// 때가 됐으면 새 데이터를 다시 본다. 켜 둔 채로도 늘 최신이게 한다.
+fn App.keep_fresh(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if !a.options.offline && a.rounds.due(win.sys.micros()) { a.look_for_data() }
+}
+
 fn App.look_for_data(mut a: App) {
     if a.options.offline {
         a.state.news = "오프라인으로 실행함"
         return
     }
+    if a.rounds.busy { return }
     a.state.news = "새 데이터 확인 중"
-    let _ = a.errands.try_send(a.state.supply.versions())
+    if a.errands.try_send(a.state.supply.versions()) is .Ok(_) { a.rounds.asked() }
 }
 
 fn App.data(mut a: App, move fresh: app.supply.Fresh) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+    a.rounds.answered(win.sys.micros(), fresh is .Failed(_))
     match move fresh {
         .Same => { a.state.news = "최신 데이터" }
         .NeedsNewApp => { a.state.news = "새 데이터는 새 앱 버전 필요. 앱 업데이트 권장" }
@@ -548,6 +561,7 @@ fn App.data(mut a: App, move fresh: app.supply.Fresh) needs { std.Unsafe, win.sy
                     a.state.swap(move supply)
                     a.gone = true
                     a.state.news = "새 데이터 받음"
+                    a.state.say("공략 데이터 최신으로 바꿈")
                 }
             }
         }
@@ -575,7 +589,10 @@ fn App.perform(mut a: App, act: app.ui.Act) needs { std.Unsafe, win.sys.Win, win
     let left = a.state.act(act, clock())
     if left is .Some(todo) {
         match todo {
-            .OpenHome => a.open_home()
+            .OpenHome => {
+                a.open_home()
+                a.look_for_data()
+            }
             .Misread => a.order(.Picture)
             .ChangeKey => {
                 a.state.capturing = !capturing

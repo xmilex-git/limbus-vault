@@ -146,3 +146,15 @@ test "packs behind the exe are found and read" {
         assert Source.attached("/plain.exe")?.is_none()
     }
 }
+
+test "data is looked for again, sooner after a failure" {
+    let r = Rounds.new()
+    assert r.due(0)
+    r.asked()
+    assert !r.due(AGAIN * 2)
+    r.answered(1_000, false)
+    assert !r.due(AGAIN) && r.due(AGAIN + 1_000)
+    r.asked()
+    r.answered(1_000, true)
+    assert !r.due(RETRY) && r.due(RETRY + 1_000)
+}

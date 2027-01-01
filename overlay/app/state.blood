@@ -849,12 +849,25 @@ priv fn answer(mut s: State, right: Option<u16>, now: str) needs { std.Unsafe, w
 pub fn State.swap(mut s: State, move supply: app.supply.Supply) {
     let text = s.progress.to_text(s.supply.data)
     s.progress = guide.progress.Progress.from_text(text, supply.data)
+    // 펼쳐 둔 공략은 새 데이터에서도 그대로 펼쳐 둔다.
+    let open: Option<u64> = .None
+    if s.looking is .Some(n) { open = same_guide(s.supply.data.guides[n], supply.data) }
+    s.looking = open
+    // 크게 보던 그림은 번호가 달라졌을 수 있다.
+    s.zoom = .None
     s.supply = supply
     s.fits = guide.advise.suggest(s.supply.data, s.progress.lineup)
     recognise(mut s)
-    s.looking = .None
     // 화면에서 읽은 번호도 옛 데이터의 것이다. 곧 다시 읽는다.
     s.rest()
+}
+
+/// 덱과 난이도가 같은 공략의 번호.
+priv fn same_guide(g: guide.data.Guide, data: guide.data.Data) -> Option<u64> {
+    for i in 0..data.guides.len() {
+        if data.guides[i].deck == g.deck && data.guides[i].level == g.level { return .Some(i) }
+    }
+    .None
 }
 
 priv fn pack_of(what: vision.screen.What) -> Option<u16> {

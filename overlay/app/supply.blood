@@ -21,7 +21,7 @@ priv const TITLES: str = "titles.bin"
 priv const LOGO: str = "logo.png"
 /// 어느 앱 버전이 어떤 데이터를 받았는지. 앱이 바뀌면 앱에 든 것이 더 새것일 수 있다.
 priv const STAMP: str = "받은 데이터"
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.2.1"
 pub const RELEASES: str = "https://github.com/xmilex-git/limbus-vault/releases"
 
 priv const MAGIC: [u8; 8] = b"MEPHPACK"
@@ -443,6 +443,31 @@ priv fn check(bytes: Vec<u8>, wanted: str) -> guide.data.Data
 // ── 받기 ────────────────────────────────────────────────────────────────
 
 priv const NEWER: str = "앱보다 새로운 데이터 형식"
+
+/// 켜 둔 동안 새 데이터를 다시 보는 간격. 버전 한 줄만 받으므로 가볍다.
+priv const AGAIN: u64 = 300_000_000
+/// 못 받았으면 더 일찍 다시 본다. 인터넷이 아직 안 붙었거나, GitHub에 일부만 올라온 때다.
+priv const RETRY: u64 = 30_000_000
+
+/// 인터넷을 언제 다시 볼지. 시각은 마이크로초다.
+@derive(Eq)
+pub struct Rounds {
+    /// 물어보고 답을 기다리는 중.
+    pub busy: bool
+    /// 이때가 되면 다시 본다.
+    pub next: u64
+}
+
+pub fn Rounds.new() -> Rounds { Rounds { busy: false, next: 0 } }
+
+pub fn Rounds.due(r: Rounds, now: u64) -> bool { !r.busy && now >= r.next }
+
+pub fn Rounds.asked(mut r: Rounds) { r.busy = true }
+
+pub fn Rounds.answered(mut r: Rounds, now: u64, failed: bool) {
+    r.busy = false
+    r.next = now + (if failed { RETRY } else { AGAIN })
+}
 
 /// 새 데이터가 있는지 본 결과.
 pub enum Fresh {
