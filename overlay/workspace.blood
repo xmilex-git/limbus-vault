@@ -1,5 +1,5 @@
 /// 메피스토펠레스와 그 도구들. 아래로 갈수록 위의 것을 쓴다.
 Workspace {
     toolchain: "0.0.28"
-    members: ["sqlite", "guide", "vision", "brief", "win", "app", "tools", "packer", "collector", "bin/*"]
+    members: ["sqlite", "guide", "vision", "brief", "phone", "win", "app", "tools", "packer", "collector", "bin/*"]
 }

@@ -1,0 +1,128 @@
+/// 언제 읽을지 정한다. 폰은 1초에 두세 번만 화면을 찍을 수 있어서 PC보다 단순하다.
+namespace phone.watch
+
+/// 한 칸짜리 변화도 놓치지 않는 값.
+priv const SLIGHT: u64 = 6
+/// 연속한 두 장이 이만큼 안이면 멈춘 것이다.
+priv const STILL: u64 = 24
+/// 다시 읽는 간격(밀리초). 결과가 그대로면 점점 늘린다.
+priv const SOON: u64 = 600
+priv const SLOWEST: u64 = 5000
+/// 안 멈추는 화면도 이만큼 지나면 읽는다.
+priv const RESTLESS: u64 = 1200
+
+pub enum Step {
+    Keep
+    /// 읽었던 화면이 사라졌다.
+    Clear
+    /// 읽어야 한다. `clear`면 옛 표시는 이미 틀린 것이다.
+    Read { clear: bool }
+}
+
+pub struct Watch {
+    last: Option<vision.change.Thumb>
+    /// 마지막으로 읽은 순간의 축소판과 그 결과.
+    read: Option<vision.change.Thumb>
+    screen: Option<vision.screen.Screen>
+    /// 멈춘 다음에 읽었다.
+    settled: bool
+    still: bool
+    /// 새 화면이 나타나기 시작한 때.
+    since: u64
+    read_at: u64
+    wait: u64
+    /// 제목이 안 보인 횟수. 한 번은 효과가 가린 것일 수 있다.
+    doubt: u8
+}
+
+pub fn Watch.new() -> Watch {
+    Watch { last: .None, read: .None, screen: .None, settled: false, still: false, since: 0, read_at: 0, wait: 0, doubt: 0 }
+}
+
+/// 그대로여도 한 번 더 읽게 한다.
+pub fn Watch.again(mut w: Watch) {
+    w.settled = false
+    w.screen = .None
+    w.wait = SOON
+}
+
+/// 다음에 볼 때까지 쉴 시간(밀리초).
+pub fn Watch.pace(w: Watch) -> u32 {
+    if w.screen is .Some(s) {
+        if w.settled && s.kind == vision.screen.Kind.Other { return 900 }
+    }
+    400
+}
+
+pub fn Watch.add(mut w: Watch, frame: vision.frame.Frame, seen: Option<vision.screen.Kind>, now: u64) -> Step {
+    let thumb = shrink(frame)
+    w.still = if w.last is .Some(l) { l.changed_cells(thumb) <= STILL } else { false }
+    w.last = .Some(thumb)
+    let changed: u64 = if w.read is .Some(r) { r.changed_cells(thumb) } else { std.u64.MAX }
+    if changed < SLIGHT && w.settled { return .Keep }
+    let old: Option<vision.screen.Kind> = if w.screen is .Some(s) { .Some(s.kind) } else { .None }
+    let left = false
+    if old is .Some(was) {
+        if seen is .Some(kind) {
+            if kind == was {
+                w.doubt = 0
+            } else {
+                w.doubt = w.doubt.saturating_add(1)
+                left = kind != vision.screen.Kind.Other || w.doubt >= 2
+            }
+        }
+    }
+    if left {
+        w.screen = .None
+        w.settled = false
+        w.since = now
+        w.wait = 0
+        w.doubt = 0
+    }
+    if w.since == 0 { w.since = now }
+    // 제목이 하나도 없는 화면은 전투나 로딩이다. 글자를 안 읽는다.
+    if seen == .Some(vision.screen.Kind.Other) && w.screen.is_none() {
+        w.read = .Some(thumb)
+        w.settled = w.still
+        return if left { .Clear } else { .Keep }
+    }
+    let ready = w.still || now - w.since >= RESTLESS
+    if !ready || now - w.read_at < w.wait { return if left { .Clear } else { .Keep } }
+    w.read = .Some(thumb)
+    .Read { clear: left }
+}
+
+/// 읽은 결과를 받는다. 새로 알릴 것이면 참.
+pub fn Watch.take(mut w: Watch, screen: vision.screen.Screen, now: u64) -> bool {
+    w.read_at = now
+    w.settled = w.still
+    let same = false
+    if w.screen is .Some(s) {
+        // 흔들리는 동안 덜 읽힌 것으로 잘 읽힌 것을 덮지 않는다.
+        let worse = s.kind == screen.kind && !w.still && s.known() >= screen.known()
+        same = s.agrees(screen) || worse
+    }
+    w.wait = if same { std.num.clamp(w.wait * 2, SOON, SLOWEST) } else { SOON }
+    if !same { w.screen = .Some(screen.clone()) }
+    !same
+}
+
+/// 64×36으로 줄인다. 칸마다 몇 점만 골라 본다.
+priv fn shrink(frame: vision.frame.Frame) -> vision.change.Thumb {
+    let small: Vec<u8> = Vec.with_capacity<u8>(vision.change.THUMB_W * vision.change.THUMB_H * 4)
+    let (w, h) = (frame.width.to_u64(), frame.height.to_u64())
+    for y in 0..vision.change.THUMB_H {
+        for x in 0..vision.change.THUMB_W {
+            let sum: [u32; 3] = [0, 0, 0]
+            for k in 0u64..16 {
+                let px = (x * 4 + k % 4) * w / (vision.change.THUMB_W * 4)
+                let py = (y * 4 + k / 4) * h / (vision.change.THUMB_H * 4)
+                let at = (py * w + px) * 4
+                for c in 0u64..3 { sum[c] += frame.pixels[at + c].to_u32() }
+            }
+            for c in 0u64..3 { small.push((sum[c] / 16).to_u8()) }
+            small.push(255)
+        }
+    }
+    vision.change.Thumb.from_bgra(small)
+}

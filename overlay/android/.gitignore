@@ -1,0 +1,6 @@
+.gradle/
+build/
+local.properties
+# build.sh가 만든다
+app/src/main/jniLibs/
+app/src/main/assets/

@@ -1,0 +1,19 @@
+/// 폰의 화면 읽기. 화면 한 장을 받아 무엇을 어디에 띄울지 글로 돌려준다. 앱은 `android/`에 있다.
+Package {
+    name: "phone"
+    src: "."
+    deps: [
+        Dep { name: "guide", allow_ffi: true }
+        Dep { name: "vision" }
+        Dep { name: "brief", allow_ffi: true }
+        Dep { name: "sqlite", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["phone_*", "JNI_OnLoad"]
+        common: Link {
+            c_sources: ["c/bridge.c", "c/sqlite3.c"]
+            include_dirs: ["c"]
+            c_flags: ["-DSQLITE_THREADSAFE=2", "-DSQLITE_OMIT_LOAD_EXTENSION"]
+        }
+    }
+}

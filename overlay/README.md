@@ -22,6 +22,8 @@
 3. 거울 던전 편성 화면을 열면 추천 공략 최대 3개가 뜸. 하나 누르면 끝
 4. 게임하는 동안 본 창은 최소화. **닫으면 오버레이까지 꺼짐**. 설정에서 「창 닫아도 트레이에 유지」를 켜면 알림 영역에 남음
 
+게임 위에는 등급과 합성 번호, 작은 단추만 뜸. 아래에 적힌 까닭·확률·목표 같은 설명은 본 창의 「지금 화면」에 나옴.
+
 | 표시 | 뜻 |
 | --- | --- |
 | `S` | 공략 필수 |
@@ -169,6 +171,8 @@ blood run packer.main
 | `sqlite` | 운영 체제에 든 SQLite | 어디서나 |
 | `guide` | 공략 데이터, 추천 규칙, 진행 기록, 글 해석 | 어디서나 |
 | `vision` | 화면 종류 판별, 이름 자리, 아이콘 비교, 새 화면 찾기 | 어디서나 |
+| `brief` | 등반 규칙과 표시 자리. PC와 폰이 같이 씀 | 어디서나 |
+| `phone`, `android/` | 폰의 화면 읽기와 앱 ([스펙](../docs/overlay-android-spec.md)) | Android 14 이상 |
 | `packer` | 보관함 → 앱용 묶음(`pack/`) | 어디서나 |
 | `win` | 창, 캡처, 글자 인식, 그리기, 내려받기 | Windows |
 | `app`, `bin/mephistopheles` | 앱의 창과 표시, 앱 프로그램 | Windows |
@@ -185,6 +189,8 @@ python tools/attach_pack.py plain.exe mephistopheles.exe pack data
 ```
 
 `attach_pack.py`가 데이터를 붙인 배포용 파일을 만듦. 붙이지 않은 파일은 `--pack pack`으로 켬.
+
+폰 앱은 Mac에서 `bash android/build.sh`로 만듦. JDK 21, gradle, Android SDK와 NDK가 필요하고, `ANDROID_HOME`, `ANDROID_NDK_HOME`, 서명 열쇠 `MEPHISTO_KEYSTORE`, `MEPHISTO_KEYPASS`를 줌. 열쇠는 저장소에 없고, 같은 열쇠로 만들어야 덮어 설치됨.
 
 자주 쓰는 명령은 저장소 뿌리의 [justfile](../justfile)에 모아 둠. [just](https://github.com/casey/just)를 깔면(`winget install Casey.Just`) 저장소 어디서든 씀.
 

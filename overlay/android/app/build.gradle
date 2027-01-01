@@ -1,0 +1,28 @@
+plugins { id "com.android.application" }
+
+android {
+    namespace "io.github.xmilexgit.mephistopheles"
+    compileSdk 36
+    ndkVersion "28.2.13676358"
+    defaultConfig {
+        applicationId "io.github.xmilexgit.mephistopheles"
+        minSdk 34
+        targetSdk 36
+        versionCode 1
+        versionName "0.1.0"
+        ndk { abiFilters "arm64-v8a" }
+    }
+    signingConfigs {
+        // 열쇠는 저장소에 없다. 같은 열쇠로 만들어야 덮어 설치된다.
+        mine {
+            storeFile file(System.getenv("MEPHISTO_KEYSTORE") ?: "none")
+            storePassword System.getenv("MEPHISTO_KEYPASS")
+            keyAlias "mephistopheles"
+            keyPassword System.getenv("MEPHISTO_KEYPASS")
+        }
+    }
+    buildTypes { release { signingConfig signingConfigs.mine; minifyEnabled false } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+dependencies { implementation "com.google.mlkit:text-recognition-korean:16.0.1" }

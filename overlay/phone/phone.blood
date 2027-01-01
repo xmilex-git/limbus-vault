@@ -1,0 +1,230 @@
+/// 폰 앱이 부르는 함수들. 한 스레드에서만 부른다.
+///
+/// 결과는 줄마다 한 가지를 적은 글이고, 칸은 탭으로 나눈다.
+///
+///     S 배율                         표시 좌표 하나가 몇 픽셀인지
+///     B x y 크기 색 글자             등급 하나
+///     P x y 너비 높이 줄높이         합성 목록의 바탕
+///     L 색 글자 이름                 합성 목록의 한 줄
+///     F 층 덱                        작은 단추. 덱을 모르면 비어 있다
+///     G 번호 가졌는지 이름           기프트 고치기의 한 줄
+namespace phone
+
+/// 폰은 화면이 작아 PC보다 크게 그린다.
+priv const ZOOM: f32 = 1.35
+
+/// 폰의 글자 읽기. 줄마다 `x y 너비 높이 글`을 적어 준다.
+extern service Reader {
+    fn read(pixels: [u8], width: u32, height: u32, mut out: [u8]) -> i32 = "phone_read"
+    fn attach(vm: u64) -> i32 = "phone_attach"
+}
+
+/// Java가 라이브러리를 불러올 때 부른다.
+@export("JNI_OnLoad")
+pub fn on_load(vm: u64, _reserved: u64) -> i32 { provide { Reader } { Reader.attach(vm) } }
+
+priv layer MlKit: vision.screen.Ocr needs { Reader } {
+    fn read(picture: vision.frame.Frame) -> Vec<vision.frame.Line> {
+        if picture.width == 0 || picture.height == 0 { return [] }
+        let out: Vec<u8> = Vec.filled(65536, 0u8)
+        let n = Reader.read(picture.pixels, picture.width, picture.height, mut out)
+        if n <= 0 { return [] }
+        lines_of(std.text.from_utf8_lossy(out.view_of()[0..n.to_u64()]))
+    }
+}
+
+priv fn lines_of(text: str) -> Vec<vision.frame.Line> {
+    let out: Vec<vision.frame.Line> = []
+    for row in text.split("\n") {
+        let c = row.split("\t")
+        if c.len() < 5 { continue }
+        try {
+            out.push(vision.frame.Line {
+                text: c[4].clone(),
+                x: std.num.parse_f32(c[0])?,
+                y: std.num.parse_f32(c[1])?,
+                width: std.num.parse_f32(c[2])?,
+                height: std.num.parse_f32(c[3])?,
+            })
+        } catch {
+            std.Malformed { .. } => {}
+        }
+    }
+    out
+}
+
+/// 앱이 켜져 있는 동안 들고 있는 것.
+priv struct Phone {
+    data: guide.data.Data
+    seer: vision.screen.Seer
+    run: brief.climb.Climb
+    watch: phone.watch.Watch
+}
+
+/// 묶음이 `head`에 적힌 것과 같고 읽히는지 보고 만든다.
+priv fn make(head: [u8], data: [u8], icons: [u8], cards: [u8], titles: [u8], saved: [u8]) -> Option<Phone>
+    needs { std.Unsafe, sqlite.Sqlite }
+{
+    let line = std.text.from_utf8_lossy(head)
+    let .Some(h) = guide.data.header(line) else { return .None }
+    if guide.db.version(data) != h.version || guide.db.version(icons) != h.icons { return .None }
+    let opened: Option<guide.data.Data> = (try guide.db.open(data)).ok()
+    let .Some(d) = move opened else { return .None }
+    let .Some(i) = vision.icon.Icons.parse(icons) else { return .None }
+    let .Some(c) = vision.card.Cards.parse(cards, { name => d.pack_id(name) }) else { return .None }
+    let seer = vision.screen.Seer.new(d, move i, move c, vision.title.Titles.parse(titles))
+    let run = brief.climb.Climb.new(d, std.text.from_utf8_lossy(saved))
+    .Some(Phone { data: d, seer, run, watch: phone.watch.Watch.new() })
+}
+
+/// 못 만들면 0.
+@export("phone_open")
+pub fn open(head: [u8], data: [u8], icons: [u8], cards: [u8], titles: [u8], saved: [u8]) -> u64 {
+    provide { std.Unsafe, sqlite.Sqlite } {
+        let .Some(p) = make(head, data, icons, cards, titles, saved) else { return 0 }
+        std.hot.box_new<Phone>(move p)
+    }
+}
+
+@export("phone_close")
+pub fn close(raw: u64) { std.hot.box_drop<Phone>(raw) }
+
+/// 화면 한 장을 본다. 표시를 바꿔야 하면 1, 그대로면 0. `next`는 다음에 볼 때까지 쉴 시간이다.
+@export("phone_look")
+pub fn look(raw: u64, pixels: [u8], width: u32, height: u32, now: u64, mut next: u32) -> i32 {
+    if pixels.len() != width.to_u64() * height.to_u64() * 4 { return 0 }
+    let p = std.hot.box_take<Phone>(raw)
+    let frame = vision.frame.Frame { width, height, pixels: pixels.to_vec() }
+    let changed = provide { Reader } { provide { MlKit } { see(mut p, frame, now) } }
+    next = p.watch.pace()
+    std.hot.box_put<Phone>(raw, move p)
+    if changed { 1 } else { 0 }
+}
+
+priv fn see(mut p: Phone, frame: vision.frame.Frame, now: u64) -> bool needs { vision.screen.Ocr } {
+    match p.watch.add(frame, p.seer.glance(frame), now) {
+        .Keep => false
+        .Clear => {
+            p.run.leave()
+            true
+        }
+        .Read { clear } => {
+            let screen = p.seer.see(frame)
+            p.seer.rest()
+            if !p.watch.take(screen, now) {
+                if clear { p.run.leave() }
+                return clear
+            }
+            if p.run.seen(p.data, move screen) { p.watch.again() }
+            p.run.restarted = false
+            true
+        }
+    }
+}
+
+/// 게임이 앞에 없다. 읽던 화면을 잊는다.
+@export("phone_rest")
+pub fn rest(raw: u64) {
+    let p = std.hot.box_take<Phone>(raw)
+    p.run.leave()
+    p.watch = phone.watch.Watch.new()
+    std.hot.box_put<Phone>(raw, move p)
+}
+
+/// 작은 단추에서 고친 것. 0 층 내림, 1 층 올림, 2 기프트 `n`을 가졌거나 안 가진 것으로, 3 새 등반.
+@export("phone_act")
+pub fn act(raw: u64, what: i32, n: i32) {
+    let p = std.hot.box_take<Phone>(raw)
+    if what == 0 && p.run.progress.floor > 0 { p.run.progress.floor -= 1 }
+    if what == 1 && p.run.progress.floor < 15 { p.run.progress.floor += 1 }
+    if what == 2 && n >= 0 && n.to_u64() < p.data.gifts.len() { p.run.progress.toggle(n.to_u16()) }
+    if what == 3 { p.run.begin(p.data) }
+    p.run.refresh(p.data)
+    std.hot.box_put<Phone>(raw, move p)
+}
+
+/// 지금 띄울 것.
+@export("phone_marks")
+pub fn marks(raw: u64, width: u32, height: u32, mut out: [u8]) -> i32 {
+    put(std.hot.with_box<Phone, str>(raw, { p => drawn(p, width, height) }), mut out)
+}
+
+/// 저장해 둘 진행.
+@export("phone_saved")
+pub fn saved(raw: u64, mut out: [u8]) -> i32 {
+    put(std.hot.with_box<Phone, str>(raw, { p => p.run.progress.to_text(p.data) }), mut out)
+}
+
+/// 가진 것과 공략이 원하는 것. 잘못 알고 있는 것을 고칠 때 쓴다.
+@export("phone_gifts")
+pub fn gifts(raw: u64, mut out: [u8]) -> i32 {
+    put(std.hot.with_box<Phone, str>(raw, { p => listed(p) }), mut out)
+}
+
+/// 읽은 그대로. 시험할 때 본다.
+@export("phone_heard")
+pub fn heard(raw: u64, mut out: [u8]) -> i32 {
+    put(std.hot.with_box<Phone, str>(raw, { p => read_out(p) }), mut out)
+}
+
+/// `out`에 적고 길이를 돌려준다. 자리가 모자라면 0.
+priv fn put(text: str, mut out: [u8]) -> i32 {
+    let bytes: [u8] = text
+    if bytes.len() > out.len() { return 0 }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_i32()
+}
+
+priv fn colour(ink: brief.plan.Ink) -> u32 {
+    match ink {
+        .S => 0
+        .A => 1
+        .B => 2
+        .Grey => 3
+        .Avoid => 4
+        .Doubt => 5
+        .Good => 6
+    }
+}
+
+priv fn drawn(p: Phone, width: u32, height: u32) -> str {
+    let out = ""
+    let deck: str = if p.run.advisor(p.data) is .Some(a) { a.guide.deck.clone() } else { "" }
+    out.push("F\t${p.run.progress.floor}\t$deck\n")
+    let .Some(tips) = p.run.tips else { return out }
+    let .Some(plan) = brief.plan.plan(tips, (width.to_i32(), height.to_i32()), ZOOM) else { return out }
+    out.push("S\t${plan.scale}\n")
+    for b in plan.badges { out.push("B\t${b.at.x}\t${b.at.y}\t${b.at.w}\t${colour(b.color)}\t${b.letter}\n") }
+    if !plan.lines.is_empty() {
+        out.push("P\t${plan.list.x}\t${plan.list.y}\t${plan.list.w}\t${plan.list.h}\t${brief.plan.ROW}\n")
+    }
+    for l in plan.lines { out.push("L\t${colour(l.color)}\t${l.letter}\t${p.data.gift(l.gift).name}\n") }
+    out
+}
+
+priv fn listed(p: Phone) -> str {
+    let out = ""
+    let all: Vec<u16> = p.run.progress.owned.clone()
+    if p.run.advisor(p.data) is .Some(a) {
+        for w in a.guide.wants {
+            if !all.contains(w.gift) { all.push(w.gift) }
+        }
+    }
+    for g in all {
+        let own: u32 = if p.run.progress.owned.contains(g) { 1 } else { 0 }
+        out.push("G\t$g\t$own\t${p.data.gift(g).name}\n")
+    }
+    out
+}
+
+priv fn read_out(p: Phone) -> str {
+    let .Some(s) = p.run.screen else { return "없음" }
+    let out = "${s.kind.label()} 층 ${p.run.progress.floor}"
+    for i in s.items {
+        let (name, _) = brief.name(p.data, i.what)
+        out.push(" | ")
+        out.push(name)
+        if !i.sure { out.push("?") }
+    }
+    out
+}

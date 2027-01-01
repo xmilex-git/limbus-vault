@@ -97,6 +97,9 @@ pub fn Climb.rest(mut s: Climb) {
     s.packs.clear()
 }
 
+/// 보던 화면이 사라졌다. 알아낸 것은 그대로 두고 표시만 치운다.
+pub fn Climb.leave(mut s: Climb) { s.tips = .None }
+
 /// 데이터가 바뀌었다. 번호가 달라질 수 있어 이름으로 옮긴다.
 pub fn Climb.carry(mut s: Climb, old: guide.data.Data, data: guide.data.Data) {
     let text = s.progress.to_text(old)

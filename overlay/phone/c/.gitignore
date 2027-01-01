@@ -1,0 +1,3 @@
+# build.sh가 받아 둔다
+sqlite3.c
+sqlite3.h

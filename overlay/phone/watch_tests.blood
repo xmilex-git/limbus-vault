@@ -1,0 +1,41 @@
+namespace phone.watch
+
+priv fn grey(level: u8) -> vision.frame.Frame {
+    vision.frame.Frame { width: 128, height: 72, pixels: Vec.filled(128 * 72 * 4, level) }
+}
+
+priv fn screen(kind: vision.screen.Kind) -> vision.screen.Screen {
+    let s = vision.screen.Screen.empty()
+    s.kind = kind
+    s
+}
+
+// 멈춘 화면은 한 번만 읽고, 다른 화면이 되면 표시부터 치운다.
+test "a still screen is read once and cleared when it changes" {
+    let w = Watch.new()
+    assert w.add(grey(90), .Some(.Shop), 1000) is .Keep
+    assert w.add(grey(90), .Some(.Shop), 1400) is .Read { clear: false }
+    assert w.take(screen(.Shop), 1450)
+    assert w.add(grey(90), .Some(.Shop), 9000) is .Keep
+    assert w.add(grey(160), .Some(.Cards), 9400) is .Clear
+    assert w.add(grey(160), .Some(.Cards), 9800) is .Read { clear: false }
+}
+
+// 전투와 로딩에서는 글자를 읽지 않는다.
+test "a screen without a title is never read" {
+    let w = Watch.new()
+    for i in 0u64..20 {
+        assert w.add(grey((i * 12).to_u8()), .Some(.Other), 1000 + i * 400) is .Keep
+    }
+}
+
+// 층을 의심해서 다시 보라고 하면 그대로인 화면도 또 읽는다.
+test "a doubtful screen is read again" {
+    let w = Watch.new()
+    let _ = w.add(grey(90), .Some(.Map), 1000)
+    assert w.add(grey(90), .Some(.Map), 1400) is .Read { .. }
+    assert w.take(screen(.Map), 1450)
+    w.again()
+    assert w.add(grey(90), .Some(.Map), 2400) is .Read { .. }
+    assert w.take(screen(.Map), 2450)
+}

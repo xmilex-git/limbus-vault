@@ -55,6 +55,11 @@ priv fn spot(kind: vision.screen.Kind, tip: brief.Tip, game: Rect, s: f32) -> Re
     let d: f32 = SMALL
     let x = r.right() - SMALL + 6.0
     let y = r.y - 6.0
+    if (tip.look is .Press) && (kind is .Packs) {
+        // 단추 안의 남은 횟수를 가리지 않게 바로 밑에.
+        x = middle - d / 2.0
+        y = r.bottom() + 4.0
+    }
     if !(tip.look is .Press) {
         match kind {
             // 카드 위의 빈자리. 좁으면 카드 위쪽에 걸친다.
@@ -139,9 +144,9 @@ priv fn fuse_lines(tips: brief.Tips) -> Vec<Line> {
     out
 }
 
-/// 무엇을 어디에 그릴지 정한다. 그릴 것이 없으면 `None`.
-pub fn plan(tips: brief.Tips, game: (i32, i32)) -> Option<Plan> {
-    let s = scale(game.0)
+/// 무엇을 어디에 그릴지 정한다. 그릴 것이 없으면 `None`. 화면이 작은 폰은 `zoom`으로 키운다.
+pub fn plan(tips: brief.Tips, game: (i32, i32), zoom: f32 = 1.0) -> Option<Plan> {
+    let s = scale(game.0) * zoom
     let whole = Rect.new(0.0, 0.0, game.0.to_f32() / s, game.1.to_f32() / s)
     let layout = vision.layout.Layout.new(game.0.to_u32(), game.1.to_u32())
     let badges: Vec<Badge> = []
