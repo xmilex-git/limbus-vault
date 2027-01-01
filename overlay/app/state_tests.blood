@@ -2,6 +2,10 @@ namespace app.state
 
 priv const NOW: str = "2026-12-25 12:00:00"
 priv const JINDONG: str = "르누아르 진동·충전덱"
+/// 1층에서 코스트 기프트를 꼭 얻고 가는 덱.
+priv const RYOSHU: str = "거미집의 검 료슈"
+/// 2층에 낙화를 지나는 덱. 생강꽃 가지가 필수다.
+priv const HWAJIN: str = "정통 화진덱"
 
 priv fn state() -> State needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
     let supply = app.supply.Supply.open(app.supply.Source.folder("pack")?)?
@@ -137,8 +141,8 @@ priv fn survives(s: State) -> bool {
 }
 
 /// 고난이 붙은 카드 넷에서 권하는 것들.
-priv fn two_cards(names: [str], floor: u8) -> Vec<str> needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
-    let s = chose(JINDONG)?
+priv fn two_cards(name: str, names: [str], floor: u8) -> Vec<str> needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
+    let s = chose(name)?
     s.progress.floor = floor
     let shot = screen(.Cards, .None, gifts(s, names))
     shot.trials.push(guide.trial.Trial.parse(1, "공격 레벨 +3, 최대 체력 +5%"))
@@ -172,7 +176,7 @@ priv fn swap_window(title: str) -> vision.screen.Screen {
 
 /// 1층에서 첫 팩에 들어간 상태.
 priv fn first_floor() -> State needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
-    let s = chose(JINDONG)?
+    let s = chose(HWAJIN)?
     let first = pack_id(s, "둥지, 공방, 기술")
     let _ = s.seen(screen(.Map, .Some(1), [pack(first)]))
     s
@@ -235,9 +239,9 @@ priv fn five_packs(from: u16) -> vision.screen.Screen {
 test "two cards are chosen by what they do to clashes" {
     provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 고난이 붙은 카드는 합에 덜 불리한 둘을 권하고, 필수 기프트가 있으면 그것이 먼저다.
-        assert two_cards(["흰 목화", "부적 묶음", "녹슨 입마개", "재에서 재로"], 4)? == ["녹슨 입마개", "재에서 재로"]
-        assert two_cards(["생강꽃 가지", "부적 묶음", "녹슨 입마개", "재에서 재로"], 4)? == ["생강꽃 가지", "녹슨 입마개"]
-        let coin = two_cards(["흰 목화", "황금색 항아리", "녹슨 입마개", "재에서 재로"], 2)?
+        assert two_cards(JINDONG, ["흰 목화", "부적 묶음", "녹슨 입마개", "재에서 재로"], 4)? == ["녹슨 입마개", "재에서 재로"]
+        assert two_cards(JINDONG, ["탱고 닭양념장", "부적 묶음", "녹슨 입마개", "재에서 재로"], 4)? == ["탱고 닭양념장", "녹슨 입마개"]
+        let coin = two_cards(RYOSHU, ["심장 리액트 모듈", "황금색 항아리", "W사 보급 모자", "의체관절 서보모터"], 2)?
         assert coin.contains("황금색 항아리")
     }
 }
@@ -335,8 +339,8 @@ test "a missed floor is worked out from the pack" {
             return
         }
         assert tip.0 == "일반 새로고침 권장"
-        assert pilled(tips, "돈키호테 스킬 교체") == .Some(true)
-        assert pilled(tips, "히스클리프 스킬 교체") == .Some(false)
+        assert pilled(tips, "히스클리프 스킬 교체") == .Some(true)
+        assert pilled(tips, "돈키호테 스킬 교체") == .Some(false)
         assert say(tips).starts_with("생강꽃 가지 먼저")
         // 진열돼 있으면 새로고침하지 않고 산다.
         let ginger = shop_with(s, "생강꽃 가지")
