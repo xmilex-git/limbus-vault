@@ -1,0 +1,564 @@
+/// 공략 데이터를 어디서 가져올지. 받아 둔 것, 없으면 실행 파일 뒤에 붙어 있는 것.
+///
+/// 붙이는 것은 `tools/attach_pack.py`다. 숫자는 모두 리틀 엔디언이고 위치는 파일 처음부터 센다.
+///
+///     실행 파일 | 묶음들 | 목록 | 끝
+///     목록: 묶음마다 이름 길이 u16, 이름, 위치 u64, 크기 u64
+///     끝 36바이트: 실행 파일 크기 u64, 목록 위치 u64, 목록 크기 u64, 묶음 수 u32, "MEPHPACK"
+///
+/// 묶음은 메모리에 들고 있지 않는다. `Source`가 자리만 알고, 필요할 때 그만큼만 읽는다.
+namespace app.supply
+
+priv const HOST: str = "raw.githubusercontent.com"
+priv const FOLDER: str = "/xmilex-git/limbus-vault/main/overlay/pack/"
+/// 묶음들의 버전만 적힌 한 줄. 이것만 봐도 새 데이터인지 안다.
+priv const HEAD: str = "head"
+priv const DATA: str = "data.db"
+priv const PICTURES: str = "icons.bin"
+priv const NOTES: str = "notes.bin"
+priv const CARDS: str = "cards.bin"
+priv const TITLES: str = "titles.bin"
+priv const LOGO: str = "logo.png"
+/// 어느 앱 버전이 어떤 데이터를 받았는지. 앱이 바뀌면 앱에 든 것이 더 새것일 수 있다.
+priv const STAMP: str = "받은 데이터"
+pub const VERSION: str = "0.2.0"
+pub const RELEASES: str = "https://github.com/xmilex-git/limbus-vault/releases"
+
+priv const MAGIC: [u8; 8] = b"MEPHPACK"
+priv const FOOTER: u64 = 36
+/// `icons.bin`에서 아이콘 하나의 특징 크기. 그 뒤에 PNG 위치 표가 온다.
+priv const FEATURE: u64 = 1024
+
+/// 데이터를 못 읽었다.
+@derive(Eq, Show)
+pub struct Broken { pub why: str }
+
+/// 묶음 하나의 자리.
+@derive(Eq)
+pub struct Entry {
+    pub name: str
+    /// 비어 있으면 실행 파일 안에 있다. 아니면 폴더에서 본 파일 이름이다.
+    pub file: str
+    pub at: u64
+    pub size: u64
+}
+
+/// 묶음들을 읽어 올 자리. 글자와 숫자뿐이라 다른 스레드로 복사해 넘긴다.
+@derive(Eq)
+pub enum Source {
+    /// 실행 파일(또는 `--pack` 폴더)에 든 것.
+    Built { path: str, entries: Vec<Entry> }
+    /// 받아 둔 것. `store`는 데이터베이스 파일이고 `data`, `icons`, `notes`는 거기 든 버전이다.
+    /// 버전이 비어 있으면 앱에 든 것과 같아서 받지 않은 것이다.
+    Kept { path: str, entries: Vec<Entry>, store: str, data: str, icons: str, notes: str }
+}
+
+/// 화면 스레드가 쓰는 데이터.
+pub struct Supply {
+    pub data: guide.data.Data
+    pub icons: vision.icon.Icons
+    pub source: Source
+}
+
+/// 지금 쓰는 묶음들의 버전. 인터넷을 보는 스레드에 넘긴다.
+@derive(Eq)
+pub struct Versions {
+    pub version: str
+    pub icons: str
+    pub notes: str
+}
+
+// ── 자리 ────────────────────────────────────────────────────────────────
+
+/// 실행 파일에 붙은 것을 찾는다. 안 붙어 있으면 `folder`(`--pack`)의 파일들을 쓴다.
+pub fn Source.find(folder: str) -> Source needs { std.sys.Process, std.sys.Fs } fails { Broken } {
+    let own: str = std.sys.Process.self_path() catch {
+        std.sys.IoError { .. } => "",
+    }
+    if !own.is_empty() {
+        let attached = Source.attached(own)?
+        if move attached is .Some(s) { return s }
+    }
+    if folder.is_empty() { fail Broken { why: "실행 파일에 데이터가 없음. --pack <폴더> 필요" } }
+    Source.folder(folder)?
+}
+
+/// `path` 뒤에 붙은 묶음들. 안 붙어 있으면 `None`.
+pub fn Source.attached(path: str) -> Option<Source> needs { std.sys.Fs } fails { Broken } {
+    let size = size_of(path)?
+    if size < FOOTER { return .None }
+    let end = read_range(path, size - FOOTER, FOOTER)?
+    for i in 0..MAGIC.len() {
+        if end[28 + i] != MAGIC[i] { return .None }
+    }
+    let base = std.bytes.load_u64_le(end, 0)
+    let at = std.bytes.load_u64_le(end, 8)
+    let long = std.bytes.load_u64_le(end, 16)
+    let count = std.bytes.load_u32_le(end, 24).to_u64()
+    // 더하다 넘치지 않게 뺄셈으로 본다.
+    if at > size - FOOTER || base > at || long != size - FOOTER - at { fail torn() }
+    let table = read_range(path, at, long)?
+    let entries: Vec<Entry> = []
+    let from: u64 = 0
+    for _ in 0..count {
+        if from + 2 > long { fail torn() }
+        let name = from + 2
+        let length = std.bytes.load_u16_le(table, from).to_u64()
+        if name + length + 16 > long { fail torn() }
+        let label: str = std.bytes.to_str(table.view_of()[name..name + length]) catch {
+            std.Malformed { .. } => fail torn(),
+        }
+        let start = std.bytes.load_u64_le(table, name + length)
+        let many = std.bytes.load_u64_le(table, name + length + 8)
+        if start < base || start > at || many > at - start { fail torn() }
+        entries.push(Entry { name: label, file: "", at: start, size: many })
+        from = name + length + 16
+    }
+    .Some(Source.Built { path: path.clone(), entries: entries })
+}
+
+/// 붙이지 않고 쓸 때. `overlay/pack` 폴더를 주면 그 옆의 `data`와 로고도 찾는다.
+pub fn Source.folder(folder: str) -> Source needs { std.sys.Fs } fails { Broken } {
+    let entries: Vec<Entry> = []
+    for (name, file) in [
+        (HEAD, "head"),
+        (DATA, "data.db"),
+        (PICTURES, "icons.bin"),
+        (NOTES, "notes.bin"),
+        (CARDS, "../data/cards.bin"),
+        (TITLES, "../data/titles.bin"),
+        (LOGO, "../app/logo.png"),
+    ] {
+        let size = size_of(std.path.join(folder, file))?
+        entries.push(Entry { name: name.clone(), file: file.clone(), at: 0, size: size })
+    }
+    Source.Built { path: folder.clone(), entries: entries }
+}
+
+/// 받아 둔 것을 빼고, 앱에 든 것만 가리킨다.
+pub fn Source.base(s: Source) -> Source {
+    match s {
+        .Built { path, entries } => Source.Built { path: path.clone(), entries: entries.clone() },
+        .Kept { path, entries, .. } => Source.Built { path: path.clone(), entries: entries.clone() },
+    }
+}
+
+// ── 읽기 ────────────────────────────────────────────────────────────────
+
+priv fn torn() -> Broken { Broken { why: "앱에 든 데이터 깨짐" } }
+
+priv fn size_of(file: str) -> u64 needs { std.sys.Fs } fails { Broken } {
+    let stat = std.sys.Fs.stat(file) catch {
+        std.sys.IoError { .. } => fail Broken { why: "$file 없음" },
+    }
+    stat.len
+}
+
+/// 파일의 `at`부터 `size`바이트. 모자라면 실패다.
+priv fn read_range(file: str, at: u64, size: u64) -> Vec<u8> needs { std.sys.Fs } fails { Broken } {
+    let bytes = std.bytes.Bytes.with_capacity(size)
+    let got: u64 = try {
+        let fd = std.sys.Fs.open(file, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.read_at(fd, at, size, mut bytes)?
+    } catch {
+        std.sys.IoError { .. } => fail Broken { why: "$file 읽기 실패" },
+    }
+    if got != size { fail Broken { why: "$file 덜 읽음" } }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+/// 앱에 든 묶음의 일부.
+priv fn read_built(path: str, entries: [Entry], name: str, at: u64, size: u64) -> Vec<u8>
+    needs { std.sys.Fs } fails { Broken }
+{
+    for e in entries {
+        if e.name == name {
+            if at > e.size || size > e.size - at { fail torn() }
+            if e.file.is_empty() { return read_range(path, e.at + at, size)? }
+            return read_range(std.path.join(path, e.file), at, size)?
+        }
+    }
+    fail Broken { why: "$name 없음" }
+}
+
+priv fn built_size(entries: [Entry], name: str) -> u64 fails { Broken } {
+    for e in entries {
+        if e.name == name { return e.size }
+    }
+    fail Broken { why: "$name 없음" }
+}
+
+/// 데이터베이스에 받아 둔 덩어리. 스레드마다 따로 열고, 고치지 않는다.
+priv fn read_blob(file: str, name: str) -> Vec<u8> needs { std.Unsafe, sqlite.Sqlite } fails { Broken } {
+    let found: Option<Vec<u8>> = .None
+    try {
+        let db = sqlite.Db.open(file)?
+        defer sqlite.Db.close(move db)?
+        db.exec("PRAGMA query_only = 1")?
+        db.query("SELECT bytes FROM blob WHERE name = ?", [sqlite.Value.Text(name.clone())]) { mut row =>
+            found = .Some(row.blob(0))
+        }?
+    } catch {
+        sqlite.SqlError { .. } => fail Broken { why: "받아 둔 $name 읽기 실패" },
+    }
+    let .Some(bytes) = found else { fail Broken { why: "받아 둔 $name 없음" } }
+    bytes
+}
+
+/// 받아 둔 것이면 그 데이터베이스와 버전.
+priv fn kept_in(s: Source, name: str) -> Option<(str, str)> {
+    let .Kept { store, data, icons, notes, .. } = s else { return .None }
+    let version: str = if name == DATA {
+        data.clone()
+    } else if name == PICTURES {
+        icons.clone()
+    } else if name == NOTES {
+        notes.clone()
+    } else {
+        ""
+    }
+    if version.is_empty() { return .None }
+    .Some((store.clone(), version))
+}
+
+/// 묶음 하나를 통째로 읽는다. 받아 둔 것이면 깨지지 않았는지도 본다.
+pub fn Source.read(s: Source, name: str) -> Vec<u8>
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
+{
+    if kept_in(s, name) is .Some(place) {
+        let bytes = read_blob(place.0, name)?
+        if guide.db.version(bytes) != place.1 { fail Broken { why: "받아 둔 $name 깨짐" } }
+        return bytes
+    }
+    Source.read_base(s, name)?
+}
+
+/// 받아 둔 것이 있어도 앱에 든 것을 읽는다.
+priv fn Source.read_base(s: Source, name: str) -> Vec<u8> needs { std.sys.Fs } fails { Broken } {
+    match s {
+        .Built { path, entries } => read_built(path, entries, name, 0, built_size(entries, name)?)?,
+        .Kept { path, entries, .. } => read_built(path, entries, name, 0, built_size(entries, name)?)?,
+    }
+}
+
+priv fn read_base_part(s: Source, name: str, at: u64, size: u64) -> Vec<u8> needs { std.sys.Fs } fails { Broken } {
+    match s {
+        .Built { path, entries } => read_built(path, entries, name, at, size)?,
+        .Kept { path, entries, .. } => read_built(path, entries, name, at, size)?,
+    }
+}
+
+/// 버스 그림.
+pub fn Source.logo(s: Source) -> Vec<u8> needs { std.sys.Fs } fails { Broken } {
+    Source.read_base(s, LOGO)?
+}
+
+/// 앱에 든 묶음들의 버전.
+priv fn built_in(s: Source) -> (u32, Versions) needs { std.sys.Fs } fails { Broken } {
+    let line = std.text.from_utf8_lossy(Source.read_base(s, HEAD)?)
+    let .Some(head) = guide.data.header(line) else { fail torn() }
+    (head.format, Versions { version: "${head.version}", icons: "${head.icons}", notes: "${head.notes}" })
+}
+
+/// 화면에 그릴 48×48 PNG. 처음 그릴 때 한 번만 부른다. 못 읽으면 빈 것이다.
+pub fn picture(source: Source, id: u16) -> Vec<u8> needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } {
+    find_picture(source, id) catch {
+        Broken { .. } => [],
+    }
+}
+
+priv fn find_picture(source: Source, id: u16) -> Vec<u8>
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
+{
+    let n = id.to_u64()
+    if kept_in(source, PICTURES) is .Some(place) {
+        // 데이터베이스에서는 어차피 통째로 읽힌다.
+        let all = read_blob(place.0, PICTURES)?
+        let count = number(all, 4)?
+        if n >= count { fail torn() }
+        let table = 8 + count * FEATURE
+        let images = table + (count + 1) * 4
+        let from = images + number(all, table + n * 4)?
+        let to = images + number(all, table + n * 4 + 4)?
+        if from > to || to > all.len() { fail torn() }
+        return all.view_of()[from..to].to_vec()
+    }
+    let count = number(read_base_part(source, PICTURES, 4, 4)?, 0)?
+    if n >= count { fail torn() }
+    let table = 8 + count * FEATURE
+    let images = table + (count + 1) * 4
+    let ends = read_base_part(source, PICTURES, table + n * 4, 8)?
+    let from = number(ends, 0)?
+    let to = number(ends, 4)?
+    if from > to { fail torn() }
+    read_base_part(source, PICTURES, images + from, to - from)?
+}
+
+priv fn number(bytes: [u8], at: u64) -> u64 fails { Broken } {
+    if at > bytes.len() || bytes.len() - at < 4 { fail torn() }
+    std.bytes.load_u32_le(bytes, at).to_u64()
+}
+
+// ── 데이터 ──────────────────────────────────────────────────────────────
+
+/// 받아 둔 것이 멀쩡하면 그것, 아니면 앱에 든 것. `file`은 `store`의 데이터베이스 파일이고
+/// `built`는 [[Source.find]]가 찾은 것이다.
+pub fn Supply.load(store: guide.store.Store, file: str, built: Source) -> Supply
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
+{
+    let .Some(s) = cached(store, file, built)? else { return Supply.open(built.base())? }
+    s
+}
+
+/// 그 자리에 있는 것을 읽는다. 자리만 받으므로 어느 스레드에서나 부를 수 있다.
+pub fn Supply.open(move source: Source) -> Supply
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
+{
+    let data = source.data()?
+    let icons = source.icons()?
+    Supply { data: data, icons: icons, source: source }
+}
+
+pub fn Supply.versions(s: Supply) -> Versions {
+    Versions { version: s.data.version.clone(), icons: s.data.icons.clone(), notes: s.data.notes.clone() }
+}
+
+priv fn Source.data(s: Source) -> guide.data.Data
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
+{
+    let bytes = s.read(DATA)?
+    let data = guide.db.open(bytes) catch {
+        guide.data.LoadError.Newer => fail Broken { why: NEWER },
+        guide.data.LoadError.Broken(why) => fail Broken { why: why.clone() },
+    }
+    data
+}
+
+priv fn Source.icons(s: Source) -> vision.icon.Icons
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
+{
+    if kept_in(s, PICTURES).is_none() { return built_icons(s)? }
+    let .Some(icons) = vision.icon.Icons.parse(s.read(PICTURES)?) else { fail Broken { why: "그림 깨짐" } }
+    icons
+}
+
+/// 앱에 든 그림 묶음에서 견주는 데 쓰는 앞부분만 읽는다.
+priv fn built_icons(s: Source) -> vision.icon.Icons needs { std.sys.Fs } fails { Broken } {
+    let .Some(size) = vision.icon.Icons.head_size(read_base_part(s, PICTURES, 0, 8)?) else { fail torn() }
+    let .Some(icons) = vision.icon.Icons.parse(read_base_part(s, PICTURES, 0, size)?) else { fail torn() }
+    icons
+}
+
+/// 화면을 읽는 스레드가 쓸 것. 그 스레드에서 부른다. 화면 스레드와 나눠 갖는 것이 없다.
+pub fn Source.seer(s: Source) -> vision.screen.Seer
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
+{
+    let data = s.data()?
+    let icons = s.icons()?
+    let made = vision.card.Cards.parse(s.read(CARDS)?, { name => data.pack_id(name) })
+    let .Some(cards) = made else { fail torn() }
+    let titles = vision.title.Titles.parse(s.read(TITLES)?)
+    vision.screen.Seer.new(data, move icons, move cards, move titles)
+}
+
+pub fn Supply.seer(s: Supply) -> vision.screen.Seer
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
+{
+    s.source.seer()?
+}
+
+/// 저장소에서 읽는다. 읽다가 실패한 것은 없는 것으로 친다.
+priv fn blob_of(store: guide.store.Store, name: str) -> Option<Vec<u8>> needs { std.Unsafe, sqlite.Sqlite } {
+    store.get(name) catch {
+        guide.store.StoreError { .. } => .None,
+    }
+}
+
+priv fn cached(store: guide.store.Store, file: str, built: Source) -> Option<Supply>
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
+{
+    let saved: Option<str> = store.load(STAMP) catch {
+        guide.store.StoreError { .. } => .None,
+    }
+    let .Some(stamp) = saved else { return .None }
+    let mine = "$VERSION "
+    if !stamp.starts_with(mine) { return .None }
+    let version: str = stamp[mine.len()..].clone()
+    let .Some(bytes) = blob_of(store, DATA) else { return .None }
+    let opened: Option<guide.data.Data> = (try check(bytes, version)).ok()
+    let .Some(data) = opened else { return .None }
+
+    let (_, own) = built_in(built)?
+    let kept_icons = ""
+    let read: Option<vision.icon.Icons> = .None
+    if data.icons == own.icons {
+        read = .Some(built_icons(built)?)
+    } else {
+        let .Some(pictures) = blob_of(store, PICTURES) else { return .None }
+        if guide.db.version(pictures) != data.icons { return .None }
+        kept_icons = data.icons.clone()
+        read = vision.icon.Icons.parse(pictures)
+    }
+    let .Some(icons) = read else { return .None }
+    let kept_notes: str = if data.notes == own.notes { "" } else { data.notes.clone() }
+    let source = match built {
+        .Built { path, entries } | .Kept { path, entries, .. } => Source.Kept {
+            path: path.clone(),
+            entries: entries.clone(),
+            store: file.clone(),
+            data: version,
+            icons: kept_icons,
+            notes: kept_notes,
+        },
+    }
+    .Some(Supply { data: data, icons: icons, source: source })
+}
+
+/// 공략 글과 그림. 몇 MB라서 글을 펼칠 때만 읽는다. 받아 둔 것이 상했으면 앱에 든 것을 쓴다.
+pub fn shelf(store: guide.store.Store, data: guide.data.Data, source: Source) -> guide.shelf.Shelf
+    needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { Broken }
+{
+    let (_, own) = built_in(source)?
+    if data.notes != own.notes {
+        if blob_of(store, NOTES) is .Some(bytes) {
+            if guide.db.version(bytes) == data.notes {
+                let kept = guide.shelf.Shelf.parse(bytes.clone())
+                if move kept is .Some(s) { return s }
+            }
+        }
+    }
+    let .Some(s) = guide.shelf.Shelf.parse(Source.read_base(source, NOTES)?) else { fail torn() }
+    s
+}
+
+/// 형식뿐 아니라 받다가 깨지지 않았는지도 본다.
+priv fn check(bytes: Vec<u8>, wanted: str) -> guide.data.Data
+    needs { std.Unsafe, sqlite.Sqlite } fails { guide.data.LoadError }
+{
+    if guide.db.version(bytes) != wanted { fail guide.data.LoadError.Broken("덜 받았거나 깨짐") }
+    guide.db.open(bytes)?
+}
+
+// ── 받기 ────────────────────────────────────────────────────────────────
+
+priv const NEWER: str = "앱보다 새로운 데이터 형식"
+
+/// 새 데이터가 있는지 본 결과.
+pub enum Fresh {
+    Same
+    New(Received)
+    /// 이 앱이 못 읽는 새 형식이다. 앱을 바꿔야 한다.
+    NeedsNewApp
+    Failed(str)
+}
+
+/// 받은 묶음. [[keep]]한 다음 [[Supply.load]]로 다시 읽는다.
+pub struct Received {
+    pub version: str
+    /// 바뀐 것만.
+    pub packs: Vec<Pack>
+}
+
+pub struct Pack { pub name: str, pub bytes: Vec<u8> }
+
+/// 인터넷에서 새 데이터를 본다. 오래 걸릴 수 있어 화면 스레드에서 부르지 않는다.
+pub fn fetch(move now: Versions) -> Fresh
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite }
+{
+    look_for(now) catch {
+        Broken { why } => Fresh.Failed(why.clone()),
+    }
+}
+
+priv fn look_for(now: Versions) -> Fresh
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite } fails { Broken }
+{
+    let line = std.text.from_utf8_lossy(download(HEAD, 1 << 10)?)
+    let .Some(head) = guide.data.header(line) else { fail Broken { why: "데이터 버전 못 읽음" } }
+    // 앱보다 옛 형식이면 앱에 든 것이 더 새것이다.
+    if head.format < guide.data.FORMAT { return .Same }
+    if head.format > guide.data.FORMAT { return .NeedsNewApp }
+    if head.version == now.version && head.icons == now.icons && head.notes == now.notes { return .Same }
+
+    let version: str = "${head.version}"
+    let bytes = pack(DATA, version)?
+    let opened = try check(bytes, version)
+    let (icons, notes) = match opened {
+        .Ok(data) => (data.icons.clone(), data.notes.clone()),
+        .Err(.Newer) => return .NeedsNewApp,
+        .Err(.Broken(why)) => fail Broken { why: why.clone() },
+    }
+    let packs: Vec<Pack> = [Pack { name: DATA.clone(), bytes: bytes }]
+    if icons != now.icons {
+        let got = pack(PICTURES, icons)?
+        if vision.icon.Icons.parse(got).is_none() { fail Broken { why: "그림 깨짐" } }
+        packs.push(Pack { name: PICTURES.clone(), bytes: got })
+    }
+    if notes != now.notes {
+        let got = pack(NOTES, notes)?
+        if guide.shelf.Shelf.parse(got.clone()).is_none() { fail Broken { why: "공략 글 깨짐" } }
+        packs.push(Pack { name: NOTES.clone(), bytes: got })
+    }
+    .New(Received { version: version, packs: packs })
+}
+
+priv fn download(name: str, limit: u64) -> Vec<u8> needs { std.Unsafe, win.sys.Win, win.com.Com } fails { Broken } {
+    win.net.get(HOST, "$FOLDER$name", limit) catch {
+        win.com.Failed { what, .. } => fail Broken { why: what.clone() },
+    }
+}
+
+/// 묶음 하나를 받는다. `head`에 적힌 것과 다르면 덜 받은 것이다.
+priv fn pack(name: str, wanted: str) -> Vec<u8> needs { std.Unsafe, win.sys.Win, win.com.Com } fails { Broken } {
+    let bytes = download(name, 64 << 20)?
+    if guide.db.version(bytes) != wanted { fail Broken { why: "$name 덜 받음" } }
+    bytes
+}
+
+/// 받은 것을 남긴다. 실패하면 지금 쓰던 것을 그대로 쓴다.
+pub fn keep(mut store: guide.store.Store, got: Received)
+    needs { std.Unsafe, sqlite.Sqlite } fails { guide.store.StoreError }
+{
+    for p in got.packs {
+        store.put(p.name, p.bytes)?
+    }
+    store.save(STAMP, "$VERSION ${got.version}")?
+}
+
+/// 새 앱 버전이 있으면 그 번호.
+pub fn newer_app() -> Option<str> needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let path = "/repos/xmilex-git/limbus-vault/releases?per_page=10"
+    let bytes: Vec<u8> = win.net.get("api.github.com", path, 1 << 20) catch {
+        win.com.Failed { .. } => return .None,
+    }
+    let text: str = std.bytes.to_str(bytes) catch {
+        std.Malformed { .. } => return .None,
+    }
+    let .Some(v) = newest(text) else { return .None }
+    if numbers(v).cmp(numbers(VERSION)) is .Greater { .Some(v) } else { .None }
+}
+
+/// 릴리스 목록에서 가장 높은 `mephistopheles-v1.2.3`의 번호.
+priv fn newest(json: str) -> Option<str> {
+    let prefix = "mephistopheles-v"
+    let best: Option<str> = .None
+    let parts = json.split("\"tag_name\"")
+    for i in 1..parts.len() {
+        let cells = parts[i].split("\"")
+        if cells.len() < 2 || !cells[1].starts_with(prefix) { continue }
+        let v: str = cells[1][prefix.len()..].clone()
+        let lower = if best is .Some(b) { numbers(v).cmp(numbers(b)) is .Less } else { false }
+        if !lower { best = .Some(v) }
+    }
+    best
+}
+
+priv fn numbers(version: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for n in version.split(".") {
+        let v: u64 = std.text.parse_u64(n) ?? 0
+        out.push(if v > 0xFFFF_FFFF { 0 } else { v })
+    }
+    out
+}

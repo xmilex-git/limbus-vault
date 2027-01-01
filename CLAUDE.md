@@ -9,7 +9,7 @@ Obsidian 보관함. 림버스 컴퍼니 거울 던전 덱 공략을 한글로 �
   - [0001](docs/adr/0001-atomic-notes-official-name-links.md) 원자 노트 + 공식명 링크
   - [0002](docs/adr/0002-season-8-only-and-own-notes-as-db.md) 시즌 8만, 우리 노트가 DB
   - [0003](docs/adr/0003-github-private-repo-no-notion.md) GitHub private repo로 보관, Notion 안 씀
-  - [0004](docs/adr/0004-overlay-pure-rust-screen-only.md) 오버레이는 순수 Rust, 화면만 읽기
+  - [0004](docs/adr/0004-overlay-native-screen-only.md) 오버레이는 Blood로 직접, 화면만 읽기
   - [0005](docs/adr/0005-no-injection-keep-window-capture-open.md) 게임에 DLL을 넣지 않고 창 캡처를 켜 두기
   - [0006](docs/adr/0006-embedded-sqlite.md) 데이터와 기록은 앱에 든 SQLite에
 - 오버레이 앱(`overlay/`)을 고칠 땐 [docs/overlay-spec.md](docs/overlay-spec.md)(정한 것, 우선), [docs/overlay-design.md](docs/overlay-design.md), [overlay/README.md](overlay/README.md).
@@ -27,7 +27,7 @@ Obsidian 보관함. 림버스 컴퍼니 거울 던전 덱 공략을 한글로 �
 | `림버스/_첨부/기프트/`, `림버스/_첨부/인격/` | 아이콘 `<공식명>.webp` |
 | `림버스/_첨부/공략/` | 공략표 그림 `<덱> - <난이도> 1 편성.png` · `2 등반 루트.png` · `3 익스트림.png` (`route_png.py`로 생성) |
 | `림버스/조합표.base` | Obsidian Bases 조합표 뷰 |
-| `overlay/` | 거울 던전 오버레이 앱 「메피스토펠레스」 (앱과 도구는 `overlay/blood`의 Blood. `overlay/crates`는 예전 Rust판). 노트가 아니라 코드. 공략을 고치면 `overlay/guides/*.toml`도 고치고 `packer`로 다시 묶는다 |
+| `overlay/` | 거울 던전 오버레이 앱 「메피스토펠레스」 (Blood). 노트가 아니라 코드. 공략을 고치면 `overlay/guides/*.toml`도 고치고 `packer`로 다시 묶는다 |
 
 ## 규칙
 

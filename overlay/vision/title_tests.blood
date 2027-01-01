@@ -1,0 +1,75 @@
+namespace vision.title
+
+/// 시험은 `overlay`에서 돌린다.
+priv fn built_in() -> Titles needs { std.sys.Fs } fails { std.sys.IoError } {
+    Titles.parse(std.sys.Fs.read("data/titles.bin")?)
+}
+
+test "a popup wins over the screen behind it" {
+    let guess = decide([(0.99, vision.screen.Kind.BattleReward), (0.96, vision.screen.Kind.Acquired)])
+    assert guess == Guess.Sure(vision.screen.Kind.Acquired)
+}
+
+test "close or weak scores go to ocr" {
+    assert decide([(0.94, vision.screen.Kind.Sell), (0.93, vision.screen.Kind.Upgrade)]) == Guess.Unclear
+    assert decide([(0.7, vision.screen.Kind.Shop)]) == Guess.Unclear
+    assert decide([(0.4, vision.screen.Kind.Shop)]) == Guess.Nothing
+    let none: Vec<(f32, vision.screen.Kind)> = []
+    assert decide(none) == Guess.Nothing
+}
+
+/// 3440×1440에서 위 35줄이 띠에 잘리고, 남은 제목도 위로 갈수록 어두운 테마팩 화면.
+priv fn wide_packs(titles: Titles, kept: f32, right: i32) -> vision.frame.Frame {
+    let w: i32 = 3440
+    let h: i32 = 1440
+    let at: u64 = 0
+    while !(SPOTS[at].kind is .Packs) { at += 1 }
+    let known: [f32] = titles.patterns[at * SIZE..(at + 1) * SIZE]
+    let area = place(vision.layout.Layout.new(3440, 1440), SPOTS[at], (right, 0))
+    let pixels: Vec<u8> = Vec.filled<u8>(3440 * 1440 * 4, 0)
+    for y in 35i32..h {
+        for x in 0i32..w {
+            let u: i32 = x - area.x
+            let v: i32 = y - area.y
+            let light: f32 = 20.0
+            if u >= 0 && u < area.width && v >= 0 && v < area.height {
+                let i: u64 = u.to_u64() * W / area.width.to_u64()
+                let j: u64 = v.to_u64() * H / area.height.to_u64()
+                let fade: f32 = std.f32.min(0.5 + (y - 35).to_f32() / 120.0, 1.0)
+                light = 20.0 + (known[j * W + i] * 2500.0 + 60.0) * fade * kept
+            }
+            let p: u64 = (y * w + x).to_u64() * 4
+            let shade: u8 = std.f32.clamp(light, 1.0, 255.0).to_u8()
+            pixels[p] = shade
+            pixels[p + 1] = shade
+            pixels[p + 2] = shade
+        }
+    }
+    vision.frame.Frame { width: 3440, height: 1440, pixels: move pixels }
+}
+
+test "a title cut by a wide screen is still known" {
+    provide { std.sys.SystemFs } {
+        let titles = built_in()?
+        let layout = vision.layout.Layout.new(3440, 1440)
+        for right in [0i32, 4, 10] {
+            let packs = wide_packs(titles, 1.0, right)
+            assert titles.find(packs, layout) == Guess.Sure(vision.screen.Kind.Packs)
+        }
+        assert titles.find(wide_packs(titles, 0.0, 0), layout) == Guess.Nothing
+    }
+}
+
+test "only a clear winner stands out" {
+    let lone = stands_out([(0.8, vision.screen.Kind.Packs), (0.5, vision.screen.Kind.Shop)])
+    assert lone == Guess.Sure(vision.screen.Kind.Packs)
+    assert stands_out([(0.8, vision.screen.Kind.Packs), (0.7, vision.screen.Kind.Shop)]) == Guess.Unclear
+    assert stands_out([(0.7, vision.screen.Kind.Packs)]) == Guess.Unclear
+}
+
+test "every spot has a pattern" {
+    provide { std.sys.SystemFs } {
+        let titles = built_in()?
+        for known in titles.known { assert known }
+    }
+}

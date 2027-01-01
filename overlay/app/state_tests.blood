@@ -1,0 +1,852 @@
+namespace app.state
+
+priv const NOW: str = "2026-12-25 12:00:00"
+priv const JINDONG: str = "르누아르 진동·충전덱"
+
+priv fn state() -> State needs { std.Unsafe, sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
+    let supply = app.supply.Supply.open(app.supply.Source.folder("pack")?)?
+    State.new(guide.store.Store.memory(), move supply)
+}
+
+/// 그 덱을 직접 고른 상태.
+priv fn chose(name: str) -> State needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
+    let s = state()?
+    let n = deck(s, name)
+    do(mut s, .Choose(n))
+    s
+}
+
+/// 창 일이 아닌 것을 누른다.
+priv fn do(mut s: State, act: app.ui.Act) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite } {
+    assert s.act(act, NOW).is_none()
+}
+
+priv fn area(x: i32, y: i32, w: i32, h: i32) -> vision.frame.Area { vision.frame.Area.new(x, y, w, h) }
+
+priv fn screen(kind: vision.screen.Kind, floor: Option<u8>, whats: [vision.screen.What]) -> vision.screen.Screen {
+    let out = vision.screen.Screen.empty()
+    out.kind = kind
+    out.floor = floor
+    for w in whats {
+        out.items.push(vision.screen.Item { area: area(10, 10, 40, 40), what: w.clone(), sure: true, read: "" })
+    }
+    out
+}
+
+/// 아무것도 안 보이는 화면.
+priv fn bare(kind: vision.screen.Kind, floor: Option<u8>) -> vision.screen.Screen {
+    let none: Vec<vision.screen.What> = []
+    screen(kind, floor, none)
+}
+
+priv fn wide(move shot: vision.screen.Screen, w: u32, h: u32) -> vision.screen.Screen {
+    shot.size = (w, h)
+    shot
+}
+
+/// 있어야 하는 번호. 없으면 어디에도 안 맞는 값이라 시험이 진다.
+priv fn sure(id: Option<u16>) -> u16 {
+    assert id.is_some()
+    id ?? 65535
+}
+
+priv fn gift_id(s: State, name: str) -> u16 { sure(s.data().gift_id(name)) }
+priv fn pack_id(s: State, name: str) -> u16 { sure(s.data().pack_id(name)) }
+priv fn gift(s: State, name: str) -> vision.screen.What { vision.screen.What.Gift(gift_id(s, name)) }
+priv fn pack(id: u16) -> vision.screen.What { vision.screen.What.Pack { id: id, bonus: [] } }
+
+priv fn gifts(s: State, names: [str]) -> Vec<vision.screen.What> {
+    let out: Vec<vision.screen.What> = []
+    for n in names { out.push(gift(s, n)) }
+    out
+}
+
+priv fn keywords(n: u8) -> Vec<vision.screen.What> {
+    let out: Vec<vision.screen.What> = []
+    for i in 0..n { out.push(vision.screen.What.Keyword(i)) }
+    out
+}
+
+priv fn deck(s: State, name: str) -> u64 {
+    for i in 0..s.data().guides.len() {
+        if s.data().guides[i].deck.starts_with(name) { return i }
+    }
+    assert false
+    0
+}
+
+/// 덱 이름으로 시작하는 공략의 인격으로 채운 편성 화면.
+priv fn lineup(s: State, name: str, most: u64) -> Vec<vision.screen.What> {
+    let out: Vec<vision.screen.What> = []
+    for m in s.data().guides[deck(s, name)].members {
+        if out.len() < most { out.push(vision.screen.What.Identity(m.identity)) }
+    }
+    out
+}
+
+priv fn picking(s: State, kind: vision.screen.Kind, names: [str]) -> vision.screen.Screen {
+    let out = bare(kind, .None)
+    for n in names { out.picked.push(gift_id(s, n)) }
+    out
+}
+
+/// 지금 표시. 없으면 시험이 진다.
+priv fn tips_of(s: State) -> app.marks.Tips {
+    let .Some(t) = s.tips else {
+        assert false
+        return app.marks.Tips.read(bare(.Other, .None), nobody(s), .None, [])
+    }
+    t.clone()
+}
+
+priv fn nobody(s: State) -> guide.advise.Advisor from { s } {
+    guide.advise.Advisor { data: s.supply.data, guide: s.supply.data.guides[0], progress: s.progress }
+}
+
+priv fn names_in(tips: app.marks.Tips, part: str) -> u64 {
+    let n: u64 = 0
+    for t in tips.list {
+        if t.name.contains(part) { n += 1 }
+    }
+    n
+}
+
+/// 눌러야 할 단추의 이름과 이유.
+priv fn press(s: State) -> Option<(str, str)> {
+    for t in tips_of(s).list {
+        if t.look is .Press { return .Some((t.name.clone(), t.why.clone())) }
+    }
+    .None
+}
+
+/// 그 이름의 표시가 추천인지. 표시가 없으면 `None`.
+priv fn pilled(tips: app.marks.Tips, name: str) -> Option<bool> {
+    for t in tips.list {
+        if t.name == name { return .Some(t.look.pill().is_some()) }
+    }
+    .None
+}
+
+priv fn say(tips: app.marks.Tips) -> str {
+    if tips.say is .Some(text) { text.clone() } else { "" }
+}
+
+/// 적었다가 다시 읽어도 같은지.
+priv fn survives(s: State) -> bool {
+    guide.progress.Progress.from_text(s.progress.to_text(s.data()), s.data()) == s.progress
+}
+
+/// 고난이 붙은 카드 넷에서 권하는 것들.
+priv fn two_cards(names: [str], floor: u8) -> Vec<str> needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
+    let s = chose(JINDONG)?
+    s.progress.floor = floor
+    let shot = screen(.Cards, .None, gifts(s, names))
+    shot.trials.push(guide.trial.Trial.parse(1, "공격 레벨 +3, 최대 체력 +5%"))
+    shot.trials.push(guide.trial.Trial.parse(1, "합 위력 +1, 최대 체력 +7.5%"))
+    shot.trials.push(guide.trial.Trial.parse(1, "최대 체력 +15%"))
+    shot.trials.push(guide.trial.Trial.parse(2, "방어 레벨 +3, 최대 체력 +7.5%"))
+    let _ = s.seen(shot)
+    let out: Vec<str> = []
+    for t in tips_of(s).list {
+        if t.look.is_wanted() { out.push(t.name.clone()) }
+    }
+    out
+}
+
+/// 상점에서 두 사람의 스킬 교체를 본 상태.
+priv fn swap_shop() -> State needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
+    let s = chose(JINDONG)?
+    let shot = wide(screen(.Shop, .None, gifts(s, ["모조발전기"])), 2560, 1369)
+    shot.swaps.push((3, area(1471, 420, 168, 148)))
+    shot.swaps.push((2, area(1778, 420, 168, 148)))
+    let _ = s.seen(shot)
+    s
+}
+
+priv fn swap_window(title: str) -> vision.screen.Screen {
+    let shot = wide(bare(.SkillSwap, .None), 2560, 1369)
+    shot.skills = .Some((.None, .Some([3, 2, 1])))
+    shot.swap_title = title.clone()
+    shot
+}
+
+/// 1층에서 첫 팩에 들어간 상태.
+priv fn first_floor() -> State needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } fails { app.supply.Broken } {
+    let s = chose(JINDONG)?
+    let first = pack_id(s, "둥지, 공방, 기술")
+    let _ = s.seen(screen(.Map, .Some(1), [pack(first)]))
+    s
+}
+
+priv fn shop_with(s: State, name: str) -> vision.screen.Screen {
+    let shot = wide(screen(.Shop, .None, gifts(s, [name.clone()])), 2560, 1440)
+    shot.swaps.push((2, area(1, 1, 9, 9)))
+    shot.swaps.push((6, area(20, 1, 9, 9)))
+    shot
+}
+
+/// 거미집 인격을 수감자마다 한 명씩. 거미집의 검 료슈가 맨 앞이다.
+priv fn web_of(data: guide.data.Data) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let taken: Vec<u8> = []
+    for i in 0..data.identities.len() {
+        if out.is_empty() && data.identities[i].title == "거미집의 검" {
+            out.push(i.to_u16())
+            taken.push(data.identities[i].sinner)
+        }
+    }
+    for i in 0..data.identities.len() {
+        let sinner = data.identities[i].sinner
+        if data.identities[i].title.starts_with("거미집") && !taken.contains(sinner) {
+            out.push(i.to_u16())
+            taken.push(sinner)
+        }
+    }
+    out
+}
+
+/// 어느 공략에도 없는 인격 열둘.
+priv fn strangers(data: guide.data.Data) -> Vec<u16> {
+    let used: Vec<u16> = []
+    for g in data.guides {
+        for m in g.members { used.push(m.identity) }
+    }
+    let out: Vec<u16> = []
+    for i in 0..data.identities.len() {
+        if out.len() < 12 && !used.contains(i.to_u16()) { out.push(i.to_u16()) }
+    }
+    out
+}
+
+/// 던전에 들어가기 전의 편성 화면.
+priv fn entry() -> vision.screen.Screen {
+    let shot = bare(.Formation, .None)
+    shot.entry = true
+    shot
+}
+
+/// `from`부터 다섯 팩이 나온 고르는 화면.
+priv fn five_packs(from: u16) -> vision.screen.Screen {
+    let all: Vec<vision.screen.What> = []
+    for id in from..from + 5 { all.push(pack(id)) }
+    screen(.Packs, .Some(1), all)
+}
+
+test "two cards are chosen by what they do to clashes" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 고난이 붙은 카드는 합에 덜 불리한 둘을 권하고, 필수 기프트가 있으면 그것이 먼저다.
+        assert two_cards(["흰 목화", "부적 묶음", "녹슨 입마개", "재에서 재로"], 4)? == ["녹슨 입마개", "재에서 재로"]
+        assert two_cards(["생강꽃 가지", "부적 묶음", "녹슨 입마개", "재에서 재로"], 4)? == ["생강꽃 가지", "녹슨 입마개"]
+        let coin = two_cards(["흰 목화", "황금색 항아리", "녹슨 입마개", "재에서 재로"], 2)?
+        assert coin.contains("황금색 항아리")
+    }
+}
+
+test "local gifts are drawn by keyword" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 탄환이 찍은 마침표에 들어가는 것을 못 봤어도, 거기서만 나오는 노릴 기프트를 키워드로 뽑으라고 한다.
+        let s = chose(JINDONG)?
+        s.progress.floor = 4
+        let run = pack_id(s, "오픈런")
+        s.progress.visited = [(3, run)]
+        let lamp = gifts(s, ["형광색 램프"])
+        let pipe = gifts(s, ["흑염 파이프"])
+        let _ = s.seen(wide(screen(.Shop, .None, lamp), 2560, 1369))
+        let .Some(tip) = press(s) else {
+            assert false
+            return
+        }
+        assert tip.0 == "호흡·관통 새로고침 권장"
+        assert tip.1.contains("관통: 흑염 파이프") && tip.1.contains("근접 전술 교본")
+        // 진열돼 있으면 그것부터 산다.
+        let _ = s.seen(wide(screen(.Shop, .None, pipe), 2560, 1369))
+        assert press(s).is_none()
+        // 키워드 고르는 화면에서도 같은 키워드다.
+        let _ = s.seen(wide(screen(.Shop, .None, lamp), 2560, 1369))
+        let _ = s.seen(screen(.Keyword, .None, keywords(10)))
+        let tips = tips_of(s)
+        assert tips.list[0].name == "호흡"
+        assert tips.list[1].name == "관통"
+    }
+}
+
+test "a missed bokgak is known from the offer" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 지도에서 「BokGak」을 놓쳐도 고르는 화면에서 본 팩으로 안다.
+        let s = chose(JINDONG)?
+        s.progress.floor = 6
+        let short = pack_id(s, "시간살인시간")
+        let long = sure(s.data().bokgak(short))
+        assert s.data().bokgak(long).is_none()
+        assert chosen(s, short) == short
+        s.bonuses.push((long, []))
+        assert chosen(s, short) == long
+        s.bonuses.push((short, []))
+        assert chosen(s, short) == short
+    }
+}
+
+test "a swap is known by the cell that was pressed" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 교체 창에서 이름을 못 읽어도 상점에서 누른 칸이나 비슷한 글자로 누구인지 안다.
+        let s = swap_shop()?
+        // 추천이 없는 자리.
+        assert !s.pressed(2000, 900)
+        // 이름판을 눌러도 된다.
+        assert s.pressed(1860, 640)
+        let _ = s.seen(swap_window(""))
+        assert s.progress.skills == [(2, [3, 2, 1])]
+        assert tips_of(s).list.len() == 3
+        // 누른 것을 놓쳐도 후보 둘 중 가까운 쪽이다.
+        let near = swap_shop()?
+        let _ = near.seen(swap_window("논키흐테 스 교체"))
+        assert near.progress.skills == [(2, [3, 2, 1])]
+        // 모르면 모른다고 한다.
+        let lost = swap_shop()?
+        let _ = lost.seen(swap_window("스킬 교체"))
+        assert lost.progress.skills.is_empty()
+    }
+}
+
+test "a missed floor is worked out from the pack" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 지도에서 층 번호를 못 읽어도 팩 이름으로 층을 따라잡고, 클리어 보너스에 필수 기프트가 없으면
+        // 상점에서 일반 새로고침부터 권한다.
+        let s = first_floor()?
+        let first = pack_id(s, "둥지, 공방, 기술")
+        let fall = pack_id(s, "낙화")
+        // 같은 팩이면 같은 층이다.
+        assert !s.seen(screen(.Map, .None, [pack(first)]))
+        assert s.progress.floor == 1
+        let mirror = gift_id(s, "만화경")
+        s.bonuses.push((fall, [mirror]))
+        // 한 번 더 본다.
+        assert s.seen(screen(.Map, .None, [pack(fall)]))
+        assert s.progress.floor == 1
+        let _ = s.seen(screen(.Map, .None, [pack(fall)]))
+        assert s.progress.floor == 2 && s.progress.visited.len() == 2
+        assert s.progress.bonus == [mirror]
+
+        let plain = shop_with(s, "모조발전기")
+        let _ = s.seen(plain)
+        let tips = tips_of(s)
+        let .Some(tip) = press(s) else {
+            assert false
+            return
+        }
+        assert tip.0 == "일반 새로고침 권장"
+        assert pilled(tips, "돈키호테 스킬 교체") == .Some(true)
+        assert pilled(tips, "히스클리프 스킬 교체") == .Some(false)
+        assert say(tips).starts_with("생강꽃 가지 먼저")
+        // 진열돼 있으면 새로고침하지 않고 산다.
+        let ginger = shop_with(s, "생강꽃 가지")
+        let _ = s.seen(ginger)
+        let bought = tips_of(s)
+        assert names_in(bought, "새로고침") == 0
+        let best: str = if bought.best() is .Some(t) { t.name.clone() } else { "" }
+        assert best == "생강꽃 가지"
+    }
+}
+
+test "a missed floor is worked out from the shelf" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 지도를 못 봤어도 낙화 한정이 진열돼 있으면 안다.
+        let s = first_floor()?
+        let fall = pack_id(s, "낙화")
+        let mirror = gift_id(s, "만화경")
+        let only = shop_with(s, "만화경")
+        assert s.seen(only.clone())
+        let _ = s.seen(only)
+        let count = s.progress.visited.len()
+        assert count > 0 && s.progress.visited[count - 1] == (2, fall)
+        // 클리어 보너스로 받으면 뽑을 까닭이 없다.
+        let ginger = gift_id(s, "생강꽃 가지")
+        s.progress.bonus = [ginger]
+        let _ = s.progress.has(mirror)
+        let plain = shop_with(s, "모조발전기")
+        let _ = s.seen(plain)
+        assert names_in(tips_of(s), "새로고침") == 0
+        assert survives(s)
+    }
+}
+
+test "an unseen pack is written down from its gifts" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 들어가는 것을 못 봤어도 그 팩에서만 나오는 기프트를 얻거나 다음 층으로 가면 어디였는지 적는다.
+        let s = chose(JINDONG)?
+        let faith = pack_id(s, "보존의 신념")
+        s.progress.floor = 9
+        let shoes = gifts(s, ["르누아르 메리 제인"])
+        let _ = s.seen(screen(.Acquired, .None, shoes))
+        assert s.progress.visited == [(9, faith)]
+        // 앱을 껐다 켜서 기프트만 남은 때.
+        s.progress.visited.clear()
+        let _ = s.seen(bare(.Map, .Some(10)))
+        assert s.progress.floor == 10
+        assert s.progress.visited == [(9, faith)]
+    }
+}
+
+test "a run is followed from the screens" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        let s = state()?
+        do(mut s, .Choose(0))
+        assert !s.seen(bare(.Packs, .Some(1)))
+        assert s.progress.floor == 1
+        let _ = s.seen(screen(.Map, .Some(1), [pack(3)]))
+        assert s.progress.visited == [(1, 3)]
+        // 7층은 잘못 읽었을 수 있으니 두 번 봐야 믿는다.
+        assert s.seen(bare(.Map, .Some(7)))
+        assert s.progress.floor == 1
+        assert !s.seen(bare(.Map, .Some(7)))
+        assert s.progress.floor == 7
+        // 시작 화면이 두 번 보이면 새 등반이고, 옛 등반은 남지 않는다.
+        assert s.seen(bare(.StartKeyword, .None))
+        assert !s.seen(bare(.StartKeyword, .None))
+        assert s.progress.floor == 0
+        assert s.progress.guide.is_none()
+        assert s.progress.visited.is_empty()
+    }
+}
+
+test "the deck is recognised from the lineup" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        let s = state()?
+        for name in ["르루주", "중지덱", "네오", "르누아르", "정통"] {
+            let items = lineup(s, name, 12)
+            let _ = s.seen(screen(.Formation, .None, items))
+            assert s.progress.guide == .Some(deck(s, name))
+            assert s.progress.plan.is_some() && !s.progress.by_hand
+        }
+        // 직접 고른 것은 편성이 달라져도 그대로다.
+        let middle = deck(s, "중지덱")
+        let rouge = deck(s, "르루주")
+        do(mut s, .Choose(middle))
+        let red = lineup(s, "르루주", 12)
+        let _ = s.seen(screen(.Formation, .None, red))
+        assert s.progress.guide == .Some(middle)
+        // 새 등반이면 다시 편성을 본다.
+        s.progress.floor = 3
+        do(mut s, .NewRun)
+        assert s.progress.guide == .Some(rouge)
+        // 오르는 중에는 안 바꾼다.
+        s.progress.floor = 1
+        let old = lineup(s, "정통", 12)
+        let _ = s.seen(screen(.Formation, .None, old))
+        assert s.progress.guide == .Some(rouge)
+    }
+}
+
+test "one famous identity is not a whole deck" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        let s = state()?
+        let solo = deck(s, "거미집")
+        let web = web_of(s.data())
+        let rest = strangers(s.data())
+        let cases: [(u64, bool); 4] = [(1, false), (7, false), (8, true), (9, true)]
+        for (n, want) in cases {
+            let items: Vec<vision.screen.What> = []
+            for i in 0..web.len() {
+                if i < n { items.push(vision.screen.What.Identity(web[i])) }
+            }
+            for i in 0..rest.len() {
+                if i < 12 - n { items.push(vision.screen.What.Identity(rest[i])) }
+            }
+            let _ = s.seen(screen(.Formation, .None, items))
+            assert (s.progress.guide == .Some(solo)) == want
+        }
+        // 거미집의 검 료슈가 낀 르루주덱.
+        let mixed = lineup(s, "르루주", 6)
+        mixed.push(vision.screen.What.Identity(web[0]))
+        let _ = s.seen(screen(.Formation, .None, mixed))
+        assert s.progress.guide == .Some(deck(s, "르루주"))
+    }
+}
+
+test "the start keyword stands out" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 시작 키워드는 하나만 고른다. 그 칸에 고리를 두르고 나머지는 어둡게 한다.
+        let s = chose("르루주")?
+        let shot = screen(.StartKeyword, .None, keywords(8))
+        for i in 0..shot.items.len() { shot.items[i].area = area(100 + 300 * i.to_i32(), 600, 280, 390) }
+        let _ = s.seen(shot)
+        let tips = tips_of(s)
+        let charge: i32 = 0
+        for i in 0..vision.screen.KEYWORDS.len() {
+            if vision.screen.KEYWORDS[i] == "충전" { charge = i.to_i32() }
+        }
+        let hoops = app.marks.hoops(tips, (2560, 1369))
+        assert hoops.len() == 1
+        assert hoops[0].area.x + hoops[0].ring.x.round().to_i32() == 100 + 300 * charge
+        assert tips.shade.len() == 7
+        // 스크롤해서 충전이 안 보이면 아무것도 덮지 않는다.
+        let _ = s.seen(screen(.StartKeyword, .None, keywords(4)))
+        let hidden = tips_of(s)
+        assert hidden.shade.is_empty()
+        assert app.marks.hoops(hidden, (2560, 1369)).is_empty()
+    }
+}
+
+test "starting gifts are counted without every window" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 시작 키워드 셋과 관측 셋. 획득 창은 하나만 봤다.
+        let s = state()?
+        do(mut s, .Choose(0))
+        let start = picking(s, .StartKeyword, ["상처붙이", "작고 나쁠 인형", "경외심"])
+        let _ = s.seen(start)
+        // 아직 확인 전이다.
+        assert s.progress.owned.is_empty()
+        let _ = s.seen(bare(.Other, .None))
+        let one = picking(s, .Observe, ["프레스티지 카드"])
+        let _ = s.seen(one)
+        assert s.progress.owned.len() == 3
+        let three = picking(s, .Observe, ["프레스티지 카드", "깨진 안경", "안식처"])
+        let _ = s.seen(three)
+        let glasses = gifts(s, ["깨진 안경"])
+        let _ = s.seen(screen(.Acquired, .None, glasses))
+        assert s.progress.owned.len() == 6
+    }
+}
+
+test "entering the dungeon again clears the old run" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 1층에서 나갔다 다시 들어오면 공략과 기프트를 비운다.
+        let s = state()?
+        do(mut s, .Choose(0))
+        let _ = s.progress.has(3)
+        let _ = s.seen(bare(.Packs, .Some(1)))
+        // 던전 안의 편성 화면은 상관없다.
+        assert !s.seen(bare(.Formation, .None))
+        assert s.progress.owned == [3]
+        assert s.seen(entry())
+        assert !s.seen(entry())
+        assert s.progress.guide.is_none() && s.progress.floor == 0
+        assert s.progress.owned.is_empty()
+        // 새로 고른 공략은 남는다.
+        do(mut s, .Choose(1))
+        assert !s.seen(entry())
+        let _ = s.seen(bare(.StartKeyword, .None))
+        assert s.progress.guide == .Some(1)
+    }
+}
+
+test "a fading pack screen does not take gifts away" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 테마팩 화면이 나타나는 중이면 「보유 중」이 안 보여도 가진 것을 지우지 않는다.
+        let s = state()?
+        do(mut s, .Choose(0))
+        let _ = s.seen(bare(.Packs, .Some(3)))
+        let _ = s.progress.has(3)
+        let faint = bare(.Packs, .None)
+        faint.marked.push((3, false))
+        let _ = s.seen(faint)
+        assert s.progress.owned == [3]
+        // 또렷하면 게임을 믿는다.
+        let clear = bare(.Packs, .Some(3))
+        clear.marked.push((3, false))
+        let _ = s.seen(clear)
+        assert s.progress.owned.is_empty()
+    }
+}
+
+test "the map tells the next floor when the pack screen did not" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 고르는 화면에서 2층을 못 읽어도, 지도에 2층이라고 나오면 2층이다.
+        let s = state()?
+        do(mut s, .Choose(0))
+        let _ = s.seen(screen(.Map, .Some(1), [pack(5)]))
+        let _ = s.seen(screen(.Packs, .None, [pack(6), pack(7)]))
+        let _ = s.seen(screen(.Map, .Some(2), [pack(6)]))
+        assert s.progress.floor == 2
+        assert s.progress.visited == [(1, 5), (2, 6)]
+    }
+}
+
+test "a misread floor does not clear the run" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 길 선이 겹쳐 1층이 11층으로 읽혀도 층이 안 바뀌고, 이미 바뀌었어도 기록은 남는다.
+        let s = state()?
+        do(mut s, .Choose(0))
+        let _ = s.progress.has(3)
+        let _ = s.seen(screen(.Packs, .Some(1), [pack(5), pack(6)]))
+        let floors: [u8; 4] = [11, 11, 1, 1]
+        for floor in floors {
+            assert !s.seen(screen(.Map, .Some(floor), [pack(5)]))
+            assert s.progress.floor == 1
+        }
+        assert s.progress.visited == [(1, 5)]
+        // 팩 이름까지 못 읽었다.
+        let _ = s.seen(bare(.Map, .Some(11)))
+        let _ = s.seen(bare(.Map, .Some(11)))
+        assert s.progress.floor == 11
+        let _ = s.seen(screen(.Map, .Some(1), [pack(5)]))
+        let _ = s.seen(screen(.Map, .Some(1), [pack(5)]))
+        assert s.progress.floor == 1 && s.progress.owned == [3]
+        assert s.progress.visited == [(1, 5)]
+        assert s.progress.guide == .Some(0)
+        // 다른 팩으로 1층이면 새 등반이다.
+        s.progress.floor = 4
+        let _ = s.seen(screen(.Map, .Some(1), [pack(7)]))
+        let _ = s.seen(screen(.Map, .Some(1), [pack(7)]))
+        assert s.progress.owned.is_empty()
+    }
+}
+
+test "a covered name stays in the lineup" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        let s = state()?
+        let all: Vec<vision.screen.What> = []
+        for i in 0u16..6 { all.push(vision.screen.What.Identity(i)) }
+        let _ = s.seen(screen(.Formation, .None, all))
+        assert s.progress.lineup.len() == 6
+        let covered = screen(.Formation, .None, all)
+        covered.items[5].sure = false
+        let _ = s.seen(covered)
+        assert s.progress.lineup.len() == 6
+        // 처음 보는 인격은 확실해야 넣는다.
+        let other = screen(.Formation, .None, all)
+        other.items[5].what = vision.screen.What.Identity(9)
+        other.items[5].sure = false
+        let _ = s.seen(other)
+        assert s.progress.lineup == [0, 1, 2, 3, 4]
+    }
+}
+
+test "five new sets of packs mean no refreshes left" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        let s = state()?
+        do(mut s, .Choose(0))
+        for n in 0u16..5 {
+            let _ = s.seen(five_packs(n * 5))
+            let _ = s.seen(five_packs(n * 5))
+            assert refreshes_left(s).is_none()
+        }
+        let _ = s.seen(five_packs(25))
+        assert refreshes_left(s) == .Some(0)
+    }
+}
+
+test "only what the game says is owned" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 기프트 창은 탭이 넷이고 첫 탭만 가진 것이다. 잘못 적힌 것은 게임의 표시를 보고 지운다.
+        let s = state()?
+        s.progress.floor = 8
+        let doll = gift_id(s, "슬픈 봉제인형")
+        let hat = gift_id(s, "털방울 모자")
+        let rod = gift_id(s, "피뢰침")
+        let all = gifts(s, ["슬픈 봉제인형", "털방울 모자", "피뢰침"])
+        let tabs: [Option<vision.screen.GiftTab>; 4] = [.None, .Some(.Reward), .Some(.Pack), .Some(.Any)]
+        for tab in tabs {
+            let shot = screen(.GiftList, .None, all)
+            shot.tab = tab
+            let _ = s.seen(shot)
+            assert s.progress.owned.is_empty()
+        }
+        // 클리어 보상 탭.
+        assert s.progress.bonus == [doll, hat, rod]
+
+        // 전에 잘못 적힌 것. 보유 탭의 팩 한정 구획에는 모자뿐이다.
+        s.progress.owned = [rod, doll, hat]
+        let mine = screen(.GiftList, .None, [vision.screen.What.Gift(hat)])
+        mine.tab = .Some(.Owned)
+        mine.limited = .Some([hat])
+        let _ = s.seen(mine)
+        assert s.progress.owned == [rod, hat]
+
+        s.progress.owned = [doll]
+        let cards = screen(.Cards, .None, all)
+        cards.marked.push((doll, false))
+        cards.marked.push((hat, true))
+        let _ = s.seen(cards.clone())
+        assert s.progress.owned == [hat]
+        // 골라서 얻은 뒤 카드가 다시 비쳐도 얻은 것은 남는다.
+        let _ = s.seen(screen(.Acquired, .None, [vision.screen.What.Gift(doll)]))
+        let _ = s.seen(cards)
+        assert s.progress.owned.contains(doll)
+    }
+}
+
+test "fusing uses up the ingredients" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        let s = state()?
+        let made: u16 = 0
+        let found = false
+        for i in 0..s.data().gifts.len() {
+            if !found && !s.data().gifts[i].recipe.is_empty() {
+                made = i.to_u16()
+                found = true
+            }
+        }
+        assert found
+        let parts: Vec<vision.screen.What> = []
+        for g in s.data().gift(made).recipe { parts.push(vision.screen.What.Gift(g)) }
+        let _ = s.seen(screen(.Fuse, .None, parts))
+        assert s.progress.owned.len() == parts.len()
+        let _ = s.seen(bare(.Other, .None))
+        let _ = s.seen(screen(.Acquired, .None, [vision.screen.What.Gift(made)]))
+        assert s.progress.owned == [made]
+    }
+}
+
+test "a missed fusion still uses up the ingredients" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 합성창을 못 읽고 지나갔어도 상점에서 안 파는 것이 생겼으면 재료를 쓴 것이다.
+        let s = state()?
+        let made = gift_id(s, "연성진동")
+        let parts: Vec<u16> = s.data().gift(made).recipe.clone()
+        let spare = gift_id(s, "이력서")
+        let bag = parts.clone()
+        bag.push(spare)
+        s.progress.owned = bag.clone()
+        let _ = s.seen(bare(.Shop, .None))
+        let _ = s.seen(bare(.Other, .None))
+        let _ = s.seen(screen(.Acquired, .None, [vision.screen.What.Gift(made)]))
+        assert s.progress.owned == [spare, made]
+        // 나중에 강화 목록에서 보고 알아도 마찬가지다. 같이 보이는 재료는 남은 것이다.
+        s.progress.owned = bag
+        let both: Vec<vision.screen.What> = [vision.screen.What.Gift(made), vision.screen.What.Gift(parts[1])]
+        let _ = s.seen(screen(.Upgrade, .None, both))
+        assert s.progress.owned == [spare, made, parts[1]]
+        let _ = s.seen(bare(.Other, .None))
+        // 재료가 모자라면 다른 길로 얻은 것이다.
+        s.progress.owned = [parts[0]]
+        let _ = s.seen(bare(.Shop, .None))
+        let _ = s.seen(screen(.Acquired, .None, [vision.screen.What.Gift(made)]))
+        assert s.progress.owned == [parts[0], made]
+    }
+}
+
+test "a shop marks every gift worth buying" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        let s = chose("르누아르")?
+        let sold = gift_id(s, "극독성 외피")
+        let shelf = wide(screen(.Shop, .None, gifts(s, ["모조발전기", "순찰용 손전등", "흔들리는 술통"])), 2560, 1440)
+        shelf.picked.push(sold)
+        let _ = s.seen(shelf)
+        // 산 것은 얻은 것이다.
+        assert s.progress.owned == [sold]
+        let tips = tips_of(s)
+        let marked: u64 = 0
+        for t in tips.list {
+            if t.look.pill().is_some() { marked += 1 }
+        }
+        assert marked == 3
+        assert say(tips).starts_with("살 것 3개")
+        assert !tips.goals.is_empty()
+        // 조합법은 합성창을 열어야 보여 준다.
+        for g in tips.goals { assert g.parts.is_empty() }
+        assert tips.recipes.is_empty()
+        assert app.marks.plan(tips, (2560, 1440)).is_some()
+
+        let parts = gifts(s, ["진실의 종", "감합된 톱니바퀴", "닉시 다이버전스"])
+        let _ = s.seen(wide(screen(.Fuse, .None, parts), 3440, 1440))
+        let fusing = tips_of(s)
+        let ready: u64 = 0
+        for r in fusing.recipes {
+            if r.ready() { ready += 1 }
+        }
+        assert ready == 1
+        assert fusing.goals.is_empty() && fusing.list.len() == 3
+        assert app.marks.plan(fusing, (3440, 1440)).is_some()
+    }
+}
+
+test "a keyword refresh buys what is on the shelf first" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 하나만 추천하고, 진열된 살 것을 먼저 사라고 한다.
+        let s = chose(JINDONG)?
+        let shelf = gifts(s, ["모조발전기"])
+        let _ = s.seen(wide(screen(.Shop, .None, shelf), 2560, 1440))
+        let _ = s.seen(wide(screen(.Keyword, .None, keywords(10)), 2560, 1440))
+        let tips = tips_of(s)
+        let best: u64 = 0
+        for t in tips.list {
+            if t.look.pill() is .Some(p) {
+                if p.0 == "추천" { best += 1 }
+            }
+        }
+        assert best == 1
+        let top: str = if tips.list[0].look.pill() is .Some(p) { p.0.clone() } else { "" }
+        assert top == "추천" && tips.list.len() < 10
+        let sought: u64 = if tips.seek is .Some(k) { k.gifts.len() } else { 0 }
+        assert sought > 0
+        assert say(tips).starts_with("먼저 살 것 모조발전기")
+    }
+}
+
+test "a skill swap is planned toward the goal" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        let s = chose("중지덱")?
+        let shot = wide(bare(.SkillSwap, .None), 2560, 1440)
+        shot.skills = .Some((.Some(6), .Some([3, 2, 1])))
+        let _ = s.seen(shot)
+        let tips = tips_of(s)
+        assert tips.list.len() == 3
+        assert tips.list[0].name == "1스킬 → 3스킬"
+        assert s.progress.skills == [(6, [3, 2, 1])]
+        let goal: Option<[u8; 3]> = if s.advisor() is .Some(a) { a.skill_goal(6) } else { .None }
+        let .Some(plan) = tips.skill else {
+            assert false
+            return
+        }
+        assert plan.now == .Some([3, 2, 1])
+        assert plan.goal == goal
+        // 3스킬로 바로 가는 것부터.
+        assert plan.steps[0].0 == 2
+        // 이름을 못 읽으면 상점에서 본 이름으로 안다.
+        s.offered = [6]
+        let nameless = wide(bare(.SkillSwap, .None), 2560, 1440)
+        nameless.skills = .Some((.None, .Some([2, 2, 2])))
+        let _ = s.seen(nameless)
+        assert s.progress.skills == [(6, [2, 2, 2])]
+        assert survives(s)
+    }
+}
+
+test "progress and settings come back" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        let s = state()?
+        do(mut s, .Choose(1))
+        do(mut s, .FloorUp)
+        do(mut s, .ShowMarks)
+        let progress = s.progress.clone()
+        let State { supply, store, .. } = move s
+        let back = State.new(move store, move supply)
+        assert back.progress == progress
+        assert !back.settings.marks
+    }
+}
+
+test "a misreading is saved and corrected" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        let _ = win.com.start()
+        let s = state()?
+        let shot = screen(.GiftList, .None, gifts(s, ["안식처"]))
+        shot.tab = .Some(.Owned)
+        let _ = s.seen(shot)
+        s.start_fix(vision.frame.Frame { width: 64, height: 64, pixels: Vec.filled(64 * 64 * 4, 90) })
+        do(mut s, .Wrong(0))
+        let right = gift_id(s, "찢어진 피주머니")
+        do(mut s, .Answer(right))
+        assert s.progress.owned == [right]
+        let lines = s.store.lines(MISTAKES)?
+        assert lines.len() == 1
+        assert lines[0].ends_with("안식처\t찢어진 피주머니")
+        let cells = lines[0].split("\t")
+        let .Some(png) = s.store.get(cells[1])? else {
+            assert false
+            return
+        }
+        assert png[0] == 0x89 && png[1] == 0x50 && png[2] == 0x4E && png[3] == 0x47
+        assert s.fix.is_none()
+    }
+}
+
+test "window work is handed back" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        let s = state()?
+        assert s.act(.Close, NOW) == .Some(.Close)
+        do(mut s, .Fold)
+        assert s.open
+    }
+}

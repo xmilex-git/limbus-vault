@@ -1,0 +1,16 @@
+/// 켜져 있는 게임 창을 한 장 찍는다.
+Package {
+    name: "snap"
+    src: "."
+    entry: "snap.main"
+    deps: [
+        Dep { name: "vision" }
+        Dep { name: "win", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        windows: Link {
+            libs: ["libcmt", "libvcruntime", "libucrt"]
+        }
+    }
+}

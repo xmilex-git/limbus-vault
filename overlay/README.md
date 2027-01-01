@@ -1,6 +1,6 @@
 # 메피스토펠레스
 
-림버스 컴퍼니 거울 던전 위에 뜨는 공략 안내 앱. 0.2.0부터 [Blood](https://github.com/anomalyco/blood)로 만듦. 설치 없음, 실행 파일 하나(`mephistopheles.exe`). 이름은 수감자들이 타고 다니는 버스에서 따옴.
+림버스 컴퍼니 거울 던전 위에 뜨는 공략 안내 앱. [Blood](https://github.com/anomalyco/blood)로 만듦. 설치 없음, 실행 파일 하나(`mephistopheles.exe`). 이름은 수감자들이 타고 다니는 버스에서 따옴.
 
 - 편성 화면을 읽고 맞는 공략 추천. 고르는 것은 사용자
 - 테마팩·기프트·상점·합성·이벤트 화면에서 공략에 필요한 것에 표시
@@ -98,20 +98,12 @@
 
 ## 재어 본 것
 
-아래 표는 Rust판(0.1.x)을 잰 값. 2026-12-25, Ryzen 5 9600X, 2560×1440. CPU는 코어 하나 기준.
+2027-01-01, Ryzen 5 9600X, 2560×1440. 모은 화면을 가짜 게임 창에 띄우고 잰 0.2.0의 값.
 
-Blood판(0.2.0)은 2027-01-01에 같은 PC에서 Rust판과 나란히 잼. 가짜 게임 창 기준: 본 창만 켰을 때 메모리 약 18MB(Rust 약 23MB), 화면 읽는 중 약 50MB(Rust 약 55MB). 모은 화면 373장을 읽은 결과는 둘이 같음.
-
-| 상황 | CPU | 메모리(전용) |
-| --- | --- | --- |
-| 게임 없음, 본 창 닫음 | 0.0% | 2.7MB |
-| 상점처럼 멈춘 화면 | 2.4% | 80~95MB |
-| 계속 흔들리는 테마팩 화면 | 4.2% | 80~95MB |
-| 도울 것이 없는 화면 | 0.2~0.4% | 80~95MB |
-| 본 창 열어 둠 | 0.6% | 32MB |
-| 공략 글 읽는 중 (가만히) | 0.0% | 55~70MB |
-| 공략 글 굴리는 중 | 37% | 55~70MB |
-| 공략 글 본 뒤 본 창 닫음 | – | 12.6MB |
+| 상황 | 메모리(작업 관리자) |
+| --- | --- |
+| 본 창만 켬 | 약 18MB |
+| 게임 화면을 읽는 중 | 약 50MB |
 
 모은 실제 화면 335장으로 다시 읽은 결과:
 
@@ -120,9 +112,7 @@ Blood판(0.2.0)은 2027-01-01에 같은 PC에서 Rust판과 나란히 잼. 가�
 | 화면 종류 | 334 | 1 (지도를 못 알아봄) | – |
 | 이름 1,908개 | 1,834 | 0 | 74 |
 
-화면이 다 나타난 뒤 표시까지 가운데 값 -22ms(나타나는 중에 먼저 뜸), 최대 316ms, 깜빡임 0번. 캡처 13장을 게임처럼 나타나게 하고 테마팩은 흔들면서 잰 값(`cargo run --release -p app --example eyelag -- <그림>…`). 예전 방식은 가운데 245ms, 최대 1,285ms, 깜빡임 7번이었음.
-
-한 장 읽는 시간은 평균 1~135ms. 게임하는 동안 메모리가 큰 것은 창 캡처용 그래픽 장치 때문이고, 게임을 끄면 돌려줌. 이 화면들은 읽는 규칙을 맞출 때도 쓴 것이라, 처음 보는 화면에서는 이보다 낮을 수 있음.
+한 장 읽는 시간은 평균 38ms. 이 화면들은 읽는 규칙을 맞출 때도 쓴 것이라, 처음 보는 화면에서는 이보다 덜 맞을 수 있음.
 
 ## 데이터
 
@@ -135,8 +125,7 @@ Blood판(0.2.0)은 2027-01-01에 같은 PC에서 Rust판과 나란히 잼. 가�
 | `림버스/공략/*.md`와 그 안의 그림 | `pack/notes.bin` |
 | 위 셋의 버전 | `pack/head` |
 
-```powershell
-cd blood
+```sh
 blood run packer.main
 ```
 
@@ -145,7 +134,7 @@ blood run packer.main
 - `-- --gaps [덱]`을 붙이면 공략마다 비어 있어서 앱이 말해 주지 못하는 칸을 적음
 - 앱은 켤 때 GitHub `main`의 `overlay/pack/`을 받아 봄. 실패하면 마지막 것, 그것도 없으면 실행 파일에 든 것 사용
 - GitHub에서는 [overlay-pack](../.github/workflows/overlay-pack.yml) 작업이 보관함이 바뀔 때마다 `pack/`을 다시 만들어 **자동으로 커밋**함. push한 뒤에는 `git pull` 필요
-- 그림을 줄일 때 반올림이 운영체제마다 조금 달라서, Windows에서 묶어 올려도 GitHub가 한 번 더 커밋할 수 있음. 내용은 같음
+- 어느 운영체제에서 묶어도 같은 파일이 나옴. 직접 묶어 올렸으면 GitHub가 다시 커밋하지 않음
 
 앱이 남기는 진행·설정·잘못 읽음은 저장 폴더의 `mephistopheles.db` 하나에 들어감. 예전 `.txt`·`.log` 파일은 처음 한 번 옮겨 담고 지우지 않음. 등반은 지금 것 하나만 저장해서 껐다 켜도 이어지고, 지난 등반은 안 남김.
 
@@ -172,9 +161,29 @@ blood run packer.main
 
 ## 만들기
 
-릴리스하는 앱은 [blood/](blood/README.md)에서 만듦. 묶음 도구와 화면 수집 도구도 거기 있음. 아래는 예전 Rust판 앱을 만드는 법. `just`의 데이터 명령은 Blood를 씀.
+명령은 모두 이 폴더(`overlay/`)에서 돌림. [Blood](https://github.com/anomalyco/blood) 0.0.28과 Clang 16 이상 필요. 처음 한 번 `blood pkg fetch`.
 
-Rust stable(`rustup`)과 Visual Studio 2022 Build Tools(MSVC x64, Windows 11 SDK) 필요.
+| 패키지 | 내용 | 돌아가는 곳 |
+| --- | --- | --- |
+| `sqlite` | 운영 체제에 든 SQLite | 어디서나 |
+| `guide` | 공략 데이터, 추천 규칙, 진행 기록, 글 해석 | 어디서나 |
+| `vision` | 화면 종류 판별, 이름 자리, 아이콘 비교, 새 화면 찾기 | 어디서나 |
+| `packer` | 보관함 → 앱용 묶음(`pack/`) | 어디서나 |
+| `win` | 창, 캡처, 글자 인식, 그리기, 내려받기 | Windows |
+| `app`, `bin/mephistopheles` | 앱의 창과 표시, 앱 프로그램 | Windows |
+| `collector` | 화면 수집 도구 | Windows |
+| `tools`, `bin/*` | 앱을 시험하는 도구 | Windows |
+
+묶음만 만들 때 Linux는 `libsqlite3-dev`도 필요. 앱과 Windows 도구는 Windows x64, `lld-link.exe`, Visual Studio Build Tools(C++), Windows SDK, Python 3이 더 필요.
+
+```powershell
+$env:BLOOD_CPU = "x86-64-v2"   # 빼면 AVX2가 있는 PC에서만 켜짐
+blood test
+blood build mephistopheles.main -o plain.exe
+python tools/attach_pack.py plain.exe mephistopheles.exe pack data
+```
+
+`attach_pack.py`가 데이터를 붙인 배포용 파일을 만듦. 붙이지 않은 파일은 `--pack pack`으로 켬.
 
 자주 쓰는 명령은 저장소 뿌리의 [justfile](../justfile)에 모아 둠. [just](https://github.com/casey/just)를 깔면(`winget install Casey.Just`) 저장소 어디서든 씀.
 
@@ -182,44 +191,30 @@ Rust stable(`rustup`)과 Visual Studio 2022 Build Tools(MSVC x64, Windows 11 SDK
 | --- | --- |
 | `just` | 레시피 목록 |
 | `just run` | 빌드하고 실행. 켜져 있으면 `just restart` |
-| `just new` | 켜 둔 앱은 그대로 두고 `mephistopheles-new.exe`만 새것으로 바꿈 |
-| `just check` | 커밋 전 확인: 모양, clippy, 시험 |
-| `just pack` | 공략·표를 앱용 묶음으로 만듦 |
-| `just gaps 르누아르` | 공략에서 비어 있는 칸 |
-| `just replay 팩-회귀` | 테마팩 인식을 고친 뒤 예전에 읽던 화면을 다 다시 읽어 봄 |
-| `just preview`, `just replay`, `just snap` | 캡처에 추천 그려 보기, 정답률 재기, 게임 화면 찍기 |
-
-`just` 없이는:
-
-```powershell
-cargo build --release -p app
-```
-
-| 폴더 | 내용 |
-| --- | --- |
-| `crates/guide` | 데이터, 공략 찾기, 추천 규칙, 진행 기록, 글 해석. Windows 없이도 돌아감 |
-| `crates/vision` | 화면 종류 판별, 이름 자리, 아이콘 비교 |
-| `crates/platform` | 창 찾기, 캡처, OCR, 그리기, 유리, 내려받기 |
-| `blood` | 앱(0.2.0부터), 묶음 도구, 화면 수집 도구 |
-| `crates/app` | 예전 Rust판 앱 |
-| `crates/replay` | 모은 화면을 다시 읽어 정답률 재기 |
-
-시험:
-
-```powershell
-cargo test --release
-```
+| `just new` | 켜 둔 앱은 그대로 두고 `dist/mephistopheles-new.exe`만 새것으로 바꿈 |
+| `just check` | 커밋 전 확인: 검사, 시험 |
+| `just pack`, `just gaps 르누아르` | 공략·표를 앱용 묶음으로 만들기, 공략에서 비어 있는 칸 보기 |
+| `just replay 팩-회귀` | 모은 화면을 다시 읽어 정답률 재기 |
+| `just preview`, `just snap` | 캡처에 추천 그려 보기, 게임 화면 찍기 |
 
 앱 시험용 옵션: `--exe <게임 실행 파일>`, `--folder <저장 폴더>`, `--offline`(내려받지 않음), `--tray`(본 창 없이 시작), `--visible`(캡처에 찍히게).
 
-게임 없이 볼 때는 모은 화면을 차례로 보여 주는 가짜 게임 창(`--example fakegame`)과 그림으로 뽑는 미리보기(`-p app --example home`, `--example preview`)를 씀.
+시험 도구는 `blood build replay.main -o replay.exe`처럼 만듦. 쓰는 법은 각 파일 맨 위에 있음.
+
+| 도구 | 하는 일 |
+| --- | --- |
+| `replay` | 모은 화면을 다시 읽어 정답률 재기. `--learn`은 제목 무늬를 새로 만듦 |
+| `preview`, `home` | 캡처에 추천을 그려 보기, 본 창을 그림으로 뽑기 |
+| `fakegame` | 모은 화면을 차례로 보여 주는 가짜 게임 창 |
+| `snap` | 켜져 있는 게임 창을 한 장 찍기 |
+
+읽는 규칙을 고쳤으면 고치기 전과 뒤의 `replay` 결과를 `tools/compare_replay.py`로 비교.
 
 ## 화면 수집 도구
 
 인식률을 높일 화면을 모을 때만 씀.
 
 ```powershell
-cd blood
 blood run collector.main
 ```
 
@@ -230,4 +225,4 @@ blood run collector.main
 
 ## 라이선스
 
-코드는 [MIT](LICENSE). `data/`, `guides/`, `pack/`의 이름·글·그림은 MIT가 아니고 [NOTICE.md](../NOTICE.md)를 따름. 글 해석에 [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark)(MIT), 저장에 [rusqlite](https://github.com/rusqlite/rusqlite)(MIT)와 SQLite(퍼블릭 도메인) 사용. 0.2.0부터 앱에는 [Blood](https://github.com/anomalyco/blood) 표준 라이브러리(MIT, Copyright (c) 2026 Anomaly)가 들어 있음.
+코드는 [MIT](LICENSE). `data/`, `guides/`, `pack/`의 이름·글·그림은 MIT가 아니고 [NOTICE.md](../NOTICE.md)를 따름. [Blood](https://github.com/anomalyco/blood) 표준 라이브러리와 패키지(MIT, Copyright (c) 2026 Anomaly), 운영 체제에 든 SQLite(퍼블릭 도메인) 사용.

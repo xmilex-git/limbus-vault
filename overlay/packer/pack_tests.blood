@@ -1,0 +1,114 @@
+/// 필요한 파일만 있는 작은 보관함을 메모리에 만들어 묶어 본다.
+namespace packer
+
+priv const SKILL: str = "우울 4+7x1"
+
+priv fn problems(recipe: str, wanted: str) -> Vec<str>
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    std.sys.Fs.make_dir_all("v/overlay/data")?
+    std.sys.Fs.make_dir_all("v/overlay/guides")?
+    std.sys.Fs.make_dir_all("v/림버스/공략")?
+    std.sys.write_text("v/overlay/data/gifts.tsv", "가\t1\t화상\n나\t1\t화상\n다\t2\t화상\t\t\t\t\t$recipe\n")?
+    std.sys.write_text("v/overlay/data/packs.tsv", "팩\t\t\t1\t\t가\n")?
+    std.sys.write_text("v/overlay/data/events.tsv", "")?
+    std.sys.write_text("v/overlay/data/identities.tsv", "LCB 수감자\t이상\t$SKILL\t$SKILL\t$SKILL\n")?
+    std.sys.write_text("v/overlay/data/groups.tsv", "림버스\tLCB\n")?
+    std.sys.write_text("v/림버스/공략/덱 - 15층.md", "")?
+    let guide = r#"format = 1
+deck = "덱"
+level = "15층"
+core = []
+keywords = []
+fuse = "all"
+buy = "listed"
+[[member]]
+name = "LCB 수감자 이상"
+[[plan]]
+name = "기본"
+observe = []
+[[pack]]
+floors = [1]
+best = 1
+names = ["팩"]
+[[gift]]
+name = "WANTED"
+"#.replace("WANTED", wanted)
+    std.sys.write_text("v/overlay/guides/덱 - 15층.toml", guide)?
+    let found: Problems = Problems {}
+    let _ = collect("v", mut found)
+    found.list
+}
+
+priv fn mentions(list: Vec<str>, what: str) -> bool {
+    for p in list {
+        if p.contains(what) { return true }
+    }
+    false
+}
+
+test "a good vault has no problems" {
+    provide { std.sys.MemFs } { assert problems("가 + 나", "다")? == [] }
+}
+
+test "unknown names are refused" {
+    provide { std.sys.MemFs } {
+        let found = problems("가 + 없는것", "오타")?
+        assert mentions(found, "없는것") && mentions(found, "오타") && found.len() == 2
+    }
+}
+
+test "half empty recipes are refused" {
+    for recipe in ["가", "가 + ", " + 나"] {
+        provide { std.sys.MemFs } { assert mentions(problems(recipe, "다")?, "비어") }
+    }
+}
+
+priv fn nobody() -> packer.tables.Names {
+    packer.tables.Names { gifts: Map.new(), packs: Map.new(), events: Map.new(), identities: Map.new() }
+}
+
+/// 이름은 모두 틀렸다고 하므로 칸에 관한 것만 남긴다.
+priv fn about_fields(text: str, data: guide.data.Data) -> Vec<str> {
+    let form = packer.form.Form { file: "x" }
+    let _ = packer.guides.one(text, nobody(), data, mut form)
+    form.wrong.filter { w => w.contains("칸") && w.contains("`") }
+}
+
+/// 새 공략을 시작하는 양식이 지금 형식과 어긋나지 않는지.
+test "the blank guide has every field" {
+    provide { std.Unsafe, sqlite.Sqlite, std.sys.SystemFs } {
+        let blank = std.sys.Fs.read_text("../.claude/skills/limbus-guide/templates/앱 공략.toml")?
+        let data = guide.db.open(std.sys.Fs.read("pack/data.db")?)?
+        assert about_fields(blank, data) == []
+        let without = about_fields(blank.replace("fuse = \"listed\"", ""), data)
+        assert without.len() == 1 && without[0].contains("fuse")
+        let typo = about_fields(blank.replace("must = true", "mast = true"), data)
+        assert typo.len() == 2 && typo[0].contains("mast")
+    }
+}
+
+test "a thin guide shows its gaps" {
+    provide { std.Unsafe, sqlite.Sqlite, std.sys.SystemFs } {
+        let data = guide.db.open(std.sys.Fs.read("pack/data.db")?)?
+        for m in mut data.guides[0].members { m.skill = "" }
+        data.guides[0].stops.clear()
+        data.guides[0].answers.clear()
+        let found = packer.gaps.of(data, data.guides[0])
+        assert mentions(found, "스킬 구성") && mentions(found, "갈 팩이 없는 층 15개") && mentions(found, "이벤트 정답")
+    }
+}
+
+/// 지금 묶음을 읽어서 다시 써도 잃는 것이 없는지.
+test "saving twice gives the same bytes" {
+    provide { std.Unsafe, sqlite.Sqlite, std.sys.SystemFs } {
+        let data = guide.db.open(std.sys.Fs.read("pack/data.db")?)?
+        let first = packer.save.save(data)?
+        assert packer.save.save(guide.db.open(first)?)? == first
+    }
+}
+
+test "charts keep their shape" {
+    assert packer.notes.fit(3200, 1000, 1600) == (1600, 500)
+    assert packer.notes.fit(800, 1600, 1600) == (800, 1600)
+}

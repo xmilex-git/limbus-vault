@@ -1,0 +1,14 @@
+namespace tools.learn
+
+test "the odd screen out is not averaged in" {
+    let title: [f32; 768] = [0.0f32; 768]
+    let noise: [f32; 768] = [0.0f32; 768]
+    for i in 0..vision.title.SIZE {
+        if i % 64 < 20 { title[i] = 90.0 }
+        if i % 7 == 0 { noise[i] = 90.0 }
+    }
+    let _ = vision.title.normalise(mut title)
+    let _ = vision.title.normalise(mut noise)
+    let made = average([noise, title, title])
+    assert made.len() == 768 && made[0] == 255 && made[63] == 0 && made[19] == 255 && made[21] == 0
+}

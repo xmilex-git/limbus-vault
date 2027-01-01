@@ -10,7 +10,7 @@
 - 권리자가 삭제를 요청하면 바로 내려요. 저장소 이슈로 알려 주세요.
 
 - 오버레이 앱이 받는 `overlay/pack/`과 앱 실행 파일에는 위 아이콘(56px 안팎), 줄인 공략표 그림, 테마팩·화면 제목을 알아보는 특징값이 들어 있어요. 이것도 비영리로만 써요.
-- 오버레이 앱의 이름과 아이콘(`overlay/crates/app/logo.png`, `icon.ico`)은 게임에 나오는 버스 **메피스토펠레스**에서 왔어요. 이름과 그림의 권리는 Project Moon에 있고, 그림은 [나무위키 문서](https://namu.wiki/w/메피스토펠레스(Project%20Moon%20세계관))에 실린 것이에요. 공식 앱이 아니에요.
+- 오버레이 앱의 이름과 아이콘(`overlay/app/logo.png`, `overlay/bin/mephistopheles/icon.ico`)은 게임에 나오는 버스 **메피스토펠레스**에서 왔어요. 이름과 그림의 권리는 Project Moon에 있고, 그림은 [나무위키 문서](https://namu.wiki/w/메피스토펠레스(Project%20Moon%20세계관))에 실린 것이에요. 공식 앱이 아니에요.
 
 ## 나무위키에서 가져온 내용
 
@@ -29,6 +29,6 @@
 ## 그 외
 
 - `overlay/`의 코드는 [MIT](overlay/LICENSE)예요. `overlay/data/`, `overlay/guides/`, `overlay/pack/`에 든 이름·글·그림은 코드가 아니라서 위 조건을 따라요.
-- 앱은 [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark)(MIT)와 Microsoft의 [windows-rs](https://github.com/microsoft/windows-rs)(MIT 또는 Apache-2.0), [rusqlite](https://github.com/rusqlite/rusqlite)(MIT)와 [SQLite](https://sqlite.org/)(퍼블릭 도메인)를 써요.
-- 추천에 두르는 유리 고리(`overlay/crates/platform/src/crystal.rs`)는 [Originkit의 Glass Icon](https://www.originkit.dev/components/glass-icon)을 보고 같은 느낌이 나게 Rust로 새로 짠 거예요. 원본 코드는 저장소에 넣지 않았어요.
+- 앱과 도구는 [Blood](https://github.com/anomalyco/blood)의 표준 라이브러리와 패키지(MIT, Copyright (c) 2026 Anomaly), Windows에 든 [SQLite](https://sqlite.org/)(퍼블릭 도메인)를 써요.
+- 추천에 두르는 유리 고리(`overlay/app/hoops.blood`)는 [Originkit의 Glass Icon](https://www.originkit.dev/components/glass-icon)을 보고 같은 느낌이 나게 새로 짠 거예요. 원본 코드는 저장소에 넣지 않았어요.
 - 위에 해당하지 않는 정리 문구와 스크립트(`.claude/`)는 이 저장소 작성자의 것이에요. 나무위키 인용과 섞인 노트는 CC BY-NC-SA 2.0 KR로 함께 이용할 수 있어요.

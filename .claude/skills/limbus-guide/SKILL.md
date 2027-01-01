@@ -66,7 +66,7 @@ description: 림버스 컴퍼니 거울 던전 덱 공략을 이 Obsidian 보관
 9. **GitHub 문법 변환·링크 점검.** `python3 -I .claude/skills/limbus-guide/scripts/obsidian_to_gfm.py`를 돌린다. 본문의 `[[ ]]`·`![[ ]]`·Obsidian 콜아웃을 GitHub와 Obsidian 공용 문법으로 바꾸고, 노트가 없는 이름은 평문으로 두고, 깨진 링크를 보고한다 (`link problems: 0`이어야 함). frontmatter는 그대로.
 10. **앱에 등록.** 공략 글만 쓰면 오버레이 앱은 아무것도 추천하지 않는다. [앱 등록.md](앱%20등록.md)를 **읽고 그대로** `overlay/guides/<덱> - <난이도>.toml`을 만들거나 고친다. 빠뜨리면 안 되는 정보 16가지, `fuse`(4단계를 전부 합성하는지)·`buy` 정하는 법, 새 이름 넣는 법, 확인하는 법이 거기 있다.
     - 새 덱은 [templates/앱 공략.toml](templates/앱%20공략.toml)에서 시작한다.
-    - `cd overlay/blood && blood run packer.main`이 오류 없이 끝나고, `-- --gaps <덱>`에 남은 빈 곳마다 까닭을 말할 수 있어야 끝난 것이다.
+    - `cd overlay && blood run packer.main`이 오류 없이 끝나고, `-- --gaps <덱>`에 남은 빈 곳마다 까닭을 말할 수 있어야 끝난 것이다.
 11. **빠진 것 없이 끝내기.** 아이콘·이벤트명·선택지처럼 찾아서 채울 수 있는 건 "다음에"로 미루지 말고 이번에 다 채운다.
 12. **질문으로 마무리.** 못 정한 것(약칭 해석, 등장 층, 공략글끼리 충돌)은 공략에 `> [!WARNING]` + `> **미확인**` 콜아웃으로 남기고, 사용자에게 한 번에 묻는다.
 

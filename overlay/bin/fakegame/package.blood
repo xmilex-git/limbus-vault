@@ -1,0 +1,17 @@
+/// 모은 화면을 게임 창처럼 띄우는 가짜 게임.
+Package {
+    name: "fakegame"
+    src: "."
+    entry: "fakegame.main"
+    deps: [
+        Dep { name: "vision" }
+        Dep { name: "win", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        windows: Link {
+            libs: ["libcmt", "libvcruntime", "libucrt"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

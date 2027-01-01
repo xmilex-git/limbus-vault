@@ -1,0 +1,70 @@
+/// 작은 데이터로 본다. 실제 묶음으로 보는 것은 `guides_tests.blood`에 있다.
+namespace guide.progress
+
+priv fn gift(name: str, recipe: [u16]) -> guide.data.Gift {
+    guide.data.Gift {
+        name: name.clone(),
+        grade: 1,
+        keyword: "",
+        packs: [],
+        recipe: recipe.to_vec(),
+        effect: "",
+        sold: true,
+        extreme: false,
+    }
+}
+
+priv fn data() -> guide.data.Data {
+    guide.data.Data {
+        version: "",
+        icons: "",
+        notes: "",
+        gifts: [gift("가", []), gift("나", []), gift("다", [0, 1])],
+        packs: [guide.data.Pack { name: "팩", kind: guide.data.PackKind.Normal, floors: [1], gifts: [] }],
+        events: [],
+        identities: [guide.data.Identity { title: "인격", sinner: 3, skills: [] }],
+        guides: [],
+    }
+}
+
+test "a climb is written by name and read back" {
+    let d = data()
+    let p: Progress = std.Default.default()
+    p.at_floor(1)
+    p.picked(0)
+    p.at_floor(2)
+    let _ = p.has(1)
+    p.lineup.push(0)
+    p.has_skills(3, [2, 1, 3])
+    p.fuse_all = .Some(false)
+    assert p.has_visited(0)
+    assert p.to_text(d) == "층\t2\n팩\t1\t팩\n기프트\t나\n인격\t인격\t3\n스킬\t3\t2\t1\t3\n합성\t0\n"
+    assert Progress.from_text(p.to_text(d), d) == p
+}
+
+test "names that are gone and a plan without a guide are dropped" {
+    let p = Progress.from_text("공략\t없음\t15층\n직접\n안\t1\n층\t셋\n기프트\t없음\n기프트\t가\n", data())
+    assert p.guide.is_none() && p.plan.is_none() && !p.by_hand
+    assert p.floor == 0 && p.owned.len() == 1 && p.owned[0] == 0
+}
+
+test "odd floors wait and a new climb keeps the lineup" {
+    let p: Progress = std.Default.default()
+    p.at_floor(4)
+    p.at_floor(9)
+    assert p.floor == 4 && p.is_odd(9) && !p.is_odd(5)
+    p.lineup.push(7)
+    p.picked(3)
+    p.jump(1)
+    assert p.floor == 1 && p.visited.is_empty() && p.lineup.len() == 1
+}
+
+test "fusing uses up the parts" {
+    let p: Progress = std.Default.default()
+    let _ = p.has(0)
+    let _ = p.has(1)
+    assert p.gained(data(), 2, true)
+    assert p.owned.len() == 1 && p.owned[0] == 2
+    p.toggle(2)
+    assert p.owned.is_empty()
+}

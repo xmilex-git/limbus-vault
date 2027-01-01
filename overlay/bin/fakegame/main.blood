@@ -1,0 +1,186 @@
+/// 가짜 게임. 모아 둔 화면을 게임 창처럼 띄워 앱 전체를 시험한다. 게임이 필요 없다.
+///
+///     fakegame <폴더> <번호,번호…> <너비>x<높이> <초> <결과 폴더> [창]
+///
+/// 앱은 `mephistopheles --exe fakegame.exe --folder <시험용 폴더> --visible --tray --offline`으로 켠다.
+/// 화면마다 `<초>`만큼 보여 주고, 넘기기 직전에 창 자리의 화면을 결과 폴더에 저장한다.
+/// 창으로 들어온 클릭은 `clicks.txt`에 적는다 (표시가 클릭을 통과시키는지 본다).
+namespace fakegame
+
+priv const NAME: str = "fakegame"
+priv const GWLP_USERDATA: i32 = -21
+priv const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000
+priv const WS_VISIBLE: u32 = 0x1000_0000
+
+pub extern service Procs {
+    fn set_window_long_ptr(hwnd: u64, index: i32, value: i64) -> i64 = "SetWindowLongPtrW"
+    /// `PAINTSTRUCT`는 72바이트다. 안은 들여다보지 않는다.
+    fn begin_paint(hwnd: u64, @ptr mut paint: [u64]) -> u64 = "BeginPaint"
+    fn end_paint(hwnd: u64, @ptr paint: [u64]) -> i32 = "EndPaint"
+    fn invalidate_rect(hwnd: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect"
+    @c_symbol("fakegame_window") fn window_proc() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+}
+
+/// 명령줄이 잘못됐다.
+@derive(Eq, Show)
+pub struct Wrong { pub why: str }
+
+pub struct Reel {
+    folder: str
+    files: Vec<str>
+    at: u64
+    picture: win.gdi.Canvas
+    out: str
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, Procs, std.sys.SystemFs, std.sys.SystemEnv } {
+        let why: str = try {
+            run(std.os.args())?
+            ""
+        } catch {
+            Wrong { why } => why.clone(),
+            win.com.Failed { code, what } => "$what ($code)",
+            std.sys.IoError { path, kind } => "$path: $kind",
+        }
+        if why.is_empty() { return 0 }
+        let _ = win.sys.Win.message_box(0, win.sys.wide(why), win.sys.wide(NAME), win.sys.MB_ICONERROR)
+        1
+    }
+}
+
+/// `1920x1080`
+pub fn size_of(text: str) -> Option<(i32, i32)> {
+    let parts = text.split("x")
+    if parts.len() != 2 { return .None }
+    let w: i64 = std.num.parse_i64(parts[0]) ?? return .None
+    let h: i64 = std.num.parse_i64(parts[1]) ?? return .None
+    if w < 1 || h < 1 || w > 16384 || h > 16384 { return .None }
+    .Some((w.to_i32(), h.to_i32()))
+}
+
+priv fn run(args: [str])
+    needs { std.Unsafe, win.sys.Win, win.com.Com, Procs, std.sys.Fs } fails { Wrong, win.com.Failed, std.sys.IoError }
+{
+    if args.len() < 5 { fail Wrong { why: "쓰는 법: fakegame <폴더> <번호,번호…> <너비>x<높이> <초> <결과 폴더> [창]" } }
+    let size: (i32, i32) = size_of(args[2]) ?? fail Wrong { why: "크기 이상: ${args[2]}" }
+    let seconds: f32 = std.num.parse_f32(args[3]) ?? fail Wrong { why: "초 이상: ${args[3]}" }
+    let out = args[4].clone()
+    std.sys.Fs.make_dir_all(out)?
+    let files: Vec<str> = []
+    let entries = std.sys.Fs.list(args[0])?
+    for id in args[1].split(",") {
+        let hit: Option<str> = .None
+        for e in entries {
+            if hit.is_none() && e.name.starts_with(id) && e.name.ends_with(".png") { hit = .Some(e.name.clone()) }
+        }
+        files.push(hit ?? fail Wrong { why: "$id 화면이 없음" })
+    }
+
+    let _ = win.sys.Win.set_process_dpi_awareness_context(win.sys.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    let _ = win.com.start()
+    let instance = win.sys.Win.get_module_handle(0)
+    let class = win.sys.WndClass {
+        wnd_proc: Procs.window_proc().raw(),
+        instance,
+        cursor: win.sys.Win.load_cursor(0, win.sys.IDC_ARROW),
+        class_name: win.sys.keep_wide(NAME),
+    }
+    let _ = win.sys.Win.register_class(class)
+    win.sys.Win.co_task_mem_free(class.class_name)
+    let style = (if args.len() > 5 { WS_OVERLAPPEDWINDOW } else { win.sys.WS_POPUP }) | WS_VISIBLE
+    let hwnd = win.com.must_have(win.sys.Win.create_window_ex(
+        0, win.sys.wide(NAME), win.sys.wide(NAME), style, 0, 0, size.0, size.1, 0, 0, instance, 0,
+    ))?
+    let picture = load(std.path.join(args[0], files[0]), inside(hwnd))?
+    match std.hot.try_box_new<Reel>(Reel { folder: args[0].clone(), files, at: 0, picture, out }) {
+        .Err(back) => Reel.close(move back)
+        .Ok(cell) => {
+            let _ = Procs.set_window_long_ptr(hwnd, GWLP_USERDATA, cell.to_i64())
+            let _ = Procs.invalidate_rect(hwnd, 0, 0)
+            let _ = win.sys.Win.set_foreground_window(hwnd)
+            let _ = win.sys.Win.set_timer(hwnd, 1, (seconds * 1000.0).to_u32(), 0)
+            let m: win.sys.Msg = std.Default.default()
+            while win.sys.Win.get_message(mut m, 0, 0, 0) > 0 { let _ = win.sys.Win.dispatch_message(m) }
+            Reel.close(std.hot.box_into_inner<Reel>(cell))
+        }
+    }
+}
+
+priv fn inside(hwnd: u64) -> (i32, i32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    if win.window.client_area(hwnd) is .Some(a) { (a.width, a.height) } else { (1, 1) }
+}
+
+/// 게임처럼 가로에 맞추고 위아래는 가운데를 기준으로 자르거나 검게 둔다.
+priv fn load(path: str, size: (i32, i32)) -> win.gdi.Canvas needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    let full = win.gdi.Canvas.from_frame(win.image.read(path)?)?
+    defer win.gdi.Canvas.close(move full)
+    let canvas = win.gdi.Canvas.new(size.0, size.1)?
+    let tall = size.0 * full.height / full.width
+    let _ = win.sys.Win.stretch_blt(
+        canvas.dc, 0, (size.1 - tall) / 2, size.0, tall, full.dc, 0, 0, full.width, full.height, win.sys.SRCCOPY,
+    )
+    canvas
+}
+
+pub fn Reel.close(move s: Reel) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let Reel { picture, .. } = move s
+    win.gdi.Canvas.close(move picture)
+}
+
+fn Reel.paint(s: Reel, hwnd: u64) needs { std.Unsafe, win.sys.Win, win.com.Com, Procs } {
+    let paint: [u64; 9] = [0u64; 9]
+    let dc = Procs.begin_paint(hwnd, mut paint)
+    let p = s.picture.dc
+    let _ = win.sys.Win.bit_blt(dc, 0, 0, s.picture.width, s.picture.height, p, 0, 0, win.sys.SRCCOPY)
+    let _ = Procs.end_paint(hwnd, paint)
+}
+
+/// 지금 모습을 저장하고 다음 화면으로 넘긴다. 다 보여 줬으면 거짓.
+fn Reel.next(mut s: Reel, hwnd: u64) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } fails { win.com.Failed } {
+    if win.window.client_area(hwnd) is .Some(area) {
+        let number = if s.at < 10 { "0${s.at}" } else { "${s.at}" }
+        let name = s.files[s.at].clone()
+        let end = name.floor_char_boundary(std.num.min<u64>(name.len(), 4))
+        win.image.write_png(std.path.join(s.out, "$number ${name[0..end]}.png"), win.gdi.capture(area)?)?
+    }
+    s.at += 1
+    if s.at >= s.files.len() { return false }
+    let fresh = load(std.path.join(s.folder, s.files[s.at]), inside(hwnd))?
+    let old = std.mem.replace(mut s.picture, move fresh)
+    win.gdi.Canvas.close(move old)
+    true
+}
+
+fn Reel.clicked(s: Reel, lparam: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(std.path.join(s.out, "clicks.txt"), std.sys.OpenHow.Append)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, "${s.at} ${lparam & 0xFFFF} ${(lparam >> 16) & 0xFFFF}\n")?
+}
+
+@c_fn("fakegame_window")
+pub fn on_message(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, Procs, std.sys.SystemFs } {
+        if message == 2 {
+            // WM_DESTROY
+            win.sys.Win.post_quit_message(0)
+            return 0
+        }
+        let ours = message == win.sys.WM_PAINT || message == win.sys.WM_TIMER || message == win.sys.WM_LBUTTONDOWN
+        let cell = win.sys.Win.get_window_long_ptr(hwnd, GWLP_USERDATA).to_u64()
+        if !ours || cell == 0 { return win.sys.Win.def_window_proc(hwnd, message, wparam, lparam) }
+        let held = std.hot.try_box_take<Reel>(cell)
+        let .Some(s) = move held else { return 0 }
+        if message == win.sys.WM_PAINT {
+            s.paint(hwnd)
+        } else if message == win.sys.WM_TIMER {
+            let more: bool = s.next(hwnd) catch { win.com.Failed { .. } => false }
+            if !more { win.sys.Win.post_quit_message(0) }
+            let _ = Procs.invalidate_rect(hwnd, 0, 0)
+        } else {
+            let _ = try s.clicked(lparam)
+        }
+        std.hot.box_put<Reel>(cell, move s)
+        0
+    }
+}

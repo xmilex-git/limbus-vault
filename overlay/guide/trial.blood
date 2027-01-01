@@ -1,0 +1,254 @@
+/// 고난과 제약이 합을 얼마나 불리하게 하는지.
+///
+/// 고층에서는 합을 한 번 지면 그대로 무너지므로 합 손해를 가장 먼저 보고, 같을 때만 적이 얼마나
+/// 단단하고 아파지는지를 본다. 공격 레벨이 3 높을 때마다 합 위력 +1이고, 적 레벨이 1 오르면
+/// 공격·방어 레벨이 1씩 오른다.
+namespace guide.trial
+
+/// 카드에 적힌 고난 하나. 없는 것은 0이다.
+@derive(Copy, Eq, Show, Default)
+pub struct Trial {
+    /// 적 레벨 증가.
+    pub level: u8
+    pub attack: u8
+    pub defense: u8
+    /// 최대 체력 (%).
+    pub health: f32
+    /// 합 위력, 최종 위력, 기본 위력을 더한 것. 합에서는 셋이 똑같다.
+    pub power: u8
+    /// 그중 피해도 늘리는 최종 위력과 기본 위력.
+    pub force: u8
+    pub coin: u8
+    /// 받는 피해량 감소와 가하는 피해량 증가 (%).
+    pub guard: f32
+    pub harm: f32
+}
+
+/// 코인 위력 +1이 합에 더하는 값. 3코인 스킬의 절반이 앞면일 때다.
+priv const COINS: f32 = 1.5
+/// 적 레벨 1에 늘어나는 체력 (%). 체력은 레벨에 비례하므로 65레벨에서 많아야 이만큼이다.
+priv const HEALTH: f32 = 1.5
+/// 받는 피해 감소와 가하는 피해 증가가 같이 붙은 완강함은 거르는 게 정석이다. 합 위력으로 친 값.
+priv const STUBBORN: f32 = 1.0
+
+/// 빈칸을 빼고, 글자 읽기가 늘 같은 꼴로 틀리는 것을 고친다. 「5%」는 「50/0」, 「+1」은 「+l」이 되고,
+/// 게임이 붙여 쓴 「+2,최대」는 「+기최대」가 된다.
+priv fn cleaned(text: str) -> str {
+    let out = ""
+    for c: u32 in text.chars() {
+        if !std.text.is_whitespace(std.text.Char(c)) { out.push_scalar(c) }
+    }
+    out = out.replace("0/0", "%")
+    out = out.replace("+l", "+1")
+    out = out.replace("+I", "+1")
+    out = out.replace("+|", "+1")
+    out.replace("벨+기최대", "벨+2,최대")
+}
+
+/// 「공격 레벨 +3, 최대 체력 +5%」. 아는 것이 하나도 없으면 `None`.
+pub fn Trial.parse(level: u8, raw: str) -> Option<Trial> {
+    let text = cleaned(raw)
+    let size = text.len()
+    let t = Trial {
+        level: level, attack: 0, defense: 0, health: 0.0, power: 0, force: 0, coin: 0, guard: 0.0, harm: 0.0,
+    }
+    let known = false
+    let from: u64 = 0
+    // 숫자마다 그 앞에 적힌 이름을 본다.
+    while true {
+        let start = from
+        while start < size && !std.text.is_ascii_digit(text.byte(start)) { start += 1 }
+        if start >= size { break }
+        let end = start
+        while end < size && (std.text.is_ascii_digit(text.byte(end)) || text.byte(end) == '.') { end += 1 }
+        let name: view str = text[from..start]
+        // 부호가 둘이면 앞의 숫자 하나를 못 읽고 지나친 것이다.
+        if name.count("+") + name.count("-") > 1 { return .None }
+        let marked = end < size && text.byte(end) == '%'
+        let stop = end
+        while stop > start && text.byte(stop - 1) == '.' { stop -= 1 }
+        let digits: view str = text[start..stop]
+        let .Some(value) = (try std.num.parse_f32(digits)).ok() else { return .None }
+        let small = value.to_u8()
+        from = end
+        known = true
+        // 「체력」과 「피해」는 자주 뭉개져서 같이 적힌 말로도 알아본다.
+        let health = name.contains("체력") || name.contains("최대")
+        let harm = name.contains("피해") || name.contains("가하는") || name.contains("량증가")
+        let guard = name.contains("받는")
+        if health {
+            // 전투 전체에 걸리는 「보스 전투 최대 체력」도 여기다.
+            t.health += value
+        } else if name.contains("공격") {
+            t.attack = small
+        } else if name.contains("방어") {
+            t.defense = small
+        } else if guard {
+            t.guard = value
+        } else if harm {
+            t.harm = value
+        } else if name.contains("코인") {
+            // 빼기 코인은 더하기 코인과 짝이라 한 번만 센다.
+            if !name.contains("빼기") { t.coin = small }
+        } else if name.contains("빼기") || name.contains("수비") {
+            // 합과 상관없지만 아는 말이다.
+            known = true
+        } else if name.contains("합위") {
+            t.power = t.power.wrapping_add(small)
+        } else if name.contains("최종") || name.contains("기본") {
+            t.power = t.power.wrapping_add(small)
+            t.force = t.force.wrapping_add(small)
+        } else {
+            known = false
+        }
+        // 퍼센트일 자리에 표시가 없으면 못 읽은 것이다.
+        let share = health || guard || harm
+        if !known || share != marked { return .None }
+    }
+    if known { .Some(t) } else { .None }
+}
+
+/// 적의 합 위력이 평균 얼마나 오르는지.
+pub fn Trial.clash(t: Trial) -> f32 {
+    t.level.wrapping_add(t.attack).to_f32() / 3.0 + t.power.to_f32() + t.coin.to_f32() * COINS
+}
+
+/// 적이 얼마나 단단해지는지 (%). 공격 레벨과 방어 레벨이 같던 때를 기준으로 한다.
+pub fn Trial.tough(t: Trial) -> f32 {
+    let health: f32 = 1.0 + (t.health + t.level.to_f32() * HEALTH) / 100.0
+    let through: f32 = (1.0 - gap(t.level.wrapping_add(t.defense))) * (1.0 - t.guard / 100.0)
+    (health / through - 1.0) * 100.0
+}
+
+/// 맞았을 때 얼마나 더 아픈지 (%).
+pub fn Trial.pain(t: Trial) -> f32 {
+    // 코인 하나의 위력이 보통 15 안팎이다.
+    let force: f32 = t.force.to_f32() + t.coin.to_f32() * COINS
+    let more: f32 = (1.0 + gap(t.level.wrapping_add(t.attack))) * (1.0 + t.harm / 100.0)
+    (more * (1.0 + force / 15.0) - 1.0) * 100.0
+}
+
+/// 합 위력으로 친 손해. 단단하고 아픈 것은 합이 비슷할 때만 갈리게 작게 더한다.
+pub fn Trial.burden(t: Trial) -> f32 {
+    let stubborn: f32 = if t.is_stubborn() { STUBBORN } else { 0.0 }
+    t.clash() + (t.tough() + t.pain()) / 400.0 + stubborn
+}
+
+pub fn Trial.is_stubborn(t: Trial) -> bool {
+    t.guard > 0.0 && t.harm > 0.0
+}
+
+/// 띠에 적을 한 줄.
+pub fn Trial.line(t: Trial) -> str {
+    // 딱 가운데면 짝수로 간다.
+    let clash = std.text.fmt_f32_fixed_ties_even(t.clash(), 1)
+    let tough = std.text.fmt_f32_fixed_ties_even(t.tough(), 0)
+    let pain = std.text.fmt_f32_fixed_ties_even(t.pain(), 0)
+    let out = "적 합 +${clash} · 단단 +${tough}% · 아픔 +${pain}%"
+    if t.is_stubborn() { out.push(" · 완강함은 거름") }
+    out
+}
+
+/// 레벨 차이에 따른 피해 증감: 차이 / (차이 + 25).
+priv fn gap(levels: u8) -> f32 {
+    let x: f32 = levels.to_f32()
+    x / (x + 25.0)
+}
+
+/// 11층부터 층마다 고르는 제약 하나.
+@derive(Eq, Show)
+pub struct Limit {
+    pub name: str
+    pub points: u8
+    pub hit: Hit
+    /// 합 말고 조심할 것.
+    pub note: str
+}
+
+/// 합에 미치는 영향.
+@derive(Copy, Eq, Show)
+pub enum Hit {
+    None
+    /// 적의 합 위력이 이만큼 오른다.
+    Power(f32)
+    /// 아군 정신력이 평균 이만큼 낮아진다.
+    Sanity(f32)
+    /// 적의 정신력이 평균 이만큼 높아진다.
+    Calm(f32)
+}
+
+/// 층마다 나오는 제약 (나무위키 거울 던전 8). 11층부터 여섯 개씩이다.
+/// 정신력이 턴마다 깎이는 것은 5턴 싸움의 평균이다.
+priv const LIMITS: [Limit; 30] = [
+    // 11층
+    Limit { name: "레벨 강화", points: 1, hit: Hit.Power(1.0), note: "적 레벨 +3" },
+    Limit { name: "쇠약", points: 1, hit: Hit.None, note: "아군 최대 체력 -10%" },
+    Limit { name: "불꽃 낙인 I", points: 2, hit: Hit.None, note: "턴마다 체력 피해 5~20" },
+    Limit { name: "인플레이션 I", points: 2, hit: Hit.None, note: "상점 값 2배" },
+    Limit { name: "자아 간섭 I", points: 2, hit: Hit.None, note: "E.G.O 자원 2배" },
+    Limit { name: "전력 재분배", points: 1, hit: Hit.Power(1.0), note: "적이 죽을 때마다 공격 레벨 +3" },
+    // 12층
+    Limit { name: "레벨 강화", points: 1, hit: Hit.Power(1.0), note: "적 레벨 +3" },
+    Limit { name: "쇠약", points: 1, hit: Hit.None, note: "아군 최대 체력 -10%" },
+    Limit { name: "정신 착란 I", points: 2, hit: Hit.Sanity(6.0), note: "턴마다 정신력 -3" },
+    Limit { name: "신경 촉진 I", points: 2, hit: Hit.None, note: "적 속도 +1. 합을 못 가로챌 수 있음" },
+    Limit { name: "정신력 고갈 I", points: 3, hit: Hit.Sanity(10.0), note: "정신력 35까지만" },
+    Limit { name: "정신적 고양", points: 2, hit: Hit.Calm(20.0), note: "적 정신력 턴마다 +20" },
+    // 13층
+    Limit { name: "레벨 강화", points: 1, hit: Hit.Power(1.0), note: "적 레벨 +3" },
+    Limit { name: "쇠약", points: 1, hit: Hit.None, note: "아군 최대 체력 -10%" },
+    Limit { name: "진동 차단", points: 2, hit: Hit.None, note: "첫 흐트러짐 구간 삭제" },
+    Limit { name: "인플레이션 II", points: 3, hit: Hit.None, note: "상점 값 3배" },
+    Limit { name: "자아 간섭 II", points: 3, hit: Hit.None, note: "E.G.O 자원 3배" },
+    Limit { name: "보호막 생성", points: 3, hit: Hit.None, note: "적마다 보호막 3000" },
+    // 14층
+    Limit { name: "레벨 강화", points: 1, hit: Hit.Power(1.0), note: "적 레벨 +3" },
+    Limit { name: "쇠약", points: 1, hit: Hit.None, note: "아군 최대 체력 -10%" },
+    Limit { name: "생명력 증폭", points: 2, hit: Hit.None, note: "적 최대 체력 +30%" },
+    Limit { name: "파괴력", points: 3, hit: Hit.Power(3.0), note: "적 코인 위력 +2" },
+    Limit { name: "불꽃 낙인 II", points: 3, hit: Hit.None, note: "턴마다 체력 피해 10~30" },
+    Limit { name: "균열 증식", points: 3, hit: Hit.None, note: "적이 거는 상태이상 2배" },
+    // 15층
+    Limit { name: "레벨 강화", points: 1, hit: Hit.Power(1.0), note: "적 레벨 +3" },
+    Limit { name: "쇠약", points: 1, hit: Hit.None, note: "아군 최대 체력 -10%" },
+    Limit { name: "정신 착란", points: 3, hit: Hit.Sanity(10.0), note: "턴마다 정신력 -5" },
+    Limit { name: "신경 촉진", points: 3, hit: Hit.None, note: "적 속도 +2. 합을 못 가로챌 수 있음" },
+    Limit { name: "정신력 고갈", points: 5, hit: Hit.Sanity(15.0), note: "정신력 30까지만" },
+    Limit { name: "상태이상 부여", points: 1, hit: Hit.None, note: "턴마다 아군에게 상태이상 5" },
+]
+
+priv const PER_FLOOR: u64 = 6
+
+/// 이 층에서 고를 제약과 합 손해. 합에 덜 불리한 것부터, 같으면 점수가 높은 것부터.
+pub fn limits(everyone: [guide.data.Identity], lineup: [u16], floor: u8) -> Vec<(Limit, f32)> {
+    let out: Vec<(Limit, f32)> = []
+    if floor < 11 || floor > 15 { return out }
+    // 앞면이 1% 덜 나오면 우리 합 위력이 얼마나 줄어드는지. 빼기 코인이면 오히려 는다.
+    let sum: f32 = 0.0
+    let count: u64 = 0
+    for who in lineup {
+        if who.to_u64() >= everyone.len() { continue }
+        let one: view guide.data.Identity = everyone[who.to_u64()]
+        for i in 0..one.skills.len() {
+            let c: guide.data.Coins = one.skills[i].coins[1]
+            sum += c.coin.to_f32() * c.count.to_f32()
+            count += 1
+        }
+    }
+    let each: f32 = if count == 0 { 0.1 } else { sum / count.to_f32() / 100.0 }
+    let first: u64 = (floor - 11).to_u64() * PER_FLOOR
+    for i in first..first + PER_FLOOR {
+        let cost: f32 = match LIMITS[i].hit {
+            Hit.None => 0.0,
+            Hit.Power(p) => p,
+            Hit.Sanity(s) => s * each,
+            Hit.Calm(s) => s * 0.1,
+        }
+        if cost < 0.0 { cost = 0.0 }
+        out.push((LIMITS[i].clone(), cost))
+    }
+    out.sort_by({ (x: (Limit, f32), y: (Limit, f32)) -> Ordering =>
+        std.Ord.cmp(x.1, y.1).then(std.Ord.cmp(y.0.points, x.0.points))
+    })
+    out
+}

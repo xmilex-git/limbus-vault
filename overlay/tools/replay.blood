@@ -1,0 +1,453 @@
+/// 모은 화면을 다시 읽어 정답률을 잰다.
+///
+///     replay <out.txt> <화면 폴더> <pack 폴더> [번호,번호…]
+///     replay <out.txt> <화면 폴더> <pack 폴더> --learn <titles.bin>
+///
+/// 폴더의 `truth.tsv`(번호 ⇥ 화면 종류 ⇥ 이름;이름…)와 비교한다. 이름 칸이 없으면 종류만 본다.
+/// `--learn`은 제목 무늬(`data/titles.bin`)를 정답에 맞춰 새로 만든다 (`tools/learn.blood`).
+/// 읽는 규칙을 고치기 전과 뒤의 결과는 `compare_replay.py`로 견준다. 콘솔이 없는 프로그램이라 모든 글은 파일에 남긴다.
+namespace tools.replay
+
+/// `PROCESS_MEMORY_COUNTERS` (72바이트).
+@derive(Copy)
+@repr(C)
+pub struct Counters {
+    pub size: u32
+    pub faults: u32
+    pub peak_working_set: u64
+    pub working_set: u64
+    pub peak_paged_pool: u64
+    pub paged_pool: u64
+    pub peak_other_pool: u64
+    pub other_pool: u64
+    pub pagefile: u64
+    pub peak_pagefile: u64
+}
+
+pub shareable extern service Kernel {
+    fn memory(process: u64, mut counters: Counters, size: u32) -> i32 = "K32GetProcessMemoryInfo"
+}
+
+/// `GetCurrentProcess()`가 언제나 돌려주는 값.
+priv const THIS_PROCESS: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// 명령줄이나 주어진 파일이 잘못됐다.
+@derive(Eq, Show)
+pub struct Wrong { pub why: str }
+
+pub struct Truth {
+    pub kind: str
+    pub names: Option<Vec<str>>
+}
+
+priv struct Score {
+    kind: str
+    screens: u64 = 0
+    kinds: u64 = 0
+    names: u64 = 0
+    right: u64 = 0
+    /// 확실하다고 했는데 틀린 것. 이게 가장 나쁘다.
+    wrong: u64 = 0
+    /// 화면에는 있는데 못 읽었거나 "?"로 둔 것.
+    unsure: u64 = 0
+    millis: u64 = 0
+}
+
+pub fn start(args: [str]) -> u8
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, Kernel, std.sys.Fs, std.sys.Env }
+{
+    let out: std.os.Fd = try {
+        std.sys.Fs.open(args[0], std.sys.OpenHow.Truncate)?
+    } catch {
+        std.sys.IoError { .. } => return 2,
+    }
+    defer std.sys.Fs.close_quiet(move out)
+    let why: str = try {
+        run(out, args)?
+        ""
+    } catch {
+        Wrong { why } => why.clone(),
+        std.sys.IoError { path, kind } => "$path: $kind",
+        win.com.Failed { code, what } => "Windows 오류 ${code} ${what}",
+        app.supply.Broken { why } => why.clone(),
+        guide.data.LoadError.Newer => "앱보다 새로운 데이터 형식",
+        guide.data.LoadError.Broken(why) => why.clone(),
+    }
+    finish(out, why)
+}
+
+/// 실패했으면 까닭을 적는다. 프로그램이 돌려줄 번호를 준다.
+pub fn finish(out: std.os.Fd, why: str) -> u8 needs { std.sys.Fs } {
+    if why.is_empty() { return 0 }
+    let _ = try put(out, "실패: ${why}\n")
+    1
+}
+
+/// 바로 파일에 쓴다. 중간에 멈추면 어느 화면까지 읽었는지 남는다.
+pub fn put(out: std.os.Fd, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(out, text)?
+}
+
+priv fn run(out: std.os.Fd, args: [str])
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, Kernel, std.sys.Fs, std.sys.Env }
+    fails { Wrong, std.sys.IoError, win.com.Failed, app.supply.Broken, guide.data.LoadError }
+{
+    if args.len() < 3 { fail Wrong { why: "사용법: replay <out.txt> <화면 폴더> <pack 폴더> [번호,번호…]" } }
+    if !win.com.start() { fail Wrong { why: "COM을 못 켬" } }
+    let folder: str = args[1].clone()
+    let only: Vec<str> = []
+    if args.len() > 3 { only = args[3].split(",") }
+
+    let source = app.supply.Source.folder(args[2])?
+    let bytes = source.read("data.db")?
+    let data = guide.db.open(bytes)?
+    let seer = source.seer()?
+    if only.contains("--learn") {
+        if args.len() < 5 { fail Wrong { why: "무늬를 저장할 파일이 없음" } }
+        put(out, tools.learn.learn(folder, args[4])?)?
+        return
+    }
+    let found = win.ocr.Reader.new()?
+    let .Some(reader) = found else { fail Wrong { why: "한국어 OCR 없음" } }
+
+    let truth = read_truth(folder)
+    let files = pictures(folder)?
+    // `SCALE=0.6`처럼 주면 작은 창에서 찍은 것처럼 줄여서 읽는다.
+    let scale: Option<f32> = .None
+    if std.sys.Env.var("SCALE") is .Some(text) { scale = .Some(decimal(text)?) }
+    let with_bonus = std.sys.Env.var("REPLAY_BONUS").is_some()
+
+    let scores: Vec<Score> = []
+    let count: u64 = 0
+    let total: u64 = 0
+    let most: u64 = 0
+    for file in files {
+        let id = id_of(file)
+        if !only.is_empty() && !only.contains(id) { continue }
+        let frame = load(std.path.join(folder, file), scale)?
+        let started = win.sys.micros()
+        let screen = reader.see(mut seer, mut frame)
+        let took = win.sys.micros() - started
+        count += 1
+        total += took
+        most = std.num.max<u64>(most, took)
+
+        let names: Vec<(str, bool)> = []
+        for i in screen.items { names.push((name(data, i, with_bonus), i.sure)) }
+        let text = detail(data, id, screen, names, took / 1000)
+        text.push(judge(mut scores, truth, id, screen.kind.label(), names, took / 1000))
+        put(out, text)?
+    }
+    win.ocr.Reader.close(move reader)
+
+    put(out, table(mut scores))?
+    let mean: f64 = if count == 0 { 0.0 } else { total.to_f64() / count.to_f64() / 1000.0 }
+    let mean_text = std.text.fmt_f64_fixed(mean, 1)
+    let most_text = std.text.fmt_f64_fixed(most.to_f64() / 1000.0, 1)
+    put(out, "\n읽기 ${count}장, 평균 ${mean_text}ms, 최대 ${most_text}ms\n")?
+    put(out, "메모리 최대 ${peak()}\n")?
+}
+
+/// 이 프로그램이 가장 많이 쓴 실제 메모리.
+priv fn peak() -> str needs { Kernel } {
+    let size = std.mem.size_of<Counters>().to_u32()
+    let c = Counters {
+        size,
+        faults: 0,
+        peak_working_set: 0,
+        working_set: 0,
+        peak_paged_pool: 0,
+        paged_pool: 0,
+        peak_other_pool: 0,
+        other_pool: 0,
+        pagefile: 0,
+        peak_pagefile: 0,
+    }
+    if Kernel.memory(THIS_PROCESS, mut c, size) == 0 { return "모름" }
+    let text = std.text.fmt_f64_fixed(c.peak_working_set.to_f64() / 1048576.0, 1)
+    "${text}MB (${c.peak_working_set}바이트)"
+}
+
+// 읽어 들이기
+
+/// 앱처럼 게임이 두른 검은 띠를 뺀 화면.
+pub fn load(path: str, scale: Option<f32>) -> vision.frame.Frame
+    needs { std.Unsafe, win.sys.Win, win.com.Com } fails { Wrong }
+{
+    let frame = win.image.read(path) catch {
+        win.com.Failed { code, what } => fail Wrong { why: "${path}: 그림을 못 읽음 ${code} ${what}" },
+    }
+    if scale is .Some(k) {
+        let small = frame.crop(whole(frame), k)
+        frame = small
+    }
+    let border = vision.bars.Border.new()
+    border.add(frame)
+    let inside = border.inside(whole(frame))
+    frame.keep(inside)
+    frame
+}
+
+priv fn whole(frame: vision.frame.Frame) -> vision.frame.Area {
+    vision.frame.Area.new(0, 0, frame.width.to_i32(), frame.height.to_i32())
+}
+
+/// 폴더의 PNG 이름. 이름순이다.
+pub fn pictures(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    let entries = std.sys.Fs.list(folder)?
+    for e in entries {
+        if e.name.ends_with(".png") { out.push(e.name.clone()) }
+    }
+    out.sort()
+    out
+}
+
+/// 파일 이름 앞의 네 글자가 번호다.
+pub fn id_of(file: str) -> str {
+    let end = std.num.min<u64>(file.len() - 4, 4)
+    file[0..file.floor_char_boundary(end)].clone()
+}
+
+/// 정답이 없어도 읽은 것은 볼 수 있다.
+pub fn read_truth(folder: str) -> Map<str, Truth> needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text(std.path.join(folder, "truth.tsv")) catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+    truth_of(text)
+}
+
+priv fn truth_of(text: str) -> Map<str, Truth> {
+    let out: Map<str, Truth> = Map.new()
+    for line in text.lines() {
+        let cells = line.split("\t")
+        if cells.len() < 2 { continue }
+        let names: Option<Vec<str>> = .None
+        if cells.len() > 2 { names = .Some(cells[2].split(";")) }
+        out.insert(cells[0].clone(), Truth { kind: cells[1].clone(), names: move names })
+    }
+    out
+}
+
+pub fn decimal(text: str) -> f32 fails { Wrong } {
+    std.num.parse_f32(text) catch {
+        std.Malformed { .. } => fail Wrong { why: "수가 아님: ${text}" },
+    }
+}
+
+// 점수
+
+priv fn place(mut scores: Vec<Score>, kind: str) -> u64 {
+    for i in 0..scores.len() {
+        if scores[i].kind == kind { return i }
+    }
+    scores.push(Score { kind: kind.clone() })
+    scores.len() - 1
+}
+
+/// 정답과 견줘 점수를 매기고, 틀린 것을 적은 줄들을 돌려준다.
+priv fn judge(
+    mut scores: Vec<Score>, truth: Map<str, Truth>, id: str, seen: str, names: [(str, bool)], millis: u64,
+) -> str {
+    let out = ""
+    let .Some(t) = truth.get_view(id) else { return out }
+    let at = place(mut scores, t.kind)
+    scores[at].screens += 1
+    scores[at].millis += millis
+    if seen != t.kind {
+        out.push("${id}: ${t.kind} 화면을 ${seen}(으)로 봄\n")
+        return out
+    }
+    scores[at].kinds += 1
+    let left: Vec<str> = []
+    if t.names is .Some(wanted) {
+        left = wanted.clone()
+    } else {
+        return out
+    }
+    scores[at].names += left.len()
+    for n in names {
+        if !n.1 { continue }
+        let hit: Option<u64> = .None
+        for i in 0..left.len() {
+            if left[i] == n.0 {
+                hit = .Some(i)
+                break
+            }
+        }
+        if hit is .Some(i) {
+            let _ = left.swap_remove(i) ?? ""
+            scores[at].right += 1
+        } else {
+            scores[at].wrong += 1
+            out.push("${id}: 없는 이름을 확실하다고 함: ${n.0}\n")
+        }
+    }
+    scores[at].unsure += left.len()
+    if !left.is_empty() { out.push("${id}: 못 읽음 ${list(left)}\n") }
+    out
+}
+
+priv fn table(mut scores: Vec<Score>) -> str {
+    scores.sort_by { a, b => a.kind.cmp(b.kind) }
+    let out = "\n| 화면 | 장 | 종류 맞음 | 이름 | 맞음 | 틀림 | 모름 | 평균 시간 |\n"
+    out.push("| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+    for s in scores {
+        let mean = s.millis / std.num.max<u64>(s.screens, 1)
+        out.push("| ${s.kind} | ${s.screens} | ${s.kinds} | ${s.names} | ${s.right} | ${s.wrong} | ${s.unsure} | ${mean}ms |\n")
+    }
+    out
+}
+
+// 읽은 것을 글로
+
+priv fn name(data: guide.data.Data, item: vision.screen.Item, with_bonus: bool) -> str {
+    match item.what {
+        .Gift(g) => data.gift(g).name.clone()
+        .Pack { id, bonus } => {
+            let own: str = data.pack(id).name.clone()
+            if with_bonus {
+                let names: Vec<str> = []
+                for g in bonus { names.push(data.gift(g).name.clone()) }
+                let all = std.text.join(names, ",")
+                own.push("[${all}]")
+            }
+            own
+        }
+        .Keyword(k) => vision.screen.KEYWORDS[k.to_u64()].clone()
+        .Identity(i) => data.identities[i.to_u64()].title.clone()
+        .Choice { event, choice } => {
+            let e: view guide.data.Event = data.events[event.to_u64()]
+            "${e.name}: ${e.choices[choice.to_u64()].text}"
+        }
+    }
+}
+
+priv fn detail(
+    data: guide.data.Data, id: str, screen: vision.screen.Screen, names: [(str, bool)], millis: u64,
+) -> str {
+    let picked = gifts(data, screen.picked)
+    let left: Option<u8> = .None
+    if screen.refresh is .Some(r) { left = .Some(r.0) }
+    let out = "${id} ${screen.kind.label()} ${maybe(screen.floor)} ${millis}ms 고름 ${picked}"
+    out.push(" 새로고침 ${maybe(left)} 입장 전 ${screen.entry}\n")
+    if screen.tab is .Some(tab) { out.push("   탭 ${tab_name(tab)}\n") }
+    if !screen.marked.is_empty() {
+        let mine: Vec<u16> = []
+        let others: Vec<u16> = []
+        for m in screen.marked {
+            if m.1 { mine.push(m.0) } else { others.push(m.0) }
+        }
+        out.push("   보유 중 ${gifts(data, mine)} 없음 ${gifts(data, others)}\n")
+    }
+    for t in screen.trials {
+        if t is .Some(x) { out.push("   고난 ${trial(x)}\n") } else { out.push("   고난 못 읽음\n") }
+    }
+    if screen.limited is .Some(ids) { out.push("   팩 한정 ${gifts(data, ids)}\n") }
+    let any = false
+    let sanity: Vec<str> = []
+    for i in 0..screen.sanity.len() {
+        let one: Option<i8> = screen.sanity[i]
+        if one.is_some() { any = true }
+        sanity.push(maybe(one))
+    }
+    if any {
+        let all = std.text.join(sanity, ", ")
+        out.push("   정신력 [${all}]\n")
+    }
+    for i in 0..screen.items.len() {
+        let item: view vision.screen.Item = screen.items[i]
+        let doubt: str = if item.sure { "" } else { "? " }
+        out.push("   ${doubt}${names[i].0}  ← ${quoted(item.read)} ${area(item.area)}\n")
+        if item.what is .Pack { bonus, .. } { out.push("      보너스 ${gifts(data, bonus)}\n") }
+    }
+    out
+}
+
+// 따옴표와 탈출 글자를 붙인 모양
+
+/// `None`, `Some(3)`
+pub fn maybe<T: std.Show>(value: Option<T>) -> str {
+    if value is .Some(x) { "Some(${x})" } else { "None" }
+}
+
+/// `["하나", "둘"]`
+pub fn list(names: [str]) -> str {
+    let out = "["
+    for i in 0..names.len() {
+        if i > 0 { out.push(", ") }
+        out.push(quoted(names[i]))
+    }
+    out.push("]")
+    out
+}
+
+/// 기프트 이름들.
+pub fn gifts(data: guide.data.Data, ids: [u16]) -> str {
+    let names: Vec<str> = []
+    for g in ids { names.push(data.gift(g).name.clone()) }
+    list(names)
+}
+
+pub fn area(a: vision.frame.Area) -> str {
+    "Area { x: ${a.x}, y: ${a.y}, width: ${a.width}, height: ${a.height} }"
+}
+
+priv fn trial(t: guide.trial.Trial) -> str {
+    let out = "Trial { level: ${t.level}, attack: ${t.attack}, defense: ${t.defense}, health: ${t.health}"
+    out.push(", power: ${t.power}, force: ${t.force}, coin: ${t.coin}, guard: ${t.guard}, harm: ${t.harm} }")
+    out
+}
+
+priv fn tab_name(tab: vision.screen.GiftTab) -> str {
+    match tab {
+        .Owned => "Owned"
+        .Reward => "Reward"
+        .Pack => "Pack"
+        .Any => "Any"
+    }
+}
+
+/// 따옴표를 두르고, 눈에 안 보이는 글자는 번호로 적는다.
+pub fn quoted(text: str) -> str {
+    let out = "\""
+    for c: u32 in text.chars() {
+        if c == 34 {
+            out.push("\\\"")
+        } else if c == 92 {
+            out.push("\\\\")
+        } else if c == 10 {
+            out.push("\\n")
+        } else if c == 13 {
+            out.push("\\r")
+        } else if c == 9 {
+            out.push("\\t")
+        } else if c == 0 {
+            out.push("\\0")
+        } else if is_hidden(c) {
+            out.push("\\u{")
+            out.push(std.text.fmt_hex_u64(c.to_u64(), 1))
+            out.push("}")
+        } else {
+            out.push_scalar(c)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+/// 번호로 적는 글자. 글자 읽기에서 나올 만한 것만 있다: 제어 문자, 빈칸, 앞 글자에 붙는 부호,
+/// 글꼴 전용 글자.
+priv const HIDDEN: [(u32, u32); 18] = [
+    (0x00, 0x1F), (0x7F, 0xA0), (0xAD, 0xAD), (0x300, 0x36F), (0x1680, 0x1680), (0x2000, 0x200F),
+    (0x2028, 0x202F), (0x205F, 0x206F), (0x20D0, 0x20F0), (0x3000, 0x3000), (0x302A, 0x302F), (0x3099, 0x309A),
+    (0xE000, 0xF8FF), (0xFE00, 0xFE0F), (0xFE20, 0xFE2F), (0xFEFF, 0xFEFF), (0xFF9E, 0xFF9F), (0xFFF0, 0xFFFB),
+]
+
+priv fn is_hidden(c: u32) -> bool {
+    for i in 0..HIDDEN.len() {
+        if c >= HIDDEN[i].0 && c <= HIDDEN[i].1 { return true }
+    }
+    false
+}

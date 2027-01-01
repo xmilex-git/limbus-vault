@@ -1,0 +1,6 @@
+namespace fakegame
+
+test "sizes are read" {
+    assert size_of("1920x1080") == .Some((1920, 1080))
+    assert size_of("1920").is_none() && size_of("0x5").is_none() && size_of("ax5").is_none()
+}

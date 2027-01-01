@@ -1,0 +1,40 @@
+/// 실제 묶음을 읽는다. 시험은 패키지 뿌리(`overlay`)에서 돈다.
+namespace guide.db
+
+test "the version is eight hex digits" {
+    let none: Vec<u8> = []
+    assert version(none) == "811c9dc5"
+}
+
+test "the packed data opens whole" {
+    provide { std.Unsafe, sqlite.Sqlite, std.sys.SystemFs } {
+        let bytes = std.sys.Fs.read("pack/data.db")?
+        let data = open(bytes)?
+        assert data.version == version(bytes) && data.version.len() == 8
+        let head = std.sys.Fs.read_text("pack/head")?
+        let .Some(h) = guide.data.header(head) else { fail std.NotFound {} }
+        assert h.format == guide.data.FORMAT
+        assert h.version == data.version && h.icons == data.icons && h.notes == data.notes
+        assert !data.gifts.is_empty() && !data.packs.is_empty() && !data.events.is_empty()
+        assert !data.guides.is_empty()
+        let checked = false
+        for i in data.identities { assert i.skills.len() == 3 }
+        for e in data.events {
+            for c in e.choices {
+                if c.check.is_some() { checked = true }
+            }
+        }
+        assert checked
+        for g in data.guides { assert !g.members.is_empty() && !g.stops.is_empty() }
+    }
+}
+
+test "broken bytes are refused" {
+    provide { std.Unsafe, sqlite.Sqlite } {
+        let none: Vec<u8> = []
+        for bytes in [none, std.bytes.of_str("geodeon\t4\ta\tb\tc\n")] {
+            let why = (try open(bytes)).err()
+            assert if why is .Some(e) { !(e is guide.data.LoadError.Newer) } else { false }
+        }
+    }
+}

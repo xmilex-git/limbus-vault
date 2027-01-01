@@ -1,0 +1,28 @@
+/// 켜져 있는 게임 창을 한 장 찍는다. 그림은 이 PC에만 둔다.
+///
+///     snap <저장할 png> [실행 파일 이름]
+namespace snap
+
+pub fn main() -> u8 {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let args: Vec<str> = std.os.args()
+        if args.is_empty() { return refuse("쓰는 법: snap <저장할 png> [실행 파일 이름]") }
+        let exe: str = if args.len() > 1 { args[1].clone() } else { "LimbusCompany.exe" }
+        let _ = win.sys.Win.set_process_dpi_awareness_context(win.sys.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        let _ = win.com.start()
+        let .Some(game) = win.window.find(exe) else { return refuse("$exe 창이 없음") }
+        let .Some(area) = win.window.client_area(game) else { return refuse("창이 최소화됨") }
+        try {
+            win.image.write_png(args[0], win.live.capture(game, area)?)?
+            std.sys.Stdio.eprintln("${area.width}x${area.height} 저장함: ${args[0]}")
+            0
+        } catch {
+            win.com.Failed { code, what } => refuse("못 찍음: $what ($code)"),
+        }
+    }
+}
+
+priv fn refuse(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(why)
+    1
+}

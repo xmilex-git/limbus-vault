@@ -8,9 +8,9 @@ on:
       - "림버스/**"
       - "overlay/data/**"
       - "overlay/guides/**"
-      - "overlay/blood/packer/**"
-      - "overlay/blood/guide/**"
-      - "overlay/blood/sqlite/**"
+      - "overlay/packer/**"
+      - "overlay/guide/**"
+      - "overlay/sqlite/**"
   workflow_dispatch:
 
 permissions:
@@ -24,12 +24,12 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: overlay/blood
+        working-directory: overlay
     steps:
       - uses: actions/checkout@v4
       - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
         with:
-          working-directory: overlay/blood
+          working-directory: overlay
       - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
       - run: blood pkg fetch
       - run: blood test --frozen sqlite guide packer
@@ -37,7 +37,7 @@ jobs:
       - run: blood run --frozen packer.main
       - name: 바뀐 묶음 커밋
         run: |
-          git add ../pack
+          git add pack
           git diff --cached --quiet && exit 0
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \

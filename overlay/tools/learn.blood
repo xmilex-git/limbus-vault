@@ -1,0 +1,84 @@
+/// 제목 무늬(`data/titles.bin`)를 모은 화면과 정답에 맞춰 새로 만든다. 제목 글씨 자리만 64×12 흑백으로
+/// 줄인 평균이라 다른 내용은 남지 않는다.
+namespace tools.learn
+
+/// 화면 종류 하나에서 본 무늬들. 자리가 여럿인 종류(카드)도 글씨는 같아서 함께 모은다.
+priv struct Seen {
+    kind: str
+    patterns: Vec<[f32; 768]> = []
+}
+
+/// 이만큼 닮으면 같은 글씨다.
+priv const FRIEND: f32 = 0.8
+
+/// 만든 무늬를 `to`에 저장하고 알릴 글을 돌려준다.
+pub fn learn(folder: str, to: str) -> str
+    needs { std.Unsafe, win.sys.Win, win.com.Com, std.sys.Fs } fails { tools.replay.Wrong, std.sys.IoError }
+{
+    let truth = tools.replay.read_truth(folder)
+    let all: Vec<Seen> = []
+    for s in vision.title.SPOTS {
+        if place(all, s.kind.label()).is_none() { all.push(Seen { kind: s.kind.label() }) }
+    }
+    for file in tools.replay.pictures(folder)? {
+        let .Some(t) = truth.get_view(tools.replay.id_of(file)) else { continue }
+        let .Some(at) = place(all, t.kind) else { continue }
+        let path = std.path.join(folder, file)
+        let frame = win.image.read(path) catch {
+            win.com.Failed { code, what } => fail tools.replay.Wrong { why: "$path: 그림을 못 읽음 $code $what" },
+        }
+        let layout = vision.layout.Layout.new(frame.width, frame.height)
+        for s in vision.title.SPOTS {
+            if s.kind.label() != t.kind { continue }
+            if vision.title.look(frame, layout, s, (0, 0)) is .Some(p) { all[at].patterns.push(p) }
+        }
+    }
+    let out: Vec<u8> = []
+    for s in vision.title.SPOTS {
+        let kind = s.kind.label()
+        let at = place(all, kind) ?? 0
+        if all[at].patterns.is_empty() { fail tools.replay.Wrong { why: "「$kind」 화면이 하나도 없어 무늬를 못 만듦" } }
+        out.append_copy(average(all[at].patterns))
+    }
+    std.sys.Fs.write(to, out)?
+    "$to에 저장함\n"
+}
+
+priv fn place(all: Vec<Seen>, kind: str) -> Option<u64> {
+    for i in 0..all.len() {
+        if all[i].kind == kind { return .Some(i) }
+    }
+    .None
+}
+
+/// 넘어가는 중인 화면이나 빈 자리도 섞여 있다. 닮은 것이 가장 많은 무늬와 그 친구들만 모아 0~255로 편다.
+/// `patterns`는 비어 있지 않아야 한다.
+pub fn average(patterns: Vec<[f32; 768]>) -> Vec<u8> {
+    let best: u64 = 0
+    let most: u64 = 0
+    for i in 0..patterns.len() {
+        let friends: u64 = 0
+        for q in patterns {
+            if vision.title.compare(patterns[i], q) > FRIEND { friends += 1 }
+        }
+        if friends >= most {
+            best = i
+            most = friends
+        }
+    }
+    let sum: [f32; 768] = [0.0f32; 768]
+    for q in patterns {
+        if !(vision.title.compare(patterns[best], q) > FRIEND) { continue }
+        for k in 0..vision.title.SIZE { sum[k] += q[k] }
+    }
+    let low: f32 = sum[0]
+    let high: f32 = sum[0]
+    for v in sum {
+        low = std.f32.min(low, v)
+        high = std.f32.max(high, v)
+    }
+    let scale: f32 = 255.0 / std.f32.max(high - low, 0.000001)
+    let out: Vec<u8> = []
+    for v in sum { out.push(std.f32.clamp((v - low) * scale, 0.0, 255.0).to_u32().to_u8()) }
+    out
+}
