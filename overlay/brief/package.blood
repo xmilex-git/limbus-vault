@@ -1,0 +1,12 @@
+/// 읽은 화면과 공략으로 등급과 까닭을 정한다. 운영 체제를 가리지 않는다.
+Package {
+    name: "brief"
+    src: "."
+    caps: []
+    test_caps: [.Fs, .Env]
+    deps: [
+        Dep { name: "guide" }
+        Dep { name: "vision" }
+        Dep { name: "sqlite", allow_ffi: true }
+    ]
+}

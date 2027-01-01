@@ -1,6 +1,6 @@
 /// 본 창을 그림으로 그려 본다.
 ///
-///     home <out.txt> <나올 그림.png> <공략|상세|글|등반|설정> <pack 폴더> [굴린 만큼] [뒤에 깔 그림] [글 번호]
+///     home <out.txt> <나올 그림.png> <지금|공략|상세|글|등반|설정> <pack 폴더> [굴린 만큼] [뒤에 깔 그림] [글 번호]
 ///
 /// 글 번호만 주려면 뒤에 깔 그림 자리에 `-`를 쓴다. 환경 변수 `MOUSE=x,y`로 마우스 자리를 준다.
 namespace tools.home
@@ -36,7 +36,7 @@ priv fn run(out: std.os.Fd, args: [str])
 {
     if args.len() < 4 {
         fail tools.replay.Wrong {
-            why: "사용법: home <out.txt> <나올 그림.png> <공략|상세|글|등반|설정> <pack 폴더> [굴린 만큼] [뒤에 깔 그림] [글 번호]",
+            why: "사용법: home <out.txt> <나올 그림.png> <지금|공략|상세|글|등반|설정> <pack 폴더> [굴린 만큼] [뒤에 깔 그림] [글 번호]",
         }
     }
     if !win.com.start() { fail tools.replay.Wrong { why: "COM을 못 켬" } }
@@ -97,7 +97,7 @@ priv fn set_up(mut s: app.state.State, page: str, article: u64)
     }
     s.progress.visited = [(1, 2), (2, 9), (3, 14)]
     s.progress.owned = owned
-    s.page = if page == "등반" { app.ui.Page.Run } else if page == "설정" { app.ui.Page.Settings } else { app.ui.Page.Guides }
+    s.page = if page == "지금" { app.ui.Page.Now } else if page == "등반" { app.ui.Page.Run } else if page == "설정" { app.ui.Page.Settings } else { app.ui.Page.Guides }
     if page == "상세" { s.looking = .Some(DECK) }
     if page == "글" {
         let _ = s.act(app.ui.Act.Read(article), "")

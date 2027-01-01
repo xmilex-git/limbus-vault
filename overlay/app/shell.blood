@@ -17,7 +17,7 @@ priv const WM_DRAW: u32 = win.sys.WM_APP + 5
 priv const HOTKEY: i32 = 1
 
 // 보이지 않는 창의 타이머.
-/// 도울 것이 없는 화면(전투, 로딩)이 이어지면 안내 띠를 치운다.
+/// 도울 것이 없는 화면(전투, 로딩)이 이어지면 작은 단추를 치운다.
 priv const QUIET: u64 = 1
 priv const QUIET_MS: u32 = 1500
 priv const NOTICE: u64 = 2
@@ -25,8 +25,6 @@ priv const NOTICE_MS: u32 = 4000
 /// 게임이 켜지거나 꺼졌는지 보는 간격. 창을 옮겨 다닐 때는 바로 안다.
 priv const CHECK: u64 = 3
 priv const CHECK_MS: u32 = 2000
-/// 유리 고리를 한 장 더 그릴 때.
-priv const SPIN: u64 = 4
 /// 본 창의 타이머. 유리 뒤를 다시 볼 때다.
 priv const LOOK: u64 = 1
 priv const SOON: u32 = 80
@@ -92,7 +90,7 @@ struct Press {
     dragged: bool
 }
 
-/// 안내 띠 창의 상태.
+/// 작은 단추 창의 상태.
 struct Band {
     hot: Vec<(win.paint.Rect, app.ui.Act)>
     scale: f32
@@ -148,14 +146,11 @@ fn Home.closed() -> Home {
 @derive(Copy)
 pub struct Windows {
     pub main: u64
-    hoop: u64
     marks: u64
     band: u64
     icon: u64
     /// 얹은 창들이 화면 갈무리에 안 찍힌다.
     pub hidden: bool
-    /// 고리를 움직여도 되는지. 갈무리에 찍히는 PC에서는 화면이 바뀐 것으로 읽힌다.
-    lively: bool
 }
 
 pub linear struct App {
@@ -164,11 +159,6 @@ pub linear struct App {
     folder: str
     built: app.supply.Source
     windows: Windows
-    hoops: Option<app.hoops.Hoops>
-    /// 앱을 켠 때. 고리의 광택이 어디쯤 돌았는지 정한다.
-    born: u64
-    /// 유리 고리에 비칠 게임 화면. 고리를 만들면 버린다.
-    back: Option<vision.frame.Frame>
     band: Band
     home: Home
     /// 그릴 일이 있는 동안만 있다. 그림과 글꼴을 들고 있어 몇 MB쯤 된다.
@@ -246,16 +236,15 @@ pub fn Windows.open(visible: bool) -> Windows needs { std.Unsafe, win.sys.Win, w
     register(instance, HOME, Procs.home_proc().raw(), icon)
     let main = create(CLASS, win.sys.WS_POPUP, 0)?
     let over = win.sys.WS_EX_LAYERED | win.sys.WS_EX_TOPMOST | win.sys.WS_EX_NOACTIVATE | win.sys.WS_EX_TOOLWINDOW
-    let hoop = create(OVERLAY, win.sys.WS_POPUP, over | win.sys.WS_EX_TRANSPARENT)?
     let marks = create(OVERLAY, win.sys.WS_POPUP, over | win.sys.WS_EX_TRANSPARENT)?
     let band = create(OVERLAY, win.sys.WS_POPUP, over)?
     let hidden = !visible
     if hidden {
-        for w in [hoop, marks, band] {
+        for w in [marks, band] {
             if (try win.layered.hide_from_capture(w)) is .Err(_) { hidden = false }
         }
     }
-    Windows { main, hoop, marks, band, icon, hidden, lively: hidden || visible }
+    Windows { main, marks, band, icon, hidden }
 }
 
 pub fn App.new(
@@ -276,9 +265,6 @@ pub fn App.new(
     if broken { state.say("저장 폴더 열기 실패. 이번 실행은 저장 안 됨") }
     App {
         state, options, folder, built, windows,
-        hoops: .None,
-        born: win.sys.micros(),
-        back: .None,
         band: Band { hot: [], scale: 1.0, at: (0, 0), size: (0, 0), mouse: .None, press: .None, shown: false },
         home: Home.closed(),
         painter: .None,
@@ -299,7 +285,7 @@ pub fn App.new(
 pub fn App.source(a: App) -> app.supply.Source { a.state.supply.source.clone() }
 
 /// 끝날 때까지 메시지를 나른다.
-pub fn run(move a: App, mail: std.sync.Channel<app.eye.Mail>) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+pub fn run(move a: App, mail: std.sync.Channel<app.eye.Mail>) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     match std.hot.try_box_new<App>(move a) {
         .Err(back) => App.close(move back)
         .Ok(cell) => {
@@ -311,11 +297,11 @@ pub fn run(move a: App, mail: std.sync.Channel<app.eye.Mail>) needs { std.Unsafe
 }
 
 /// 창들에 앱의 번호를 적고 일을 시작한다.
-fn attach(cell: u64) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn attach(cell: u64) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     let a = std.hot.box_take<App>(cell)
     a.cell = cell
     let w = a.windows
-    for hwnd in [w.main, w.hoop, w.marks, w.band] {
+    for hwnd in [w.main, w.marks, w.band] {
         let _ = Procs.set_window_long_ptr(hwnd, GWLP_USERDATA, cell.to_i64())
     }
     let front = win.sys.EVENT_SYSTEM_FOREGROUND
@@ -330,7 +316,7 @@ fn attach(cell: u64) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite
 
 /// 소식은 메시지 하나를 나를 때마다 본다. 창을 끄는 동안에는 Windows가 메시지를 대신 나르므로
 /// 놓은 다음에 한꺼번에 처리한다.
-fn pump(cell: u64, mail: std.sync.Channel<app.eye.Mail>) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn pump(cell: u64, mail: std.sync.Channel<app.eye.Mail>) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     let m: win.sys.Msg = std.Default.default()
     while win.sys.Win.get_message(mut m, 0, 0, 0) > 0 {
         let _ = win.sys.Win.dispatch_message(m)
@@ -350,11 +336,10 @@ fn pump(cell: u64, mail: std.sync.Channel<app.eye.Mail>) needs { std.Unsafe, win
 }
 
 /// 트레이 아이콘을 치우고, 들고 있던 것을 놓는다.
-pub fn App.close(move a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+pub fn App.close(move a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     a.tray.remove()
     a.drop_painter()
-    let App { state, hoops, orders, errands, .. } = move a
-    if move hoops is .Some(h) { app.hoops.Hoops.close(move h) }
+    let App { state, orders, errands, .. } = move a
     std.sync.Sink.release(move orders)
     std.sync.Sink.release(move errands)
     state.shut()
@@ -386,7 +371,7 @@ fn App.playing(a: App) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com } {
 }
 
 /// 앞에 있는 창이 바뀌었거나, 게임이 아직 있는지 볼 때가 됐다.
-fn App.front(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.front(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     let front = win.sys.Win.get_foreground_window()
     let game: Option<u64> = .None
     if front != 0 && win.window.belongs_to(front, a.options.exe) && win.window.client_area(front).is_some() {
@@ -427,7 +412,7 @@ fn App.front(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sq
 /// 표시와 띠를 게임 바로 위에 둔다. 게임을 하는 중이면 맨 위에, 다른 창을 쓰는 중이면
 /// 그 창보다는 아래에 둬서 게임과 한 몸처럼 보이게 한다.
 fn App.stack(a: App) needs { std.Unsafe, win.sys.Win, win.com.Com } {
-    for w in [a.windows.hoop, a.windows.marks, a.windows.band] {
+    for w in [a.windows.marks, a.windows.band] {
         if win.sys.Win.is_window_visible(w) != 0 { a.place(w) }
     }
 }
@@ -458,7 +443,7 @@ fn App.show(a: App, hwnd: u64, shown: bool) needs { std.Unsafe, win.sys.Win, win
 
 // 소식
 
-fn App.open(mut a: App, move item: app.eye.Mail) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.open(mut a: App, move item: app.eye.Mail) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     match move item {
         .Eye(news) => a.hear(move news)
         .Data(fresh) => a.data(move fresh)
@@ -472,7 +457,7 @@ fn App.open(mut a: App, move item: app.eye.Mail) needs { std.Unsafe, win.sys.Win
     }
 }
 
-fn App.hear(mut a: App, move news: app.eye.News) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.hear(mut a: App, move news: app.eye.News) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     if news is .NoReader {
         a.state.status = .NoReader
         a.tray.say("글자 인식 불가", "Windows에 한국어 글자 읽기(OCR)가 없음. 앱 설정에서 해결 방법 확인")
@@ -482,8 +467,7 @@ fn App.hear(mut a: App, move news: app.eye.News) needs { std.Unsafe, win.sys.Win
     if a.game.is_none() { return }
     let main = a.windows.main
     match move news {
-        .Seen { screen, area, back } => {
-            a.back = back
+        .Seen { screen, area } => {
             a.area = area
             a.gone = false
             let kind = screen.kind
@@ -538,7 +522,7 @@ fn App.look_for_data(mut a: App) {
     if a.errands.try_send(a.state.supply.versions()) is .Ok(_) { a.rounds.asked() }
 }
 
-fn App.data(mut a: App, move fresh: app.supply.Fresh) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.data(mut a: App, move fresh: app.supply.Fresh) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     a.rounds.answered(win.sys.micros(), fresh is .Failed(_))
     match move fresh {
         .Same => { a.state.news = "최신 데이터" }
@@ -584,7 +568,7 @@ fn clock() -> str needs { std.Unsafe, win.sys.Win, win.com.Com } {
     "${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}:${two(t.second)}"
 }
 
-fn App.perform(mut a: App, act: app.ui.Act) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.perform(mut a: App, act: app.ui.Act) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     let capturing = a.state.capturing
     let left = a.state.act(act, clock())
     if left is .Some(todo) {
@@ -592,6 +576,12 @@ fn App.perform(mut a: App, act: app.ui.Act) needs { std.Unsafe, win.sys.Win, win
             .OpenHome => {
                 a.open_home()
                 a.look_for_data()
+            }
+            .Hide => {
+                a.hidden = true
+                a.peek = false
+                a.state.open = false
+                a.tray.say(app.tray.NAME, "숨김. ${a.state.settings.hotkey.label()} 누르면 다시 보임")
             }
             .Misread => a.order(.Picture)
             .ChangeKey => {
@@ -632,7 +622,7 @@ fn App.listen_hotkey(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com } 
     }
 }
 
-fn App.hotkey(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.hotkey(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     if a.game.is_none() {
         a.open_home()
     } else if a.band.shown {
@@ -648,63 +638,16 @@ fn App.hotkey(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.S
 
 // 게임 위에 그리기
 
-fn App.draw(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.draw(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     // 아래에 깔리는 것부터.
-    a.draw_hoops()
     a.draw_marks()
     a.draw_band()
     a.home.redraw()
     if a.state.notice.is_some() { let _ = win.sys.Win.set_timer(a.windows.main, NOTICE, NOTICE_MS, 0) }
 }
 
-/// 유리 고리를 만들거나 치운다. 움직이는 것은 타이머가 한다.
-fn App.draw_hoops(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
-    let shown = a.game.is_some() && !a.gone && a.state.settings.marks
-    let game = (a.area.width, a.area.height)
-    let places: Vec<app.marks.Hoop> = []
-    if shown {
-        if a.state.tips is .Some(t) { places = app.marks.hoops(t, game) }
-    }
-    let back = std.mem.take(mut a.back)
-    let held = std.mem.take(mut a.hoops)
-    let same = if held is .Some(h) { h.is_at(places) } else { false }
-    if !same {
-        if move held is .Some(old) { app.hoops.Hoops.close(move old) }
-        held = .None
-        if app.hoops.bounds(places, game) is .Some(area) {
-            held = (try app.hoops.Hoops.new(move places, area)).ok()
-        }
-        // 공략을 바꿔 자리만 옮겨졌다. 비칠 그림을 다시 달라고 한다.
-        if held.is_some() && back.is_none() { a.order(.Again) }
-    }
-    let .Some(h) = move held else {
-        let _ = win.sys.Win.kill_timer(a.windows.main, SPIN)
-        a.show(a.windows.hoop, false)
-        return
-    }
-    if back is .Some(frame) { h.set_back(frame) }
-    a.hoops = .Some(h)
-    let drawn = a.turn_hoops()
-    a.show(a.windows.hoop, drawn)
-    if drawn && a.windows.lively && win.window.likes_motion() {
-        let _ = win.sys.Win.set_timer(a.windows.main, SPIN, app.hoops.PACE, 0)
-    }
-}
-
-/// 고리들을 지금 모습으로 그려 창에 올린다.
-fn App.turn_hoops(mut a: App) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
-    let held = std.mem.take(mut a.hoops)
-    let .Some(h) = move held else { return false }
-    // 오래 켜 두어도 끊기지 않게 밀리초를 정수로 센 다음 초로 바꾼다.
-    let time = ((win.sys.micros() - a.born) / 1000).to_f32() / 1000.0
-    h.paint(time)
-    let done = try win.layered.show(a.windows.hoop, h.canvas, a.area.x + h.area.x, a.area.y + h.area.y)
-    a.hoops = .Some(h)
-    done is .Ok(_)
-}
-
-fn App.draw_marks(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
-    let shown = a.game.is_some() && !a.gone && a.state.settings.marks
+fn App.draw_marks(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
+    let shown = !a.hidden && a.game.is_some() && !a.gone && a.state.settings.marks
     let game = (a.area.width, a.area.height)
     let plan: Option<app.marks.Plan> = .None
     if shown {
@@ -716,7 +659,7 @@ fn App.draw_marks(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqli
             if (try win.gdi.Canvas.new(p.area.width, p.area.height)) is .Ok(canvas) {
                 let _ = try pen.begin(canvas, p.scale())
                 let ui = app.ui.Ui.new(move pen, a.state.supply.source, .None)
-                if a.state.tips is .Some(t) { p.paint(mut ui, t, a.state.supply.data) }
+                p.paint(mut ui, a.state.supply.data)
                 let left = app.ui.Ui.finish(move ui)
                 pen = left.pen
                 let ended = try pen.end()
@@ -730,7 +673,7 @@ fn App.draw_marks(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqli
     a.show(a.windows.marks, drawn)
 }
 
-fn App.draw_band(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.draw_band(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     let wanted = !a.hidden && (a.peek || (a.state.settings.panel && (!a.quiet || a.state.open)))
     let shown = false
     if a.game.is_some() && a.area.width > 0 && wanted {
@@ -744,7 +687,7 @@ fn App.draw_band(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlit
 }
 
 /// 띠를 `canvas`에 그리고 차지한 크기를 돌려준다.
-fn App.panel_on(mut a: App, mut pen: win.paint.Painter, canvas: win.gdi.Canvas, s: f32, size: Option<(f32, f32)>) -> Option<(f32, f32)> needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.panel_on(mut a: App, mut pen: win.paint.Painter, canvas: win.gdi.Canvas, s: f32, size: Option<(f32, f32)>) -> Option<(f32, f32)> needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     if (try pen.begin(canvas, s)) is .Err(_) { return .None }
     let ui = app.ui.Ui.new(move pen, a.state.supply.source, a.band.mouse)
     let took = app.panel.paint(mut ui, a.state.view(), size)
@@ -755,7 +698,7 @@ fn App.panel_on(mut a: App, mut pen: win.paint.Painter, canvas: win.gdi.Canvas, 
     .Some(took)
 }
 
-fn App.paint_band(mut a: App, mut pen: win.paint.Painter) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+fn App.paint_band(mut a: App, mut pen: win.paint.Painter) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     let game = (a.area.width, a.area.height)
     let s = app.marks.scale(game.0)
     // 크기를 알아야 그릴 자리를 잡는다. 먼저 한 점짜리에 그려 재 본다.
@@ -803,8 +746,8 @@ fn watch_leaving(hwnd: u64) needs { std.Unsafe, win.sys.Win, win.com.Com } {
     let _ = win.sys.Win.track_mouse_event(mut track)
 }
 
-/// 안내 띠 위의 마우스.
-fn App.band_mouse(mut a: App, message: u32, lparam: i64) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, Procs, std.sys.Fs } {
+/// 작은 단추 위의 마우스.
+fn App.band_mouse(mut a: App, message: u32, lparam: i64) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     let hwnd = a.windows.band
     let here = (low(lparam).to_f32() / a.band.scale, high(lparam).to_f32() / a.band.scale)
     let cursor = no_point()

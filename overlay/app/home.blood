@@ -64,6 +64,7 @@ pub fn paint(mut ui: app.ui.Ui, s: app.state.State, size: (f32, f32), scroll: f3
                 guides_page(mut ui, s, mut area)
             }
         }
+        .Now => now_page(mut ui, s, mut area)
         .Run => run_page(mut ui, s, mut area)
         .Settings => settings_page(mut ui, s, mut area)
     }
@@ -151,6 +152,7 @@ priv fn sidebar(mut ui: app.ui.Ui, s: app.state.State, area: win.paint.Rect) nee
     ui.text(win.paint.Rect.new(x, brand.y + 4.0, w, 20.0), APP_NAME, app.ui.HEAD, app.ui.TEXT)
     ui.text(win.paint.Rect.new(x, brand.y + 23.0, w, 15.0), "시지프의 거울", app.ui.SMALL, app.ui.DIM)
     skip(mut inner, 16.0)
+    page_button(mut ui, s, mut inner, .Now, app.ui.sign.EYE, "지금 화면")
     page_button(mut ui, s, mut inner, .Guides, app.ui.sign.BOOK, "공략")
     page_button(mut ui, s, mut inner, .Run, app.ui.sign.FLAG, "이번 등반")
     page_button(mut ui, s, mut inner, .Settings, app.ui.sign.GEAR, "설정")
@@ -267,6 +269,7 @@ priv fn window_button(mut ui: app.ui.Ui, pill: win.paint.Rect, i: f32, symbol: s
 priv fn header(mut ui: app.ui.Ui, s: app.state.State, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com } {
     let area = room
     let title: str = match s.page {
+        .Now => "지금 화면"
         .Guides => "공략"
         .Run => "이번 등반"
         .Settings => "설정"
@@ -576,6 +579,19 @@ priv fn have(p: guide.progress.Progress, list: [u16]) -> u64 {
     n
 }
 
+/// 게임이 지금 보여 주는 화면의 설명. 화면이 바뀌면 따라 바뀐다.
+priv fn now_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
+    let v = s.view()
+    let .Some(a) = v.advisor() else {
+        ui.para(mut area, "편성 화면을 열면 공략을 자동 선택함. 그 뒤로 게임 화면마다 등급의 까닭이 여기 나옴.", app.ui.BODY, app.ui.DIM)
+        skip(mut area, 12.0)
+        let row = area.cut_top(36.0)
+        ui.button(row.cut_left(130.0), "공략 고르기", .Page(.Guides), .Main)
+        return
+    }
+    app.panel.explain(mut ui, v, a, mut area)
+}
+
 priv fn run_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let .Some(a) = s.advisor() else {
         let text = "고른 공략 없음. 편성 화면을 열면 자동 선택함. 공략이 있으면 층과 얻은 기프트가 자동으로 기록됨."
@@ -674,8 +690,8 @@ priv fn settings_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint
         ui.para(mut inside, text, app.ui.BODY, app.ui.YELLOW)
     }
     section(mut ui, mut area, "오버레이")
-    on_off(mut ui, mut area, "선택지 표시", "카드·테마팩·선택지에 등급과 이유 붙임", s.settings.marks, .ShowMarks)
-    on_off(mut ui, mut area, "안내 띠", "층과 다음 할 일 표시. 끌어서 이동 가능", s.settings.panel, .ShowPanel)
+    on_off(mut ui, mut area, "선택지 표시", "카드·테마팩·선택지에 등급 붙임. 이유는 「지금 화면」에 나옴", s.settings.marks, .ShowMarks)
+    on_off(mut ui, mut area, "작은 단추", "층 표시. 누르면 층 수정과 숨기기. 끌어서 이동 가능", s.settings.panel, .ShowPanel)
     on_off(
         mut ui,
         mut area,
@@ -685,10 +701,10 @@ priv fn settings_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint
         .ShowCapture,
     )
     if s.settings.moved.0 != 0.0 || s.settings.moved.1 != 0.0 {
-        let r = setting(mut ui, mut area, "안내 띠 자리", "옮긴 자리 저장됨", 100.0)
+        let r = setting(mut ui, mut area, "작은 단추 자리", "옮긴 자리 저장됨", 100.0)
         ui.button(r, "되돌리기", .ResetPlace, .Quiet)
     }
-    let keys = setting(mut ui, mut area, "단축키", "게임 중 안내 띠 숨김/표시", 170.0)
+    let keys = setting(mut ui, mut area, "단축키", "게임 중 표시 숨김/표시", 170.0)
     if s.capturing {
         ui.button(keys, "새 단축키 입력", .ChangeKey, .Main)
     } else {

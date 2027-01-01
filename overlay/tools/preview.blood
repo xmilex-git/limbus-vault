@@ -7,7 +7,7 @@
 namespace tools.preview
 
 pub fn start(args: [str]) -> u8
-    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, std.sys.Fs, std.sys.Env }
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, std.sys.Fs, std.sys.Env }
 {
     let out: std.os.Fd = try {
         std.sys.Fs.open(args[0], std.sys.OpenHow.Truncate)?
@@ -33,7 +33,7 @@ priv fn word(args: [str], i: u64) -> str {
 }
 
 priv fn run(out: std.os.Fd, args: [str])
-    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, std.sys.Fs, std.sys.Env }
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, std.sys.Fs, std.sys.Env }
     fails { tools.replay.Wrong, std.sys.IoError, win.com.Failed, app.supply.Broken }
 {
     if args.len() < 5 {
@@ -87,12 +87,11 @@ priv fn run(out: std.os.Fd, args: [str])
         fits: fits.view_of(),
         kind: screen.kind,
         tips: match tips {
-            .Some(t) => Option<view app.marks.Tips>.Some(t),
-            .None => Option<view app.marks.Tips>.None,
+            .Some(t) => Option<view brief.Tips>.Some(t),
+            .None => Option<view brief.Tips>.None,
         },
         packs: offered.view_of(),
         picked: screen.picked.view_of(),
-        tab: if tab == "기프트" { app.ui.Tab.Gifts } else if tab == "합성" { app.ui.Tab.Crafts } else { app.ui.Tab.Now },
         open: !tab.is_empty(),
         fix: .None,
         notice: .None,
@@ -170,7 +169,7 @@ priv fn progress_of(data: guide.data.Data, screen: vision.screen.Screen, args: [
 
 priv fn advise(
     data: guide.data.Data, progress: guide.progress.Progress, screen: vision.screen.Screen, shelf: [u16],
-) -> Option<app.marks.Tips> needs { std.sys.Env } {
+) -> Option<brief.Tips> needs { std.sys.Env } {
     let .Some(at) = progress.guide else { return .None }
     let left: Option<u8> = .None
     if screen.refresh is .Some(r) { left = .Some(r.0) }
@@ -178,10 +177,10 @@ priv fn advise(
         if guide.data.parse_within(text, 255) is .Some(n) { left = .Some(n.to_u8()) }
     }
     let advisor = guide.advise.Advisor { data: data, guide: data.guides[at], progress: progress }
-    .Some(app.marks.Tips.read(screen, advisor, left, shelf))
+    .Some(brief.Tips.read(screen, advisor, left, shelf))
 }
 
-priv fn log(out: std.os.Fd, data: guide.data.Data, screen: vision.screen.Screen, tips: Option<app.marks.Tips>)
+priv fn log(out: std.os.Fd, data: guide.data.Data, screen: vision.screen.Screen, tips: Option<brief.Tips>)
     needs { std.sys.Fs } fails { std.sys.IoError }
 {
     let picked = tools.replay.gifts(data, screen.picked)
@@ -223,12 +222,12 @@ priv fn blend(mut under: vision.frame.Frame, over: vision.frame.Frame, x: i32, y
     }
 }
 
-/// 유리 고리와 표시를 얹는다. 펜은 다시 쓰게 돌려준다.
+/// 등급을 얹는다. 펜은 다시 쓰게 돌려준다.
 priv fn draw_marks(
-    move brush: win.paint.Painter, supply: app.supply.Supply, tips: app.marks.Tips, size: (i32, i32), seconds: f32,
+    move brush: win.paint.Painter, supply: app.supply.Supply, tips: brief.Tips, size: (i32, i32), seconds: f32,
     mut picture: vision.frame.Frame, out: std.os.Fd,
 ) -> win.paint.Painter
-    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, std.sys.Fs }
+    needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, std.sys.Fs }
     fails { win.com.Failed, std.sys.IoError }
 {
     let planned = app.marks.plan(tips, size)
@@ -236,24 +235,10 @@ priv fn draw_marks(
     let canvas = win.gdi.Canvas.new(plan.area.width, plan.area.height)?
     brush.begin(canvas, plan.scale())?
     let ui = app.ui.Ui.new(move brush, supply.source, .None)
-    plan.paint(mut ui, tips, supply.data)
+    plan.paint(mut ui, supply.data)
     let app.ui.Drawn { pen, .. } = app.ui.Ui.finish(move ui)
     pen.end()?
 
-    let places = app.marks.hoops(tips, size)
-    if app.hoops.bounds(places, size) is .Some(area) {
-        let hoops = app.hoops.Hoops.new(move places, area)?
-        hoops.set_back(picture)
-        let started = win.sys.micros()
-        for i in 0u64..50 { hoops.paint(i.to_f32()) }
-        let each = (win.sys.micros() - started) / 50
-        tools.replay.put(out, "유리 고리 ${tools.replay.area(area)} 한 장 ${each}µs\n")?
-        hoops.paint(seconds)
-        // 고리는 GDI를 거치지 않고 메모리에 바로 쓰므로 그대로 꺼낸다.
-        let glass = hoops.canvas.frame()
-        blend(mut picture, glass, area.x, area.y)
-        app.hoops.Hoops.close(move hoops)
-    }
     let marks = canvas.frame()
     blend(mut picture, marks, plan.area.x, plan.area.y)
     win.gdi.Canvas.close(move canvas)

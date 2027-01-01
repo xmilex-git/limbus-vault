@@ -7,6 +7,7 @@ Package {
         Dep { name: "guide", allow_ffi: true }
         Dep { name: "sqlite", allow_ffi: true }
         Dep { name: "vision" }
+        Dep { name: "brief" }
         Dep { name: "win", allow_ffi: true }
     ]
     ffi: Ffi { symbols: ["*", "@indirect"] }

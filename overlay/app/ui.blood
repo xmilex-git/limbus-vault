@@ -31,16 +31,11 @@ pub const SYMBOL: win.paint.Font = win.paint.Font { size: 12, weight: .Symbol }
 
 @derive(Copy, Eq)
 pub enum Page {
+    /// 지금 게임 화면의 설명.
+    Now
     Guides
     Run
     Settings
-}
-
-@derive(Copy, Eq)
-pub enum Tab {
-    Now
-    Gifts
-    Crafts
 }
 
 /// 누르면 일어나는 일.
@@ -65,8 +60,9 @@ pub enum Act {
     FloorDown
     FloorUp
     Toggle(u16)
-    Tab(Tab)
     Fold
+    /// 게임 위의 표시를 모두 숨긴다.
+    Hide
     Page(Page)
     OpenHome
     NewRun

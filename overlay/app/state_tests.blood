@@ -95,10 +95,10 @@ priv fn picking(s: State, kind: vision.screen.Kind, names: [str]) -> vision.scre
 }
 
 /// 지금 표시. 없으면 시험이 진다.
-priv fn tips_of(s: State) -> app.marks.Tips {
+priv fn tips_of(s: State) -> brief.Tips {
     let .Some(t) = s.tips else {
         assert false
-        return app.marks.Tips.read(bare(.Other, .None), nobody(s), .None, [])
+        return brief.Tips.read(bare(.Other, .None), nobody(s), .None, [])
     }
     t.clone()
 }
@@ -107,7 +107,7 @@ priv fn nobody(s: State) -> guide.advise.Advisor from { s } {
     guide.advise.Advisor { data: s.supply.data, guide: s.supply.data.guides[0], progress: s.progress }
 }
 
-priv fn names_in(tips: app.marks.Tips, part: str) -> u64 {
+priv fn names_in(tips: brief.Tips, part: str) -> u64 {
     let n: u64 = 0
     for t in tips.list {
         if t.name.contains(part) { n += 1 }
@@ -124,14 +124,14 @@ priv fn press(s: State) -> Option<(str, str)> {
 }
 
 /// 그 이름의 표시가 추천인지. 표시가 없으면 `None`.
-priv fn pilled(tips: app.marks.Tips, name: str) -> Option<bool> {
+priv fn pilled(tips: brief.Tips, name: str) -> Option<bool> {
     for t in tips.list {
-        if t.name == name { return .Some(t.look.pill().is_some()) }
+        if t.name == name { return .Some(t.look.best() || (t.look is .Avoid)) }
     }
     .None
 }
 
-priv fn say(tips: app.marks.Tips) -> str {
+priv fn say(tips: brief.Tips) -> str {
     if tips.say is .Some(text) { text.clone() } else { "" }
 }
 
@@ -467,27 +467,33 @@ test "one famous identity is not a whole deck" {
     }
 }
 
-test "the start keyword stands out" {
+test "only the start keyword gets a grade" {
     provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
-        // 시작 키워드는 하나만 고른다. 그 칸에 고리를 두르고 나머지는 어둡게 한다.
         let s = chose("르루주")?
         let shot = screen(.StartKeyword, .None, keywords(8))
         for i in 0..shot.items.len() { shot.items[i].area = area(100 + 300 * i.to_i32(), 600, 280, 390) }
         let _ = s.seen(shot)
-        let tips = tips_of(s)
-        let charge: i32 = 0
-        for i in 0..vision.screen.KEYWORDS.len() {
-            if vision.screen.KEYWORDS[i] == "충전" { charge = i.to_i32() }
-        }
-        let hoops = app.marks.hoops(tips, (2560, 1369))
-        assert hoops.len() == 1
-        assert hoops[0].area.x + hoops[0].ring.x.round().to_i32() == 100 + 300 * charge
-        assert tips.shade.len() == 7
-        // 스크롤해서 충전이 안 보이면 아무것도 덮지 않는다.
+        let .Some(p) = app.marks.plan(tips_of(s), (2560, 1369)) else { fail std.NotFound {} }
+        assert p.count() == 1
+        // 스크롤해서 충전이 안 보이면 아무것도 안 그린다.
         let _ = s.seen(screen(.StartKeyword, .None, keywords(4)))
-        let hidden = tips_of(s)
-        assert hidden.shade.is_empty()
-        assert app.marks.hoops(hidden, (2560, 1369)).is_empty()
+        assert app.marks.plan(tips_of(s), (2560, 1369)) is .None
+    }
+}
+
+test "ingredients of useless fusions are marked" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        let s = chose("중지덱")?
+        s.progress.floor = 5
+        let _ = s.seen(screen(.Fuse, .None, gifts(s, ["융해된 파라핀", "만년 동안 끓는 솥", "강화 문신 - 중지", "의리 사슬"])))
+        let tips = tips_of(s)
+        let bad: Vec<str> = []
+        for t in tips.list {
+            if t.look is .Avoid { bad.push(t.name.clone()) }
+        }
+        assert bad.contains("융해된 파라핀") && bad.contains("만년 동안 끓는 솥")
+        assert !bad.contains("강화 문신 - 중지") && !bad.contains("의리 사슬")
+        assert tips.banned.contains(gift_id(s, "요리 비법 전서"))
     }
 }
 
@@ -732,7 +738,7 @@ test "a shop marks every gift worth buying" {
         let tips = tips_of(s)
         let marked: u64 = 0
         for t in tips.list {
-            if t.look.pill().is_some() { marked += 1 }
+            if t.look.best() || (t.look is .Avoid) { marked += 1 }
         }
         assert marked == 3
         assert say(tips).starts_with("살 것 3개")
@@ -765,13 +771,10 @@ test "a keyword refresh buys what is on the shelf first" {
         let tips = tips_of(s)
         let best: u64 = 0
         for t in tips.list {
-            if t.look.pill() is .Some(p) {
-                if p.0 == "추천" { best += 1 }
-            }
+            if t.look.best() { best += 1 }
         }
         assert best == 1
-        let top: str = if tips.list[0].look.pill() is .Some(p) { p.0.clone() } else { "" }
-        assert top == "추천" && tips.list.len() < 10
+        assert tips.list[0].look.best() && tips.list.len() < 10
         let sought: u64 = if tips.seek is .Some(k) { k.gifts.len() } else { 0 }
         assert sought > 0
         assert say(tips).starts_with("먼저 살 것 모조발전기")

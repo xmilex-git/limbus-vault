@@ -1,0 +1,1045 @@
+/// 읽은 화면 하나에서 무엇을 권할지 정한다. 그리는 일은 없어서 PC와 폰이 같이 쓴다.
+namespace brief
+
+@derive(Copy, Eq)
+pub enum Look {
+    /// 추천. `best`는 이 화면에서 제일 나은 하나다.
+    Pick { tier: guide.advise.Tier, best: bool }
+    /// 공략에는 없지만 이 중에서는 낫다.
+    Extra
+    Avoid
+    /// 무엇인지 확실하지 않다.
+    Doubt
+    /// 공략과 상관없다. 다른 선택지와 줄을 맞추려고 띠만 붙인다.
+    Plain
+    /// 다음에 누를 단추.
+    Press
+}
+
+pub fn Look.letter(look: Look) -> str {
+    match look {
+        .Pick { tier: .S, .. } => "S"
+        .Pick { tier: .A, .. } => "A"
+        .Pick { tier: .B, .. } => "B"
+        .Extra => "C"
+        .Avoid => "✕"
+        .Doubt => "?"
+        .Plain => "–"
+        .Press => "S"
+    }
+}
+
+/// 고르라고 권하는 것.
+pub fn Look.is_wanted(look: Look) -> bool {
+    look is .Pick { .. } | .Press
+}
+
+/// 이것 때문에 이 화면에 온 것이다. 멀리서도 보이게 그린다.
+pub fn Look.vital(look: Look) -> bool {
+    look is .Pick { tier: .S, .. } | .Pick { tier: .A, .. }
+}
+
+pub fn Look.best(look: Look) -> bool {
+    look is .Pick { best: true, .. }
+}
+
+/// 띠를 어디에 붙일지.
+@derive(Copy, Eq)
+pub enum Spot {
+    /// 화면마다 정해진 빈자리.
+    Usual
+    /// 가리키는 단추의 바로 위나 아래.
+    Above
+    Below
+}
+
+/// 화면에 보이는 것 하나에 대한 의견. 표시와 패널이 같이 쓴다.
+@derive(Eq)
+pub struct Tip {
+    pub area: vision.frame.Area
+    pub look: Look
+    pub name: str
+    pub why: str
+    /// 앞에 보여 줄 그림. 고르면 얻는 것이 먼저다.
+    pub gift: Option<u16> = .None
+    pub spot: Spot = .Usual
+    /// 이벤트 선택지를 골라도 괜찮은지.
+    pub safety: Option<guide.odds.Safety> = .None
+    /// 받을 기프트를 이미 가졌다는 표시.
+    pub have: Option<str> = .None
+}
+
+/// 한 사람의 스킬을 어디까지 어떤 순서로 바꿀지.
+@derive(Eq)
+pub struct SkillPlan {
+    pub name: str
+    /// 못 읽었으면 `None`.
+    pub now: Option<[u8; 3]>
+    /// 공략에 없으면 `None`.
+    pub goal: Option<[u8; 3]>
+    /// 고를 카드(`guide.shop.SWAPS`의 번호)와 횟수. 먼저 할 것부터.
+    pub steps: Vec<(u64, u8)>
+    pub cost: u32
+}
+
+priv fn read_skills(screen: vision.screen.Screen, advisor: guide.advise.Advisor) -> Option<SkillPlan> {
+    let .Some(seen) = screen.skills else { return .None }
+    let .Some(sinner) = seen.0 else { return .None }
+    let now: Option<[u8; 3]> = seen.1
+    let goal: Option<[u8; 3]> = advisor.skill_goal(sinner)
+    let need: [u8; 3] = [0, 0, 0]
+    if now is .Some(n) && goal is .Some(g) { need = guide.shop.swaps(n, g) }
+    // 한 번에 3스킬로 가는 것부터.
+    let steps: Vec<(u64, u8)> = []
+    let i: u64 = 3
+    while i > 0 {
+        i -= 1
+        if need[i] > 0 { steps.push((i, need[i])) }
+    }
+    .Some(SkillPlan { name: guide.data.SINNERS[sinner].clone(), now, goal, steps, cost: price(need) })
+}
+
+pub fn SkillPlan.total(p: SkillPlan) -> u32 {
+    let sum: u32 = 0
+    for s in p.steps { sum += s.1.to_u32() }
+    sum
+}
+
+/// 할 일 한 줄.
+pub fn SkillPlan.todo(p: SkillPlan) -> str {
+    let .Some(goal) = p.goal else { return "공략에 스킬 구성 없음" }
+    let .Some(now) = p.now else { return "지금 개수 못 읽음" }
+    if now == goal { return "완성. 교체 필요 없음" }
+    if p.steps.is_empty() { return "목표보다 높음. 교체 필요 없음" }
+    let steps: Vec<str> = []
+    for s in p.steps {
+        let swap = guide.shop.SWAPS[s.0]
+        steps.push("${swap.from}→${swap.to} ${s.1}번")
+    }
+    std.text.join(steps, ", ")
+}
+
+/// 키워드로 새로고침해서 찾을 것.
+@derive(Eq)
+pub struct Seek {
+    pub title: str
+    pub gifts: Vec<u16>
+}
+
+priv const SWAP_PRICES: [u32; 3] = [45, 75, 120]
+
+/// 교체 횟수마다 드는 코스트의 합.
+priv fn price(n: [u8; 3]) -> u32 {
+    SWAP_PRICES[0] * n[0].to_u32() + SWAP_PRICES[1] * n[1].to_u32() + SWAP_PRICES[2] * n[2].to_u32()
+}
+
+/// 화면 하나에 대한 의견들. 추천이 좋은 것부터, 그다음 나머지.
+@derive(Eq)
+pub struct Tips {
+    pub kind: vision.screen.Kind
+    pub list: Vec<Tip>
+    /// 지금 할 일 한 줄.
+    pub say: Option<str>
+    /// 상점에 같이 띄울, 아직 없는 4단계 기프트. 바로 사는 것만이고, 합성하는 것은 합성창에서 보여 준다.
+    pub goals: Vec<guide.shop.Goal>
+    /// 합성창에 같이 띄울 조합법.
+    pub recipes: Vec<guide.shop.Recipe>
+    /// 만들면 안 되는데 재료가 거의 모인 것.
+    pub banned: Vec<u16>
+    /// 지금 있는 테마팩.
+    pub pack: Option<u16>
+    /// 스킬 교체 화면에 같이 띄울 목표.
+    pub skill: Option<SkillPlan>
+    /// 키워드 새로고침 화면에 같이 띄울, 찾을 기프트.
+    pub seek: Option<Seek>
+}
+
+/// 목록에 그 번호가 있는지.
+pub fn holds(list: [u16], id: u16) -> bool {
+    for x in list {
+        if x == id { return true }
+    }
+    false
+}
+
+/// 키워드 새로고침으로 부를 수 있는 키워드면 몇 번째인지.
+priv fn keyword_at(word: str) -> Option<u64> {
+    for i in 0..vision.screen.KEYWORDS.len() {
+        if vision.screen.KEYWORDS[i] == word { return .Some(i) }
+    }
+    .None
+}
+
+priv fn is_keyed(advisor: guide.advise.Advisor, id: u16) -> bool {
+    keyword_at(advisor.data.gift(id).keyword) is .Some(_)
+}
+
+priv fn floor_of(screen: vision.screen.Screen, advisor: guide.advise.Advisor) -> u8 {
+    screen.floor ?? advisor.progress.floor
+}
+
+priv fn layout_of(screen: vision.screen.Screen) -> vision.layout.Layout {
+    vision.layout.Layout.new(screen.size.0, screen.size.1)
+}
+
+/// `left`는 남은 테마팩 새로고침(모르면 `None`), `shelf`는 상점에 진열돼 있던 안 산 기프트.
+pub fn Tips.read(screen: vision.screen.Screen, advisor: guide.advise.Advisor, left: Option<u8>, shelf: [u16]) -> Tips {
+    let data = advisor.data
+    let kind: vision.screen.Kind = screen.kind
+    let team = advisor.team(screen.sanity)
+    let advice = advise(screen, advisor, team)
+    let scores: Vec<i32> = []
+    let order: Vec<u64> = []
+    for i in 0..advice.len() {
+        order.push(i)
+        scores.push(score_of(advice[i]))
+    }
+    order.sort_by { a, b => scores[b].cmp(scores[a]) }
+    // 판매와 합성은 하나만 고르는 화면이 아니다.
+    let single = !(kind is .Fuse | .Observe)
+    // 상점에서는 돈이 되는 만큼 다 산다.
+    let every = kind is .Shop
+    let fusing = kind is .Fuse
+    let banded = kind is .Cards | .Packs | .Event
+
+    let plain: str = "공략에 없음"
+    if kind is .Packs {
+        if advisor.quarry(floor_of(screen, advisor)) is .Some(q) {
+            plain = if q.packs.is_empty() { "코스트 기프트 없음" } else { "꼭 가야 할 팩 아님" }
+        }
+    }
+
+    // 고난이 붙은 카드는 둘을 골라야 한다. 기프트와 고난을 합쳐 덜 불리한 것부터 늘어놓는다.
+    let costs: Vec<f32> = trial_costs(screen, advice)
+    let weighing = !costs.is_empty()
+    if weighing { order.sort_by { a, b => costs[a].cmp(costs[b]) } }
+
+    let list: Vec<Tip> = []
+    for n in 0..order.len() {
+        let i = order[n]
+        let item = screen.items[i]
+        let (title, own) = name(data, item.what)
+        let look: Look = .Plain
+        let why: str = ""
+        let shown: Option<u16> = own
+        if advice[i] is .Some(a) {
+            if a.rank is .Avoid {
+                look = .Avoid
+            } else if a.rank is .Extra {
+                look = .Extra
+            } else {
+                let tier: guide.advise.Tier = a.tier()
+                // 합성 재료는 이 층 한정만 다른 색이다.
+                look = .Pick { tier, best: single && (n == 0 || every) || fusing && !(tier is .S) }
+            }
+            why = a.why.clone()
+            if own is .None { shown = a.gifts.get_cloned(0) }
+        } else if !item.sure && (banded || every) {
+            look = .Doubt
+            why = "인식 불확실"
+            shown = .None
+        } else if fusing {
+            // 합성창에는 가진 것만 나온다. 못 만드는 것의 재료로만 쓰이면 넣지 말라고 한다.
+            let .Some(g) = own else { continue }
+            let .Some(text) = useless(advisor, g) else { continue }
+            look = .Avoid
+            why = text
+        } else if own is .Some(g) && advisor.progress.owned.contains(g) {
+            why = "이미 있음"
+        } else if banded {
+            why = plain.clone()
+        } else if every {
+            why = unwanted(advisor, own)
+            shown = .None
+        } else {
+            continue
+        }
+        let tip = Tip { area: item.area, look, name: title, why, gift: shown }
+        if i < screen.trials.len() {
+            tip.why.push("\n")
+            if screen.trials[i] is .Some(t) { tip.why.push(t.line()) } else { tip.why.push("고난 못 읽음") }
+        }
+        if weighing && item.sure { tip.look = weighed(tip.look, n < TRIALS) }
+        if item.sure && item.what is .Choice { event, choice } {
+            outcome(mut tip, advisor, team, event, choice)
+        }
+        list.push(tip)
+    }
+
+    let skill = read_skills(screen, advisor)
+    let seek: Option<Seek> = .None
+    let press: Vec<Tip> = []
+    let say: Option<str> = .None
+    match kind {
+        .Observe => {
+            let (tips, line) = observe(screen, advisor)
+            press = tips
+            say = line
+        }
+        .PackObserve => say = observe_pack(screen, advisor)
+        .Packs => {
+            let (tips, line) = hunt(screen, advisor, left)
+            press = tips
+            say = line
+        }
+        .Shop => {
+            let (button, first) = draw(screen, advisor, shelf)
+            let drawn: Option<u16> = if button.is_empty() { .None } else { button[0].gift }
+            say = shopping(list, advisor, drawn)
+            if !button.is_empty() {
+                // 이것부터 뽑는다. 나머지는 돈이 남으면 산다.
+                for t in mut list {
+                    let look = t.look
+                    if look is .Pick { tier, .. } { t.look = .Pick { tier, best: false } }
+                }
+                let line = first
+                if say is .Some(s) { line.push(" · $s") }
+                say = .Some(line)
+            }
+            for s in screen.swaps { list.push(swap_offer(s.0, s.1, advisor)) }
+            press = button
+        }
+        .SkillSwap => {
+            let (tips, line) = exchange(screen, skill)
+            press = tips
+            say = .Some(line)
+        }
+        .Cards => {
+            if weighing {
+                let names: Vec<str> = []
+                for t in list {
+                    if names.len() < TRIALS { names.push(t.name.clone()) }
+                }
+                say = .Some("둘 고르기. 합 덜 불리: ${std.text.join(names, ", ")}")
+            }
+        }
+        .Keyword => {
+            let (tips, found, line) = reroll(screen, advisor, shelf)
+            list = tips
+            seek = found
+            say = .Some(line)
+        }
+        _ => {}
+    }
+    list.append_move(move press)
+
+    let goals: Vec<guide.shop.Goal> = []
+    if every {
+        goals = advisor.goals()
+        goals.retain { g => g.parts.is_empty() }
+    }
+    Tips {
+        kind,
+        list,
+        say,
+        goals,
+        recipes: if fusing { advisor.recipes() } else { [] },
+        banned: if fusing { advisor.banned() } else { [] },
+        pack: if fusing { advisor.here() } else { .None },
+        skill,
+        seek,
+    }
+}
+
+priv fn score_of(advice: Option<guide.advise.Advice>) -> i32 {
+    let .Some(a) = advice else { return 0 }
+    if a.rank is .Pick { 10_000 + a.score } else if a.rank is .Extra { 5000 } else { 100 }
+}
+
+pub fn Tips.best(tips: Tips) -> Option<view Tip> {
+    if tips.list.is_empty() { return .None }
+    if tips.list[0].look is .Pick { .. } | .Extra { tips.list.get_view(0) } else { .None }
+}
+
+/// 고난이 붙은 카드에서 고르는 수. 안 고르면 고난만 둘이 무작위로 붙는다.
+priv const TRIALS: u64 = 2
+
+/// 카드마다 고난의 손해에서 기프트의 값을 뺀 것 (합 위력으로 친 값). 하나라도 못 읽었으면 비어 있다.
+priv fn trial_costs(screen: vision.screen.Screen, advice: [Option<guide.advise.Advice>]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if screen.trials.len() != advice.len() { return out }
+    for i in 0..advice.len() {
+        let .Some(trial) = screen.trials[i] else { return [] }
+        let gain: f32 = 0.0
+        if advice[i] is .Some(a) {
+            gain = if a.rank is .Avoid {
+                -3.0
+            } else if a.rank is .Extra {
+                0.1
+            } else {
+                match a.tier() {
+                    .S => 10.0
+                    .A => 1.0
+                    .B => 0.4
+                }
+            }
+        }
+        out.push(trial.burden() - gain)
+    }
+    out
+}
+
+/// 고난까지 따진 뒤의 모양. 고르라는 둘에만 고리를 두른다.
+priv fn weighed(look: Look, chosen: bool) -> Look {
+    if look is .Pick { tier, .. } {
+        return if chosen { Look.Pick { tier, best: true } } else { Look.Extra }
+    }
+    if chosen { Look.Pick { tier: .B, best: true } } else { look }
+}
+
+/// 안 사도 되는 까닭.
+priv fn unwanted(advisor: guide.advise.Advisor, id: Option<u16>) -> str {
+    let .Some(g) = id else { return "" }
+    if advisor.progress.owned.contains(g) { return "이미 있음" }
+    let gift = advisor.data.gift(g)
+    if gift.keyword == "범용" || advisor.guide.keywords.contains(gift.keyword) {
+        "${gift.keyword}. 공략에 없음"
+    } else {
+        "${gift.keyword}. 덱과 무관"
+    }
+}
+
+/// 살 것을 빠짐없이 한 줄로.
+priv fn shopping(list: [Tip], advisor: guide.advise.Advisor, drawn: Option<u16>) -> Option<str> {
+    let buy: Vec<str> = []
+    for t in list {
+        if t.look is .Pick { .. } { buy.push(t.name.clone()) }
+    }
+    let parts: Vec<str> = []
+    if !buy.is_empty() { parts.push("살 것 ${buy.len()}개: ${std.text.join(buy, ", ")}") }
+    // 새로고침으로 뽑으라고 이미 말한 것은 뺀다.
+    let left: Vec<u16> = []
+    for g in advisor.local_left() {
+        let said = drawn is .Some(d) && (g == d || is_keyed(advisor, g) && is_keyed(advisor, d))
+        if !said { left.push(g) }
+    }
+    if !left.is_empty() { parts.push("이 층 한정 먼저: ${advisor.names(left)}") }
+    if parts.is_empty() && drawn is .None { parts.push("살 것 없음") }
+    if parts.is_empty() { .None } else { .Some(std.text.join(parts, " · ")) }
+}
+
+/// 꼭 뽑아야 하는 이 층 한정 기프트가 진열돼 있지 않으면 누를 새로고침 단추와 그 말. 없으면 비어 있다.
+/// 키워드가 없는 기프트는 키워드 새로고침으로 나오지 않는다.
+priv fn draw(screen: vision.screen.Screen, advisor: guide.advise.Advisor, shelf: [u16]) -> (Vec<Tip>, str) {
+    let left: Vec<u16> = advisor.must_draw()
+    if left.is_empty() { left = advisor.local_left() }
+    // 공략이 콕 집은 것이 남았으면 그것부터.
+    let key: Vec<u16> = []
+    for g in left {
+        if advisor.is_key(g) { key.push(g) }
+    }
+    if !key.is_empty() { left = key }
+    let keyed = false
+    let free: Option<u16> = .None
+    for g in left {
+        // 새로고침하면 진열된 것이 사라진다. 있는 것부터 산다.
+        if holds(shelf, g) { return ([], "") }
+        if is_keyed(advisor, g) {
+            keyed = true
+        } else if free is .None {
+            free = .Some(g)
+        }
+    }
+    // 필수인데 키워드가 없는 것만 일반 새로고침이 먼저다.
+    let pressing = free is .Some(g) && advisor.is_key(g)
+    if !pressing && keyed { return draw_keyword(screen, advisor, shelf) }
+    let .Some(first) = free else { return ([], "") }
+    let gift = advisor.data.gift(first)
+    let tip = Tip {
+        area: layout_of(screen).area(vision.layout.SHOP_REFRESH),
+        look: .Press,
+        name: "일반 새로고침 권장",
+        why: "${gift.name} 뽑기. 키워드 없는 기프트",
+        gift: .Some(first),
+        spot: .Above,
+    }
+    ([tip], "${gift.name} 먼저. 일반 새로고침 권장")
+}
+
+/// 필수는 아니어도 이 층에서만 나오는 노릴 기프트를 키워드 새로고침으로 뽑는다. 많은 키워드부터.
+priv fn draw_keyword(screen: vision.screen.Screen, advisor: guide.advise.Advisor, shelf: [u16]) -> (Vec<Tip>, str) {
+    let lines: Vec<str> = []
+    let keys: Vec<str> = []
+    let first: Option<u16> = .None
+    for r in advisor.rerolls(shelf) {
+        if r.local.is_empty() || keyword_at(r.keyword) is .None { continue }
+        lines.push("${r.keyword}: ${advisor.names(r.local)}")
+        if keys.is_empty() { first = .Some(r.local[0]) }
+        keys.push(r.keyword.clone())
+    }
+    let tip = Tip {
+        area: layout_of(screen).area(vision.layout.SHOP_KEYWORD),
+        look: .Press,
+        name: "${std.text.join(keys, "·")} 새로고침 권장",
+        why: std.text.join(lines, "\n"),
+        gift: first,
+        spot: .Above,
+    }
+    ([tip], "이 층 한정은 키워드 새로고침 ${std.text.join(keys, " 또는 ")}")
+}
+
+/// 덱과 상관있는 키워드인지.
+priv fn is_useful(advisor: guide.advise.Advisor, r: guide.shop.Reroll) -> bool {
+    !r.local.is_empty() || !r.parts.is_empty() || !r.whole.is_empty() || advisor.guide.keywords.contains(r.keyword)
+}
+
+/// 상점 키워드 새로고침: 어느 키워드로 할지.
+priv fn reroll(screen: vision.screen.Screen, advisor: guide.advise.Advisor, shelf: [u16]) -> (Vec<Tip>, Option<Seek>, str) {
+    let found = advisor.rerolls(shelf)
+    // (`found`의 번호, 화면 칸의 번호)
+    let able: Vec<(u64, u64)> = []
+    for n in 0..found.len() {
+        for i in 0..screen.items.len() {
+            if screen.items[i].what is .Keyword(k) && vision.screen.KEYWORDS[k] == found[n].keyword {
+                able.push((n, i))
+                break
+            }
+        }
+    }
+    // 덱과 상관없는 키워드에 한두 개 있는 것까지 늘어놓지는 않는다.
+    if !able.is_empty() {
+        if is_useful(advisor, found[able[0].0]) {
+            able.retain { p => is_useful(advisor, found[p.0]) }
+        } else {
+            able.truncate(1)
+        }
+    }
+    let tips: Vec<Tip> = []
+    for n in 0..able.len() {
+        let r = found[able[n].0]
+        let look: Look = if n == 0 {
+            Look.Pick { tier: .S, best: true }
+        } else if !r.local.is_empty() {
+            Look.Pick { tier: .A, best: false }
+        } else if !r.fuse.is_empty() {
+            Look.Pick { tier: .B, best: false }
+        } else {
+            Look.Extra
+        }
+        tips.push(Tip { area: screen.items[able[n].1].area, look, name: r.keyword.clone(), why: cause(r) })
+    }
+    let seek: Option<Seek> = .None
+    let say: str = "키워드 새로고침 필요 없음"
+    if !able.is_empty() {
+        let r = found[able[0].0]
+        seek = .Some(Seek { title: "${r.keyword} 새로고침으로 찾을 것", gifts: r.seek().to_vec() })
+        say = if !r.local.is_empty() {
+            "${r.keyword}. 이 층 한정 ${advisor.names(r.local)}"
+        } else if !r.fuse.is_empty() {
+            "${r.keyword}. 못 만든 ${advisor.names(r.fuse)}"
+        } else {
+            "${r.keyword}. 살 것 ${advisor.names(r.seek())}"
+        }
+    }
+    let free: Option<u16> = .None
+    let shelved = false
+    for g in advisor.must_draw() {
+        if free is .None && !is_keyed(advisor, g) { free = .Some(g) }
+        if holds(shelf, g) { shelved = true }
+    }
+    if free is .Some(g) && !shelved {
+        say = "${advisor.data.gift(g).name} 먼저. 키워드 없어서 일반 새로고침 권장 · $say"
+    }
+    // 새로고침하면 진열된 것이 사라진다.
+    let buy: Vec<u16> = []
+    let worth = advisor.shop(shelf)
+    for i in 0..shelf.len() {
+        if worth[i] is .Some(a) && a.rank is .Pick { buy.push(shelf[i]) }
+    }
+    if !buy.is_empty() { say = "먼저 살 것 ${advisor.names(buy)} · $say" }
+    (tips, seek, say)
+}
+
+/// 그 키워드로 새로고침할 까닭 한 줄.
+priv fn cause(r: guide.shop.Reroll) -> str {
+    if !r.local.is_empty() {
+        "이 층 한정 ${r.local.len()}개"
+    } else if !r.fuse.is_empty() {
+        "못 만든 4단계 ${r.fuse.len()}개"
+    } else if !r.whole.is_empty() {
+        "살 4단계 ${r.whole.len()}개"
+    } else {
+        "살 것 ${r.rest.len()}개"
+    }
+}
+
+pub fn counts(n: [u8; 3]) -> str { "${n[0]}-${n[1]}-${n[2]}" }
+
+/// 상점에 나온 스킬 교체가 필요한 사람 것인지.
+priv fn swap_offer(sinner: u8, area: vision.frame.Area, advisor: guide.advise.Advisor) -> Tip {
+    let known: Option<[u8; 3]> = .None
+    for s in advisor.progress.skills {
+        if s.0 == sinner && known is .None { known = .Some(s.1) }
+    }
+    let look: Look = .Plain
+    let why: str = "공략에 스킬 구성 없음"
+    if advisor.skill_goal(sinner) is .Some(goal) {
+        why = "스킬 ${counts(goal)}"
+        look = .Pick { tier: .A, best: true }
+        if known is .Some(k) {
+            if price(guide.shop.swaps(k, goal)) == 0 {
+                look = .Plain
+                why = "${counts(goal)} 완성"
+            } else {
+                why = "스킬 ${counts(k)} → ${counts(goal)}"
+            }
+        }
+    }
+    Tip { area, look, name: "${guide.data.SINNERS[sinner]} 스킬 교체", why }
+}
+
+/// 스킬 교체 화면: 카드 셋 중 무엇을 고를지.
+priv fn exchange(screen: vision.screen.Screen, skill: Option<SkillPlan>) -> (Vec<Tip>, str) {
+    let .Some(p) = skill else { return ([], "누구 스킬인지 확인 중") }
+    let .Some(goal) = p.goal else { return ([], "${p.name}: ${p.todo()}") }
+    let say: str = "${p.name} 목표 ${counts(goal)}. ${p.todo()}"
+    let .Some(now) = p.now else { return ([], say) }
+    let need: [u8; 3] = guide.shop.swaps(now, goal)
+    let layout = layout_of(screen)
+    let tips: Vec<Tip> = []
+    for i in 0..guide.shop.SWAPS.len() {
+        let swap = guide.shop.SWAPS[i]
+        let after: str = ""
+        // 돌아가도 드는 코스트가 같으면 손해가 아니다.
+        let same = false
+        if now[swap.from - 1] > 0 {
+            let next: [u8; 3] = swap.after(now)
+            after = "${counts(now)} → ${counts(next)}"
+            let rest: [u8; 3] = guide.shop.swaps(next, goal)
+            let end = next
+            for k in 0..guide.shop.SWAPS.len() {
+                for _ in 0..rest[k] { end = guide.shop.SWAPS[k].after(end) }
+            }
+            same = end == goal && price(rest) + SWAP_PRICES[i] == price(need)
+        }
+        let look: Look = .Plain
+        let why: str = "목표 ${counts(goal)}에 필요 없음"
+        if !p.steps.is_empty() && p.steps[0].0 == i {
+            look = .Pick { tier: .S, best: true }
+            why = "먼저 ${need[i]}번. $after"
+        } else if need[i] > 0 {
+            look = .Pick { tier: .A, best: false }
+            why = "그다음 ${need[i]}번. $after"
+        } else if same {
+            look = .Extra
+            why = "$after. 코스트 모자랄 때 나눠서"
+        }
+        tips.push(Tip {
+            area: layout.area(vision.layout.SWAP_CARDS[i]),
+            look,
+            name: "${swap.from}스킬 → ${swap.to}스킬",
+            why,
+        })
+    }
+    tips.sort_by { a, b => swap_rank(a.look).cmp(swap_rank(b.look)) }
+    (tips, say)
+}
+
+priv fn swap_rank(look: Look) -> u8 {
+    match look {
+        .Pick { best: true, .. } => 0
+        .Pick { .. } => 1
+        .Extra => 2
+        _ => 3
+    }
+}
+
+/// 선택지 문장은 화면에 이미 있다. 대신 무엇을 받고, 어떤 판정이고, 골라도 괜찮은지를 적는다.
+priv fn outcome(mut tip: Tip, advisor: guide.advise.Advisor, team: guide.odds.Team, event: u16, index: u16) {
+    let data = advisor.data
+    let choice = data.events[event].choices[index]
+    let case = guide.odds.Case.read(data, team, choice)
+    let why: str = "판정 없음"
+    if guide.odds.line(data, team, choice, case) is .Some(line) {
+        why = line.clone()
+        if advisor.progress.lineup.is_empty() { why.push(" (공략 편성 기준)") }
+    }
+    // 공략에 없는 선택지는 등급 칸만 봐도 안다.
+    if tip.look != Look.Plain { why.push("\n${tip.why}") }
+    tip.why = why
+    if tip.gift is .None { tip.gift = choice.gifts.get_cloned(0) }
+    let total = choice.gifts.len()
+    let had: u64 = 0
+    for g in choice.gifts {
+        if advisor.progress.owned.contains(g) { had += 1 }
+    }
+    tip.have = if had == 0 {
+        Option<str>.None
+    } else if had == total {
+        Option<str>.Some("보유 중")
+    } else {
+        Option<str>.Some("보유 $had/$total")
+    }
+    tip.safety = .Some(case.safety)
+    tip.name = case.win.clone()
+}
+
+/// 관측 화면의 키워드 칸 번호. 범용은 마지막이다.
+priv fn tab_of(advisor: guide.advise.Advisor, id: u16) -> u64 {
+    keyword_at(advisor.data.gift(id).keyword) ?? vision.screen.KEYWORDS.len()
+}
+
+priv fn tab_label(tab: u64) -> str {
+    if tab < vision.screen.KEYWORDS.len() { vision.screen.KEYWORDS[tab].clone() } else { "범용" }
+}
+
+/// 덱 키워드부터 공략에 적힌 차례대로, 범용은 맨 뒤.
+priv fn tab_rank(advisor: guide.advise.Advisor, tab: u64) -> (u64, u64) {
+    if tab == vision.screen.KEYWORDS.len() { return (100, tab) }
+    for i in 0..advisor.guide.keywords.len() {
+        if advisor.guide.keywords[i] == vision.screen.KEYWORDS[tab] { return (i, tab) }
+    }
+    (99, tab)
+}
+
+/// 관측에서 다음에 누를 키워드 칸. 덱 키워드부터 보고 범용은 마지막이다.
+priv fn observe(screen: vision.screen.Screen, advisor: guide.advise.Advisor) -> (Vec<Tip>, Option<str>) {
+    let layout = layout_of(screen)
+    // 관측할 것 중 아직 안 고른 것.
+    let left: Vec<u16> = []
+    for g in advisor.observed() {
+        if !screen.picked.contains(g) && !advisor.progress.owned.contains(g) { left.push(g) }
+    }
+    if left.is_empty() {
+        if advisor.observed().len() == 0 { return ([], .None) }
+        let tip = Tip {
+            area: layout.area(vision.layout.OBSERVE_DONE),
+            look: .Press,
+            name: "관측 다 고름",
+            why: "선택 누르기",
+            spot: .Below,
+        }
+        return ([tip], .Some("관측 다 고름. 선택 누르기"))
+    }
+    let tabs: Vec<u64> = []
+    for g in left {
+        let t = tab_of(advisor, g)
+        if !tabs.contains(t) { tabs.push(t) }
+    }
+    tabs.sort_by { a, b => tab_rank(advisor, a).cmp(tab_rank(advisor, b)) }
+    let tab = tabs[0]
+
+    // 지금 열린 칸은 보이는 기프트들의 키워드로 안다.
+    let votes: Vec<u64> = Vec.filled(vision.screen.KEYWORDS.len() + 1, 0)
+    let shown: Vec<u16> = []
+    for item in screen.items {
+        if item.sure && item.what is .Gift(g) {
+            shown.push(g)
+            votes[tab_of(advisor, g)] += 1
+        }
+    }
+    let most: u64 = 0
+    for t in 0..votes.len() {
+        if votes[t] >= votes[most] { most = t }
+    }
+    let here: Vec<u16> = []
+    let steps: Vec<str> = []
+    for t in tabs {
+        let of: Vec<u16> = []
+        for g in left {
+            if tab_of(advisor, g) == t { of.push(g) }
+        }
+        steps.push("${tab_label(t)}에서 ${advisor.names(of)}")
+        if t == tab { here = of }
+    }
+    let visible = true
+    for g in here {
+        if !shown.contains(g) { visible = false }
+    }
+    let why: str = if most != tab || shown.is_empty() {
+        "${tab_label(tab)} 칸 누르고 선택"
+    } else if visible {
+        "아래 표시된 것 선택"
+    } else {
+        "아래로 내리면 있음"
+    }
+    let tip = Tip {
+        area: layout.area(vision.layout.observe_tab(tab)),
+        look: .Press,
+        name: advisor.names(here),
+        why,
+        gift: .Some(here[0]),
+        spot: .Above,
+    }
+    ([tip], .Some(std.text.join(steps, " → ")))
+}
+
+priv fn sure_packs(screen: vision.screen.Screen) -> Vec<(u16, Vec<u16>)> {
+    let out: Vec<(u16, Vec<u16>)> = []
+    for item in screen.items {
+        if item.sure && item.what is .Pack { id, bonus } { out.push((id, bonus.clone())) }
+    }
+    out
+}
+
+/// 이 층까지는 필수 팩을 놓쳤을 때 다시 시작하는 것도 권한다.
+priv const LAST_RESET: u8 = 5
+
+/// 테마팩 관측 창: 꼭 가야 할 팩이 보이는지.
+priv fn observe_pack(screen: vision.screen.Screen, advisor: guide.advise.Advisor) -> Option<str> {
+    let .Some(quarry) = advisor.quarry(floor_of(screen, advisor)) else { return .None }
+    if quarry.packs.is_empty() { return .None }
+    let needed: str = advisor.quarry_name(quarry)
+    for item in screen.items {
+        if item.what is .Pack { id, .. } && quarry.packs.contains(id) { return .Some("$needed 고르고 확인") }
+    }
+    .Some("$needed 안 보임. 내려서 찾기")
+}
+
+/// 새로고침 단추를 가리키는 표시.
+priv fn refresh_tip(screen: vision.screen.Screen, quarry: guide.advise.Quarry, title: str, why: str) -> Tip {
+    let area: vision.frame.Area = if screen.refresh is .Some(r) { r.1 } else { layout_of(screen).area(vision.layout.REFRESH) }
+    Tip {
+        area,
+        look: .Press,
+        name: title.clone(),
+        why: why.clone(),
+        gift: quarry.gifts.get_cloned(0),
+        spot: .Below,
+    }
+}
+
+/// 꼭 떠야 하는 코스트 기프트나 팩이 떴는지, 안 떴으면 새로고침할지 다시 들어갈지.
+priv fn hunt(screen: vision.screen.Screen, advisor: guide.advise.Advisor, left: Option<u8>) -> (Vec<Tip>, Option<str>) {
+    let floor = floor_of(screen, advisor)
+    let packs = sure_packs(screen)
+    let .Some(quarry) = advisor.quarry(floor) else { return ([], .None) }
+    let .Some(state) = advisor.hunt(floor, packs, left) else { return ([], .None) }
+    if state is .Found(gifts) {
+        if quarry.packs.is_empty() { return ([], .Some("${advisor.names(gifts)} 떴음")) }
+        let names: Vec<str> = []
+        for p in quarry.packs {
+            let seen = false
+            for s in packs {
+                if s.0 == p { seen = true }
+            }
+            if seen { names.push(advisor.data.pack(p).name.clone()) }
+        }
+        return ([], .Some("${std.text.join(names, "·")} 떴음"))
+    }
+    let needed: str = advisor.quarry_name(quarry)
+    if !all_read(screen) { return ([], .Some("못 읽은 팩 있음. $needed 없으면 새로고침 권장")) }
+    if state is .Refresh {
+        let why: str = "$needed 안 뜸"
+        if left is .Some(n) { why.push(". ${n}번 남음") }
+        return ([refresh_tip(screen, quarry, "새로고침 권장", why)], .Some("$needed 안 뜸. 새로고침 권장"))
+    }
+    let again: str = "새로고침 다 씀. 던전 나갔다 재입장"
+    if quarry.packs.is_empty() {
+        return ([refresh_tip(screen, quarry, "리세 권장", again)], .Some("리세 권장. 던전 나갔다 재입장"))
+    }
+    // 팩은 별빛을 써서 바로 고를 수 있다. 많이 올라왔으면 다시 시작하는 것은 손해다.
+    let look_up = refresh_tip(screen, quarry, "테마팩 관측 권장", "$needed 고르기. 별빛 씀")
+    look_up.area = layout_of(screen).area(vision.layout.OBSERVE_PACK)
+    let tips: Vec<Tip> = [look_up]
+    let say: str = "$needed 안 뜸. 관측으로 고르기"
+    if floor <= LAST_RESET {
+        tips.push(refresh_tip(screen, quarry, "아니면 리세", again))
+        say.push("나 리세")
+    }
+    (tips, .Some(say))
+}
+
+/// 나온 팩을 빠짐없이 읽었는지. 팩은 같은 간격으로 가운데에 모여 있으므로 빈칸이 있으면 안다.
+priv fn all_read(screen: vision.screen.Screen) -> bool {
+    let at: Vec<i32> = []
+    for item in screen.items {
+        if item.sure { at.push(item.area.x + item.area.width / 2) }
+    }
+    if at.is_empty() || at.len() != screen.items.len() { return false }
+    at.sort()
+    // 팩 사이는 너비의 약 6분의 1이다.
+    let width = screen.size.0.to_i32()
+    let step = width * 420 / 2560
+    let shift = at[0] + at[at.len() - 1] - width
+    if shift.abs() >= step / 2 { return false }
+    for i in 1..at.len() {
+        if at[i] - at[i - 1] >= step * 3 / 2 { return false }
+    }
+    true
+}
+
+pub fn name(data: guide.data.Data, what: vision.screen.What) -> (str, Option<u16>) {
+    match what {
+        .Gift(id) => (data.gift(id).name.clone(), .Some(id))
+        .Pack { id, .. } => (data.pack(id).name.clone(), .None)
+        .Identity(id) => (data.identities[id].name(), .None)
+        .Keyword(k) => (vision.screen.KEYWORDS[k].clone(), .None)
+        .Choice { event, choice } => (data.events[event].choices[choice].text.clone(), .None)
+    }
+}
+
+/// `at`에 적힌 칸마다 의견을 차례로 넣는다.
+priv fn put(mut out: Vec<Option<guide.advise.Advice>>, at: [u64], move found: Vec<Option<guide.advise.Advice>>) {
+    let n: u64 = 0
+    for one in move found {
+        if n < at.len() { out[at[n]] = one }
+        n += 1
+    }
+}
+
+/// 읽은 것마다 의견 하나. 확실히 읽은 것에만 붙인다.
+priv fn advise(screen: vision.screen.Screen, advisor: guide.advise.Advisor, team: guide.odds.Team) -> Vec<Option<guide.advise.Advice>> {
+    let count = screen.items.len()
+    let out: Vec<Option<guide.advise.Advice>> = Vec.with_capacity(count)
+    let sure: Vec<u64> = []
+    // 확실히 읽은 기프트의 칸 번호와 기프트 번호.
+    let at: Vec<u64> = []
+    let ids: Vec<u16> = []
+    for i in 0..count {
+        out.push(.None)
+        if !screen.items[i].sure { continue }
+        sure.push(i)
+        if screen.items[i].what is .Gift(id) {
+            at.push(i)
+            ids.push(id)
+        }
+    }
+    match screen.kind {
+        .Packs => put(mut out, sure, advisor.packs(floor_of(screen, advisor), sure_packs(screen)))
+        .PackObserve => {
+            // 별빛이 드는 일이라 꼭 가야 할 팩만 말한다.
+            let floor = floor_of(screen, advisor)
+            if advisor.quarry(floor) is .Some(q) && !q.packs.is_empty() {
+                let picks: Vec<Option<guide.advise.Advice>> = []
+                for one in advisor.packs(floor, sure_packs(screen)) {
+                    let pick: Option<guide.advise.Advice> = .None
+                    if one is .Some(a) && a.rank is .Pick { pick = with_why(one, advisor.names(a.gifts)) }
+                    picks.push(pick)
+                }
+                put(mut out, sure, move picks)
+            }
+        }
+        .Shop => put(mut out, at, advisor.shop(ids))
+        .Cards => {
+            // 못 읽은 것 중에 공략 것이 있을 수 있다. 다 읽었을 때만 공략 밖의 것을 권한다.
+            let found = advisor.gifts(ids)
+            if sure.len() != count {
+                for one in mut found {
+                    let extra = one is .Some(a) && a.rank is .Extra
+                    if extra { one = .None }
+                }
+            }
+            put(mut out, at, move found)
+        }
+        .StartKeyword => {
+            for i in sure {
+                if screen.items[i].what is .Keyword(k) && vision.screen.KEYWORDS[k] == advisor.guide.start_keyword {
+                    out[i] = .Some(guide.advise.Advice {
+                        rank: .Pick,
+                        score: 1000,
+                        gifts: advisor.guide.start_gifts.clone(),
+                        why: advisor.names(advisor.guide.start_gifts),
+                    })
+                }
+            }
+        }
+        .Observe => {
+            for n in 0..at.len() {
+                let id = ids[n]
+                if holds(advisor.observed(), id) && !screen.picked.contains(id) && !advisor.progress.owned.contains(id) {
+                    out[at[n]] = advisor.worth(id)
+                }
+            }
+        }
+        .Event => {
+            let picks: Vec<u64> = []
+            let shown: Vec<u16> = []
+            let first: Option<u16> = .None
+            for i in sure {
+                if screen.items[i].what is .Choice { event, choice } {
+                    if first is .None { first = .Some(event) }
+                    picks.push(i)
+                    shown.push(choice)
+                }
+            }
+            if first is .Some(event) { put(mut out, picks, advisor.choices(event, shown, team)) }
+        }
+        .Fuse => {
+            // 재료가 다 모인 합성만. 이 층 한정이 먼저다.
+            for r in advisor.recipes() {
+                if !r.ready() { continue }
+                let turn = (r.number ?? 0).to_i32()
+                for n in 0..at.len() {
+                    let used = false
+                    for p in r.parts {
+                        if p.0 == ids[n] { used = true }
+                    }
+                    if !used { continue }
+                    out[at[n]] = .Some(guide.advise.Advice {
+                        rank: .Pick,
+                        score: if r.local { 1500 - turn } else { 550 - turn },
+                        gifts: [r.gift],
+                        why: "${advisor.data.gift(r.gift).name} 만들 재료",
+                    })
+                }
+            }
+        }
+        .Upgrade => {
+            for n in 0..at.len() {
+                for w in advisor.guide.wants {
+                    if w.must && w.gift == ids[n] {
+                        out[at[n]] = .Some(guide.advise.Advice {
+                            rank: .Pick,
+                            score: 1000 + advisor.data.gift(ids[n]).grade.to_i32(),
+                            gifts: [],
+                            why: w.why.clone(),
+                        })
+                        break
+                    }
+                }
+            }
+        }
+        .Sell => {
+            for n in 0..at.len() {
+                let kept: Option<guide.advise.Advice> = advisor.worth(ids[n])
+                let good = kept is .Some(a) && a.rank is .Pick
+                if !good { kept = advisor.treasure(ids[n]) }
+                if kept is .Some(a) {
+                    out[at[n]] = .Some(guide.advise.Advice {
+                        rank: .Avoid,
+                        score: a.score,
+                        gifts: a.gifts.clone(),
+                        why: "판매 금지. ${a.why}",
+                    })
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// 까닭만 바꾼 의견.
+priv fn with_why(advice: Option<guide.advise.Advice>, why: str) -> Option<guide.advise.Advice> {
+    let .Some(a) = advice else { return .None }
+    .Some(guide.advise.Advice { rank: a.rank, score: a.score, gifts: a.gifts.clone(), why: why.clone() })
+}
+
+/// 합성창에서 그 재료를 몇 번째 조합에 넣는지와 이 층 한정인지.
+pub fn Tips.number(tips: Tips, part: u16) -> Option<(u64, bool)> {
+    for r in tips.recipes {
+        if !r.ready() { continue }
+        for p in r.parts {
+            if p.0 != part { continue }
+            let .Some(n) = r.number else { return .None }
+            return .Some((n, r.local))
+        }
+    }
+    .None
+}
+
+/// 만들지 말라는 것의 재료이면서 다른 합성에는 안 쓰이는 기프트면 그 까닭.
+priv fn useless(advisor: guide.advise.Advisor, id: u16) -> Option<str> {
+    if advisor.part_of(id).is_some() { return .None }
+    for r in advisor.recipes() {
+        for p in r.parts {
+            if p.0 == id { return .None }
+        }
+    }
+    for c in advisor.guide.avoid_crafts {
+        let made = advisor.data.gift(c.to)
+        if made.recipe.contains(id) { return .Some("${made.name} 재료. ${c.why}") }
+    }
+    .None
+}

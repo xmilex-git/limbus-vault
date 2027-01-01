@@ -49,7 +49,7 @@ pub struct State {
     priv bonuses: Vec<(u16, Vec<u16>)>
     /// 이상한 층을 한 번 봤다. 또 보이면 믿는다.
     priv odd: Option<u8>
-    pub tips: Option<app.marks.Tips>
+    pub tips: Option<brief.Tips>
     pub fits: Vec<guide.advise.Fit>
     priv packs: Vec<u16>
     /// 시작 키워드가 주는 기프트와 관측에서 고른 기프트. 다음 화면으로 넘어가면 얻은 것이 된다.
@@ -61,7 +61,6 @@ pub struct State {
     priv rolls: u8
     /// 공략을 이번 등반에서 골랐다. 새 등반으로 넘어가도 남긴다.
     priv fresh: bool
-    pub tab: app.ui.Tab
     pub open: bool
     pub fix: Option<Fix>
     pub notice: Option<str>
@@ -104,11 +103,10 @@ pub fn State.new(move store: guide.store.Store, move supply: app.supply.Supply) 
         rolled: [],
         rolls: 0,
         fresh: false,
-        tab: .Now,
         open: false,
         fix: .None,
         notice: .None,
-        page: .Guides,
+        page: .Now,
         looking: .None,
         reading: false,
         zoom: .None,
@@ -154,12 +152,11 @@ pub fn State.view(s: State) -> app.panel.View from { s } {
         fits: s.fits.view_of(),
         kind: s.kind(),
         tips: match s.tips {
-            .Some(t) => Option<view app.marks.Tips>.Some(t),
-            .None => Option<view app.marks.Tips>.None,
+            .Some(t) => Option<view brief.Tips>.Some(t),
+            .None => Option<view brief.Tips>.None,
         },
         packs: s.packs.view_of(),
         picked: if s.screen is .Some(now) { now.picked.view_of() } else { s.packs.view_of()[0..0] },
-        tab: s.tab,
         open: s.open,
         fix: match s.fix {
             .Some(f) => Option<view Fix>.Some(f),
@@ -605,10 +602,10 @@ pub fn State.refresh(mut s: State) {
     s.tips = tips
 }
 
-priv fn advise(s: State) -> Option<app.marks.Tips> {
+priv fn advise(s: State) -> Option<brief.Tips> {
     let left = refreshes_left(s)
     if s.screen is .Some(now) {
-        if s.advisor() is .Some(a) { return .Some(app.marks.Tips.read(now, a, left, s.shelf)) }
+        if s.advisor() is .Some(a) { return .Some(brief.Tips.read(now, a, left, s.shelf)) }
     }
     .None
 }
@@ -663,7 +660,6 @@ pub fn State.act(mut s: State, act: app.ui.Act, now: str) -> Option<app.ui.Act> 
             s.progress.by_hand = true
             s.fresh = s.progress.floor == 0
             s.open = false
-            s.tab = .Now
         }
         .Look(g) => {
             s.looking = .Some(g)
@@ -684,7 +680,6 @@ pub fn State.act(mut s: State, act: app.ui.Act, now: str) -> Option<app.ui.Act> 
         }
         .FloorUp => { s.progress.floor = if s.progress.floor < 15 { s.progress.floor + 1 } else { 15 } }
         .Toggle(g) => { s.progress.toggle(g) }
-        .Tab(t) => { s.tab = t }
         .Fold => {
             s.open = !s.open
             s.fix = .None
@@ -713,7 +708,7 @@ pub fn State.act(mut s: State, act: app.ui.Act, now: str) -> Option<app.ui.Act> 
         }
         .ResetPlace => {
             s.change_settings { mut k => k.moved = (0.0, 0.0) }
-            s.say("안내 띠 자리 되돌림")
+            s.say("작은 단추 자리 되돌림")
         }
         _ => return .Some(act)
     }
@@ -923,6 +918,6 @@ pub fn with(what: vision.screen.What, n: u16) -> vision.screen.What {
 }
 
 pub fn what_name(data: guide.data.Data, what: vision.screen.What) -> str {
-    let (name, _) = app.marks.name(data, what)
+    let (name, _) = brief.name(data, what)
     name
 }

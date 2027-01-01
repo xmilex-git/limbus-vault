@@ -53,8 +53,6 @@ pub enum News {
     Seen {
         screen: vision.screen.Screen
         area: vision.frame.Area
-        /// 아는 화면이면 읽은 그림도 준다. 추천에 두른 유리 고리에 비친다.
-        back: Option<vision.frame.Frame>
     }
     /// 읽었던 화면이 사라졌다. 표시를 바로 치운다.
     Gone
@@ -535,7 +533,6 @@ fn look(
     }
     if !due { return }
 
-    let back: Option<vision.frame.Frame> = .None
     let screen = vision.screen.Screen.empty()
     if kind == .Some(vision.screen.Kind.Other) && w.gone.is_some() {
         // 제목이 하나도 없다. 글자를 읽을 것도 없다.
@@ -548,7 +545,6 @@ fn look(
         if frame.is_none() { frame = w.picture(area) }
         let .Some(whole) = move frame else { return }
         screen = eyes.see(mut seer, mut whole)
-        if screen.kind != vision.screen.Kind.Other { back = .Some(whole) }
     }
     w.read_at = now()
     settled = still || restless || w.gone.is_none()
@@ -587,7 +583,7 @@ fn look(
     w.confirm = false
     w.drawn = mirrored
     w.seen = .Some(Seen { thumb, screen: screen.clone(), settled })
-    send(out, main, .Eye(.Seen { screen, area: w.border.inside(area), back }))
+    send(out, main, .Eye(.Seen { screen, area: w.border.inside(area) }))
 }
 
 /// 읽은 결과는 그대로 두고 지금 모습만 새로 적는다.

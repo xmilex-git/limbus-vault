@@ -1,6 +1,6 @@
 /// 메피스토펠레스. 창 네 개를 띄우고 메시지를 나른다. 무엇을 보여 줄지는 `state`가 정한다.
 ///
-/// 보이지 않는 창(단축키·트레이) / 표시 창(클릭 통과) / 안내 띠(눌리지만 게임의 초점을 안 뺏음) /
+/// 보이지 않는 창(단축키·트레이) / 표시 창(클릭 통과) / 작은 단추(눌리지만 게임의 초점을 안 뺏음) /
 /// 본 창(점마다 투명도가 있는 창, 닫으면 설정에 따라 앱도 끝남).
 ///
 /// 스레드는 셋이다. 이 스레드가 창을 맡고, 하나는 게임 화면을 보고, 하나는 인터넷에서 데이터를 받는다.
@@ -8,7 +8,7 @@ namespace mephistopheles
 
 pub fn main() {
     provide {
-        std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, app.shell.Procs,
+        std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, app.shell.Procs,
         std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.tasks.PoolTasks,
     } {
         try {
@@ -27,7 +27,7 @@ fn complain(why: str) needs { std.Unsafe, win.sys.Win, win.com.Com } {
 }
 
 fn begin() needs {
-    std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.hoops.Rows, app.shell.Procs,
+    std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, app.shell.Procs,
     std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks,
 } fails { win.com.Failed, app.supply.Broken } {
     let options = app.shell.Options.read()

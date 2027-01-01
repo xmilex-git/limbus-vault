@@ -1,63 +1,38 @@
 namespace app.marks
 
-priv fn tip_at(look: Look, area: vision.frame.Area) -> app.marks.Tip {
-    app.marks.Tip { area, look, name: "", why: "" }
+priv fn tips_of(kind: vision.screen.Kind, looks: [brief.Look], area: vision.frame.Area) -> brief.Tips {
+    let list: Vec<brief.Tip> = []
+    for look in looks { list.push(brief.Tip { area, look, name: "", why: "" }) }
+    brief.Tips { kind, list, say: .None, goals: [], recipes: [], banned: [], pack: .None, skill: .None, seek: .None }
 }
 
-// 상점 아랫줄 설명은 화면 아래에 붙은 수감자 얼굴(기준 222 높이)에 안 닿는다.
-test "shop tags stay above the sinners" {
-    let sizes: Vec<(i32, i32)> = [(2560, 1440), (2560, 1369), (3440, 1440), (3440, 1370), (2560, 1080)]
-    for (w, h) in sizes {
-        let s = scale(w)
-        let layout = vision.layout.Layout.new(w.to_u32(), h.to_u32())
-        let game = win.paint.Rect.new(0.0, 0.0, w.to_f32() / s, h.to_f32() / s)
-        let slots = vision.layout.shop()
-        let item = rect(layout.area(slots[slots.len() - 1].frame), s)
-        let .Some(below) = band(.Shop, .Usual, item, game, HEIGHT) else { fail std.NotFound {} }
-        assert below.bottom() * s < h.to_f32() - 222.0 * layout.scale
+// 상관없는 것에는 아무것도 안 붙인다.
+test "every opinion gets one grade" {
+    let looks: [brief.Look; 5] = [.Pick { tier: .S, best: true }, .Press, .Avoid, .Plain, .Doubt]
+    let .Some(p) = plan(tips_of(.Shop, looks, vision.frame.Area.new(1000, 400, 168, 148)), (2560, 1369)) else { fail std.NotFound {} }
+    assert p.count() == 4
+    let none: [brief.Look; 1] = [.Plain]
+    assert plan(tips_of(.Shop, none, vision.frame.Area.new(1000, 400, 168, 148)), (2560, 1369)) is .None
+}
+
+// 폴드 접은 화면, S26 Ultra, 폴드 펼친 화면, 보통 모니터.
+test "grades stay inside every window" {
+    let sizes: Vec<(i32, i32)> = [(2520, 1080), (3120, 1440), (2184, 1968), (2560, 1440), (3440, 1440)]
+    let kinds: Vec<vision.screen.Kind> = [.Cards, .Packs, .Event, .Shop, .SkillSwap]
+    let looks: [brief.Look; 1] = [.Pick { tier: .S, best: true }]
+    for size in sizes {
+        let layout = vision.layout.Layout.new(size.0.to_u32(), size.1.to_u32())
+        for kind in kinds {
+            let .Some(p) = plan(tips_of(kind, looks, layout.area(vision.layout.cards(true)[0].frame)), size) else { fail std.NotFound {} }
+            assert p.area.x >= 0 && p.area.y >= 0
+            assert p.area.x + p.area.width <= size.0 && p.area.y + p.area.height <= size.1
+        }
     }
 }
 
-// 추천마다 고리를 두르고, 고리는 카드가 커도 가늘다.
-test "every pick wears a ring that fits" {
-    let card = vision.frame.Area.new(1000, 200, 490, 800)
-    let gift = vision.frame.Area.new(300, 300, 130, 130)
-    let small = vision.frame.Area.new(300, 600, 60, 60)
-    let tips = app.marks.Tips {
-        kind: .Shop,
-        list: [
-            tip_at(.Pick { tier: .S, best: true }, card),
-            tip_at(.Pick { tier: .B, best: false }, small),
-            tip_at(.Press, gift),
-            tip_at(.Avoid, card),
-            tip_at(.Plain, card),
-            tip_at(.Extra, card),
-            tip_at(.Doubt, card),
-        ],
-        say: .None,
-        goals: [],
-        recipes: [],
-        banned: [],
-        pack: .None,
-        skill: .None,
-        seek: .None,
-        shade: [],
-    }
-    let game: (i32, i32) = (2560, 1369)
-    let rings = hoops(tips, game)
-    assert rings.len() == 3
-    assert rings[0].tube > rings[1].tube
-    for h in rings { assert h.tube <= 5.0 * scale(2560) }
-    // 바깥 선까지 표시 창 안에 든다.
-    let .Some(p) = plan(tips, game) else { fail std.NotFound {} }
-    for h in rings {
-        assert p.area.x <= h.area.x + 4 && p.area.y <= h.area.y + 4
-    }
-}
-
-test "a long reason needs more rows" {
-    assert rows("", 200.0) == 1
-    assert rows("짧은 글", 200.0) == 1
-    assert rows("가나다라마바사아자차카타파하가나다라마바사", 200.0) == 2
-    assert rows("하나\n둘\n셋\n넷", 200.0) == 3
+test "a banned fusion is listed by name" {
+    let tips = tips_of(.Fuse, [], vision.frame.Area.new(0, 0, 1, 1))
+    assert plan(tips, (2560, 1440)) is .None
+    tips.banned.push(1)
+    assert plan(tips, (2560, 1440)) is .Some(_)
 }

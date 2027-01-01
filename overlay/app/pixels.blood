@@ -1,0 +1,8 @@
+/// 그림판 메모리와 점을 주고받는다. 본 창의 유리에 쓴다.
+namespace app.pixels
+
+/// 그림판의 메모리와 줄 단위로 주고받는다.
+pub shareable extern service Rows {
+    fn read(@ptr mut to: [u32], from: Option<win.sys.Raw>, bytes: u64) = "RtlMoveMemory"
+    fn write(to: Option<win.sys.Raw>, @ptr from: [u32], bytes: u64) = "RtlMoveMemory"
+}
