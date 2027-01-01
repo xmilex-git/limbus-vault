@@ -514,8 +514,16 @@ test "the middle deck rejects burn gifts it cannot use" {
         let good = gift_ids(data, ["꿈을 꾸는 전기양", "일점타격논리회로", "잔불"])
         for id in good { assert a.gift(id).is_some() && !avoided(a.gift(id)) }
         // 재료가 하나만 모자라도 합성하지 말라고 한다.
-        let _ = progress.has(gift(data, "융해된 파라핀"))
-        assert advisor(data, at, progress).banned().contains(gift(data, "요리 비법 전서"))
+        for id in gift_ids(data, ["진혼", "훔쳐온 불꽃", "제식 복장 - 리우 협회", "요리 비법 전서"]) {
+            let bag = fresh(5)
+            let recipe = data.gift(id).recipe
+            assert recipe.len() >= 2
+            assert !advisor(data, at, bag).banned().contains(id)
+            for i in 1..recipe.len() { let _ = bag.has(recipe[i]) }
+            assert advisor(data, at, bag).banned().contains(id)
+            let _ = bag.has(recipe[0])
+            assert advisor(data, at, bag).banned().contains(id)
+        }
     }
 }
 
