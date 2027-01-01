@@ -31,6 +31,7 @@ jobs:
         with:
           working-directory: overlay/blood
       - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - run: blood pkg fetch
       - run: blood test --frozen sqlite guide packer
       # 없는 공식명, 빈 조합식, 깨진 링크가 있으면 여기서 멈추고 앱은 이전 묶음을 계속 쓴다.
       - run: blood run --frozen packer.main
