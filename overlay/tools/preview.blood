@@ -230,12 +230,12 @@ priv fn draw_marks(
     needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, std.sys.Fs }
     fails { win.com.Failed, std.sys.IoError }
 {
-    let planned = app.marks.plan(tips, size)
+    let planned = brief.plan.plan(tips, size)
     let .Some(plan) = planned else { return brush }
     let canvas = win.gdi.Canvas.new(plan.area.width, plan.area.height)?
-    brush.begin(canvas, plan.scale())?
+    brush.begin(canvas, plan.scale)?
     let ui = app.ui.Ui.new(move brush, supply.source, .None)
-    plan.paint(mut ui, supply.data)
+    app.marks.paint(plan, mut ui, supply.data)
     let app.ui.Drawn { pen, .. } = app.ui.Ui.finish(move ui)
     pen.end()?
 
@@ -267,7 +267,7 @@ priv fn draw_panel(
 )
     needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } fails { win.com.Failed }
 {
-    let s = app.marks.scale(game.0)
+    let s = brief.plan.scale(game.0)
     let tiny = win.gdi.Canvas.new(1, 1)?
     let (measured, room) = paint_panel(move brush, source, shown, tiny, s, .None)?
     win.gdi.Canvas.close(move tiny)

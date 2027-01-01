@@ -1,0 +1,577 @@
+/// 등반 하나를 따라가는 규칙. 읽은 화면으로 층, 가진 기프트, 덱을 알아낸다. 창도 파일도 몰라서
+/// PC와 폰이 같이 쓴다.
+namespace brief.climb
+
+/// 편성에서 이만큼은 읽혀야 믿는다.
+priv const ENOUGH: u64 = 5
+/// 별의 가호가 다 있을 때의 테마팩 새로고침 횟수.
+priv const REFRESHES: u8 = 5
+
+pub struct Climb {
+    pub progress: guide.progress.Progress
+    /// 마지막으로 읽은 화면.
+    pub screen: Option<vision.screen.Screen>
+    /// 바로 앞의 다른 화면. 합성에서 얻은 것인지 가린다.
+    priv before: vision.screen.Kind
+    /// 상점에서 마지막으로 본 스킬 교체가 누구 것인지. 교체 화면에서 이름을 못 읽으면 쓴다.
+    pub offered: Vec<u8>
+    /// 그중 방금 누른 것.
+    priv asked: Option<u8>
+    /// 상점에서 마지막으로 본, 안 산 기프트. 키워드 새로고침 창에서는 가려진다.
+    priv shelf: Vec<u16>
+    /// 고를 때 본 팩마다의 클리어 보너스.
+    pub bonuses: Vec<(u16, Vec<u16>)>
+    /// 이상한 층을 한 번 봤다. 또 보이면 믿는다.
+    priv odd: Option<u8>
+    pub tips: Option<brief.Tips>
+    pub fits: Vec<guide.advise.Fit>
+    pub packs: Vec<u16>
+    /// 시작 키워드가 주는 기프트와 관측에서 고른 기프트. 다음 화면으로 넘어가면 얻은 것이 된다.
+    /// 획득 창은 하나씩 빨리 넘겨서 놓칠 때가 많다.
+    priv starting: Vec<u16>
+    priv observed: Vec<u16>
+    /// 마지막으로 본 팩들과, 이 층에서 팩이 바뀐 횟수. 새로고침 횟수가 안 읽힐 때 쓴다.
+    priv rolled: Vec<u16>
+    priv rolls: u8
+    /// 공략을 이번 등반에서 골랐다. 새 등반으로 넘어가도 남긴다.
+    priv fresh: bool
+    /// 새 등반으로 넘어갔다. 알린 쪽에서 끈다.
+    pub restarted: bool
+}
+
+/// 저장해 둔 진행에서 잇는다. 없으면 빈 글을 준다.
+pub fn Climb.new(data: guide.data.Data, saved: str) -> Climb {
+    let progress = guide.progress.Progress.from_text(saved, data)
+    let fits = guide.advise.suggest(data, progress.lineup)
+    let s = Climb {
+        progress: progress,
+        screen: .None,
+        before: .Other,
+        offered: [],
+        asked: .None,
+        shelf: [],
+        bonuses: [],
+        odd: .None,
+        tips: .None,
+        fits: fits,
+        packs: [],
+        starting: [],
+        observed: [],
+        rolled: [],
+        rolls: 0,
+        fresh: false,
+        restarted: false,
+    }
+    recognise(mut s, data)
+    s
+}
+
+pub fn Climb.kind(s: Climb) -> vision.screen.Kind {
+    if s.screen is .Some(now) { now.kind } else { vision.screen.Kind.Other }
+}
+
+pub fn Climb.advisor(s: Climb, data: guide.data.Data) -> Option<guide.advise.Advisor> from { s, data } {
+    let .Some(n) = s.progress.guide else { return .None }
+    if n >= data.guides.len() { return .None }
+    .Some(guide.advise.Advisor { data: data, guide: data.guides[n], progress: s.progress })
+}
+
+/// 덱을 직접 골랐다.
+pub fn Climb.choose(mut s: Climb, data: guide.data.Data, g: u64) {
+    if s.progress.guide != .Some(g) { follow(mut s, data, .Some(g)) }
+    s.progress.by_hand = true
+    s.fresh = s.progress.floor == 0
+}
+
+/// 직접 새 등반을 시작했다.
+pub fn Climb.begin(mut s: Climb, data: guide.data.Data) {
+    s.fresh = false
+    start_over(mut s, data)
+}
+
+/// 게임이 꺼졌다.
+pub fn Climb.rest(mut s: Climb) {
+    s.screen = .None
+    s.tips = .None
+    s.odd = .None
+    s.packs.clear()
+}
+
+/// 데이터가 바뀌었다. 번호가 달라질 수 있어 이름으로 옮긴다.
+pub fn Climb.carry(mut s: Climb, old: guide.data.Data, data: guide.data.Data) {
+    let text = s.progress.to_text(old)
+    s.progress = guide.progress.Progress.from_text(text, data)
+    s.fits = guide.advise.suggest(data, s.progress.lineup)
+    recognise(mut s, data)
+    // 화면에서 읽은 번호도 옛 데이터의 것이다. 곧 다시 읽는다.
+    s.rest()
+}
+
+/// 옛 등반을 비운다. 지난 등반은 남기지 않는다. 이번에 새로 고른 공략만 이어서 쓴다.
+pub fn start_over(mut s: Climb, data: guide.data.Data) {
+    let chosen = s.progress.guide
+    let plan = s.progress.plan
+    s.progress.restart()
+    if s.fresh {
+        s.progress.guide = chosen
+        s.progress.plan = plan
+        s.progress.by_hand = true
+    }
+    recognise(mut s, data)
+    s.starting.clear()
+    s.observed.clear()
+    s.rolled.clear()
+    s.rolls = 0
+    s.bonuses.clear()
+    s.restarted = true
+}
+
+/// 편성과 제일 많이 겹치는 덱을 고른다. 사용자가 직접 골랐으면 그대로 두고, 이미 오르는 중이면
+/// 고른 것이 없을 때만 한다.
+pub fn recognise(mut s: Climb, data: guide.data.Data) {
+    if s.progress.by_hand || s.progress.lineup.is_empty() { return }
+    if s.progress.guide.is_some() && s.progress.floor > 0 { return }
+    let best: Option<u64> = .None
+    if s.fits.len() > 0 && s.fits[0].is_deck() { best = .Some(s.fits[0].guide) }
+    if best != s.progress.guide { follow(mut s, data, best) }
+}
+
+pub fn follow(mut s: Climb, data: guide.data.Data, chosen: Option<u64>) {
+    let plan: Option<u8> = .None
+    if chosen is .Some(g) {
+        if !data.guides[g].plans.is_empty() { plan = .Some(0) }
+    }
+    s.progress.guide = chosen
+    s.progress.fuse_all = .None
+    s.progress.plan = plan
+}
+
+/// 화면을 읽었다. 믿기 어려운 층이라 한 번 더 봐야 하면 참을 돌려준다.
+pub fn Climb.seen(mut s: Climb, data: guide.data.Data, move screen: vision.screen.Screen) -> bool {
+    let kind = screen.kind
+    if kind is .Shop {
+        if !screen.swaps.is_empty() {
+            s.offered.clear()
+            for w in screen.swaps { s.offered.push(w.0) }
+        }
+        s.shelf.clear()
+        for i in screen.items {
+            if i.what is .Gift(g) {
+                if i.sure && !screen.picked.contains(g) { s.shelf.push(g) }
+            }
+        }
+    }
+    if kind is .Map {
+        for i in 0..screen.items.len() {
+            let read = pack_of(screen.items[i].what)
+            if read is .Some(id) {
+                let pack = chosen(s, data, id)
+                if pack != id {
+                    let what = with(screen.items[i].what, pack)
+                    screen.items[i].what = what
+                }
+                // 흐린 글씨라 조금 틀리게 읽혀도, 방금 고르는 화면에 있던 팩이면 맞다.
+                if was_offered(s, data, pack) { screen.items[i].sure = true }
+            }
+        }
+    }
+    let skills = screen.skills
+    if skills is .Some(k) {
+        let who = k.0
+        if who.is_none() { who = s.asked }
+        if who.is_none() { who = vision.screen.nearest_sinner(screen.swap_title, s.offered) }
+        screen.skills = .Some((who, k.1))
+    }
+    let start = s.progress.clone()
+    let old_kind = s.kind()
+    if kind != old_kind {
+        if old_kind != vision.screen.Kind.Other { s.before = old_kind }
+    }
+    let floor = screen.floor
+    // 등반을 시작하는 화면이 나왔는데 이미 몇 층에 있다고 알고 있으면 새 등반이다.
+    if (kind is .StartKeyword | .Observe) && s.progress.floor > 0 { floor = .Some(0) }
+    if (kind is .Formation) && screen.entry && s.progress.started() { floor = .Some(0) }
+    // 지도의 길 선이 "1층" 앞을 지나가면 "11층"으로 읽힌다. 팩이 그대로면 층도 그대로다.
+    if (kind is .Map) && stays(s, data, screen) { floor = .Some(s.progress.floor) }
+    let deduced: Option<(u8, u16)> = if floor.is_none() { deduce(s, data, screen) } else { .None }
+    if deduced is .Some(d) { floor = .Some(d.0) }
+    let again = false
+    if floor is .Some(f) {
+        // 다음 층으로 가면 아까 층이 어디였는지 알 길이 없어진다.
+        if f > s.progress.floor { settle(mut s, data) }
+        if f == 0 || s.progress.is_odd(f) || deduced.is_some() {
+            let twice = s.odd == .Some(f)
+            s.odd = .None
+            if twice {
+                let back = f == 1 && began_in(s, data, screen)
+                if f == 0 || (f == 1 && s.progress.floor > 1 && !back) { start_over(mut s, data) }
+                if back {
+                    s.progress.back_to(f)
+                } else if f > 0 {
+                    s.progress.jump(f)
+                }
+                if deduced is .Some(d) { entered(mut s, data, d.1) }
+            } else {
+                s.odd = .Some(f)
+                again = true
+            }
+        } else {
+            s.odd = .None
+            s.progress.at_floor(f)
+        }
+    }
+    if s.progress.floor > 0 { s.fresh = false }
+    learn(mut s, data, screen, again)
+    // 합성 재료로 써 버리기 전에 적어 둔다. 보유 목록은 언제 얻은 것인지 몰라서 뺀다.
+    if (kind is .Acquired | .Shop) && s.progress.owned.len() > start.owned.len() { settle(mut s, data) }
+    s.screen = .Some(screen)
+    s.refresh(data)
+    again
+}
+
+/// 화면에 나온 것을 진행에 더한다.
+priv fn learn(mut s: Climb, data: guide.data.Data, screen: vision.screen.Screen, doubtful: bool) {
+    s.packs.clear()
+    let got: Vec<u16> = []
+    match screen.kind {
+        .Other | .Formation => {}
+        .StartKeyword => { s.starting = screen.picked.clone() }
+        .Observe => {
+            s.observed = screen.picked.clone()
+            got = std.mem.take(mut s.starting)
+        }
+        _ => {
+            got = std.mem.take(mut s.starting)
+            let more = std.mem.take(mut s.observed)
+            got.append_move(move more)
+        }
+    }
+    for g in got { let _ = s.progress.has(g) }
+
+    let elsewhere = (screen.kind is .GiftList) && screen.tab != .Some(vision.screen.GiftTab.Owned)
+    match screen.kind {
+        .Formation => see_lineup(mut s, data, screen)
+        .Map => {
+            if !doubtful && s.progress.floor > 0 {
+                for id in sure_packs(screen) { entered(mut s, data, id) }
+            }
+        }
+        .Packs => {
+            for i in screen.items {
+                if !i.sure { continue }
+                if i.what is .Pack { id, bonus } {
+                    s.packs.push(id)
+                    s.bonuses.retain { b => b.0 != id }
+                    s.bonuses.push((id, bonus.clone()))
+                }
+            }
+            roll(mut s, data)
+            s.progress.offered = s.packs.clone()
+        }
+        // 클리어 보상이나 등장 가능 탭에 보이는 것은 가진 것이 아니다.
+        .GiftList if elsewhere => {
+            let all = sure_gifts(screen)
+            if !all.is_empty() && all.len() == screen.items.len() && screen.tab == .Some(vision.screen.GiftTab.Reward) {
+                s.progress.bonus = all
+            }
+        }
+        .Acquired | .GiftList | .Fuse | .Upgrade | .Sell => gain(mut s, data, screen)
+        .Shop => {
+            for g in screen.picked {
+                // 사자마자 합성에 썼을 수 있다.
+                if !is_used(data, s.progress.owned, g) { let _ = s.progress.has(g) }
+            }
+        }
+        .SkillSwap => {
+            if screen.skills is .Some(k) {
+                if k.0 is .Some(sinner) {
+                    if k.1 is .Some(counts) { s.progress.has_skills(sinner, counts) }
+                }
+            }
+        }
+        _ => {}
+    }
+    correct(mut s, data, screen)
+}
+
+priv fn see_lineup(mut s: Climb, data: guide.data.Data, screen: vision.screen.Screen) {
+    // 가려져서 흐리게 읽힌 이름이라도 아까 본 인격 그대로면 빼지 않는다.
+    let lineup: Vec<u16> = []
+    for item in screen.items {
+        if item.what is .Identity(i) {
+            if item.sure || s.progress.lineup.contains(i) { lineup.push(i) }
+        }
+    }
+    if lineup.len() >= ENOUGH && lineup != s.progress.lineup {
+        s.progress.lineup = lineup
+        s.fits = guide.advise.suggest(data, s.progress.lineup)
+    }
+    recognise(mut s, data)
+}
+
+/// 가진 것이 보이는 화면. 새로 보이는 것은 얻은 것이다.
+priv fn gain(mut s: Climb, data: guide.data.Data, screen: vision.screen.Screen) {
+    let got = screen.kind is .Acquired
+    let seen = sure_gifts(screen)
+    for g in seen {
+        // 합성창을 못 봤어도, 상점에서 안 파는 것이 재료를 다 가졌을 때 생겼으면 합성한 것이다.
+        // 목록에서 처음 본 것도 그렇다.
+        let missed = !s.progress.owned.contains(g)
+            && (!got || s.before == vision.screen.Kind.Shop)
+            && is_made(data, s.progress.owned, g)
+        let fused = (got && s.before == vision.screen.Kind.Fuse) || missed
+        let _ = s.progress.gained(data, g, fused)
+    }
+    // 같은 목록에 재료도 보이면 남아 있는 것이다.
+    for g in seen { let _ = s.progress.has(g) }
+}
+
+/// 상점에서 안 파는데 재료를 다 가졌는지.
+priv fn is_made(data: guide.data.Data, owned: [u16], g: u16) -> bool {
+    let made = data.gift(g)
+    if made.sold || made.recipe.is_empty() { return false }
+    for r in made.recipe {
+        if !holds(owned, r) { return false }
+    }
+    true
+}
+
+/// 가진 것 중에 `g`로 만든 것이 있는지.
+priv fn is_used(data: guide.data.Data, owned: [u16], g: u16) -> bool {
+    for o in owned {
+        if holds(data.gift(o).recipe, g) { return true }
+    }
+    false
+}
+
+priv fn holds(list: [u16], one: u16) -> bool {
+    for x in list {
+        if x == one { return true }
+    }
+    false
+}
+
+/// 게임이 가졌다, 안 가졌다고 보여 주는 대로 바로잡는다.
+priv fn correct(mut s: Climb, data: guide.data.Data, screen: vision.screen.Screen) {
+    // 막 얻은 뒤에 아까의 카드가 잠깐 다시 보이면 꼬리표가 옛것이다.
+    let old = (screen.kind is .Cards) && s.before == vision.screen.Kind.Acquired
+    // 테마팩 화면이 어둡게 나타나는 동안에는 꼬리표가 있어도 안 보인다. 그때는 층이나 팩 이름도 흐리다.
+    let blurred = screen.floor.is_none()
+    for i in screen.items {
+        if !i.sure { blurred = true }
+    }
+    let stale = old || ((screen.kind is .Packs) && blurred)
+    for m in screen.marked {
+        let gift = m.0
+        if m.1 {
+            let _ = s.progress.has(gift)
+        } else if !stale {
+            s.progress.owned.retain { g => g != gift }
+        }
+    }
+    if screen.limited is .Some(limited) { drop_gone(mut s.progress.owned, data, limited) }
+}
+
+/// 테마팩 한정인데 게임의 목록에 없는 것을 뺀다.
+priv fn drop_gone(mut owned: Vec<u16>, data: guide.data.Data, limited: [u16]) {
+    owned.retain { g =>
+        // 합성으로 만드는 것은 어느 구획에 들어가는지 몰라서 그대로 둔다.
+        data.gift(g).packs.is_empty() || !data.gift(g).recipe.is_empty() || holds(limited, g)
+    }
+}
+
+/// 지도에 적힌 팩이 이 층에서 들어간 팩이거나, 이 층에서 고를 수 있던 팩인지.
+priv fn stays(s: Climb, data: guide.data.Data, screen: vision.screen.Screen) -> bool {
+    if s.progress.floor == 0 { return false }
+    // 고르는 화면에서 층을 못 읽었으면 그 팩들은 다음 층의 것일 수 있다. 지도가 다음 층이라고 하면 그 말을 믿는다.
+    let next = if screen.floor is .Some(f) { !s.progress.is_odd(f) } else { false }
+    for id in mapped(screen) {
+        if was_in(s.progress, s.progress.floor, id) { return true }
+        if !next && s.progress.offered.contains(id) { return true }
+    }
+    false
+}
+
+/// 지도에 적힌 팩이 1층에서 들어간 그 팩인지. 그러면 새 등반이 아니라 층을 잘못 알고 있던 것이다.
+priv fn began_in(s: Climb, data: guide.data.Data, screen: vision.screen.Screen) -> bool {
+    for id in mapped(screen) {
+        if was_in(s.progress, 1, id) { return true }
+    }
+    false
+}
+
+priv fn was_in(p: guide.progress.Progress, floor: u8, pack: u16) -> bool {
+    for v in p.visited {
+        if v.0 == floor && v.1 == pack { return true }
+    }
+    false
+}
+
+/// 층 번호를 못 읽었을 때, 지금 있는 테마팩으로 짐작한 층과 그 팩.
+/// 지도에는 팩 이름이 적혀 있고, 상점에는 그 팩에서만 나오는 기프트가 있다.
+priv fn deduce(s: Climb, data: guide.data.Data, screen: vision.screen.Screen) -> Option<(u8, u16)> {
+    let now = s.progress.floor
+    if now == 0 { return .None }
+    let signs: Vec<u16> = []
+    if screen.kind is .Map { signs = sure_packs(screen) }
+    if screen.kind is .Shop {
+        for g in sure_gifts(screen) {
+            let packs: [u16] = data.gift(g).packs
+            if packs.len() == 1 { signs.push(packs[0]) }
+        }
+    }
+    // 지금 팩의 것이 하나라도 있으면 아직 그 층이다.
+    if signs.is_empty() { return .None }
+    let first = signs[0]
+    for id in signs {
+        if id != first { return .None }
+    }
+    let known = false
+    for v in s.progress.visited {
+        if v.1 == first { return .None }
+        if v.0 == now { known = true }
+    }
+    let floor: u8 = if known { now.saturating_add(1) } else { now }
+    if data.pack(first).comes(floor) { .Some((floor, first)) } else { .None }
+}
+
+/// 고르는 화면에 있던 팩인지.
+priv fn was_offered(s: Climb, data: guide.data.Data, pack: u16) -> bool {
+    for b in s.bonuses {
+        if b.0 == pack { return true }
+    }
+    false
+}
+
+/// 지도에서는 이름 뒤의 「BokGak」을 놓칠 수 있다. 고르는 화면에 그 짝만 있었으면 그것이다.
+pub fn chosen(s: Climb, data: guide.data.Data, pack: u16) -> u16 {
+    if data.bokgak(pack) is .Some(long) {
+        if was_offered(s, data, long) && !was_offered(s, data, pack) { return long }
+    }
+    pack
+}
+
+/// 지금 층의 팩을 알았다. 고를 때 본 클리어 보너스도 같이 적는다.
+priv fn entered(mut s: Climb, data: guide.data.Data, pack: u16) {
+    s.progress.picked(pack)
+    for i in 0..s.bonuses.len() {
+        if s.bonuses[i].0 == pack {
+            s.progress.bonus = s.bonuses[i].1.clone()
+            return
+        }
+    }
+}
+
+/// 이 층에 들어가는 것을 못 봤으면 얻은 기프트로 알아낸 팩을 적는다.
+priv fn settle(mut s: Climb, data: guide.data.Data) {
+    for v in s.progress.visited {
+        if v.0 == s.progress.floor { return }
+    }
+    let pack: Option<u16> = if s.advisor(data) is .Some(a) { a.traced() } else { .None }
+    if pack is .Some(id) { entered(mut s, data, id) }
+}
+
+/// 같은 층에서 팩이 여럿 바뀌었으면 새로고침한 것이다.
+priv fn roll(mut s: Climb, data: guide.data.Data) {
+    // 하나쯤은 잘못 읽어서 달라진 것일 수 있다.
+    if s.packs.len() < 3 { return }
+    let kept: u64 = 0
+    for p in s.packs {
+        if s.rolled.contains(p) { kept += 1 }
+    }
+    if !s.rolled.is_empty() && kept + 1 < s.packs.len() { s.rolls = s.rolls.saturating_add(1) }
+    s.rolled = s.packs.clone()
+}
+
+/// 남은 테마팩 새로고침. 화면에서 못 읽었으면 센 것으로 다 썼는지만 안다.
+pub fn refreshes_left(s: Climb, data: guide.data.Data) -> Option<u8> {
+    if s.screen is .Some(now) {
+        if now.refresh is .Some(r) { return .Some(r.0) }
+    }
+    if s.rolls >= REFRESHES { .Some(0) } else { .None }
+}
+
+/// 진행이나 공략이 바뀌었으니 의견을 다시 낸다.
+pub fn Climb.refresh(mut s: Climb, data: guide.data.Data) {
+    let tips = advise(s, data)
+    s.tips = tips
+}
+
+priv fn advise(s: Climb, data: guide.data.Data) -> Option<brief.Tips> {
+    let left = refreshes_left(s, data)
+    if s.screen is .Some(now) {
+        if s.advisor(data) is .Some(a) { return .Some(brief.Tips.read(now, a, left, s.shelf)) }
+    }
+    .None
+}
+
+/// 게임 화면의 `(x, y)`를 눌렀다. 누르면 다른 창이 뜨는 추천이면 참. 표시를 바로 치워도 된다.
+pub fn Climb.pressed(mut s: Climb, data: guide.data.Data, x: i32, y: i32) -> bool {
+    let shop = s.kind() is .Shop
+    if shop {
+        let asked: Option<u8> = .None
+        if s.screen is .Some(now) {
+            for w in now.swaps {
+                if asked.is_none() && hits(w.1, shop, x, y) { asked = .Some(w.0) }
+            }
+        }
+        s.asked = asked
+    }
+    if s.screen.is_none() { return false }
+    if s.tips is .Some(tips) {
+        for t in tips.list {
+            let leaves = shop || (t.look is .Press)
+            if leaves && !(t.look is .Plain) && hits(t.area, shop, x, y) { return true }
+        }
+    }
+    false
+}
+
+/// 진열대는 그림 아래의 값과 이름판을 눌러도 된다.
+priv fn hits(a: vision.frame.Area, shop: bool, x: i32, y: i32) -> bool {
+    let wide: i32 = if shop { a.width / 3 } else { 0 }
+    let tall: i32 = if shop { a.height * 2 / 3 } else { 0 }
+    x >= a.x - wide && x < a.x + a.width + wide && y >= a.y && y < a.y + a.height + tall
+}
+
+priv fn pack_of(what: vision.screen.What) -> Option<u16> {
+    if what is .Pack { id, .. } { .Some(id) } else { .None }
+}
+
+/// 확실히 읽은 팩.
+priv fn sure_packs(screen: vision.screen.Screen) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for i in screen.items {
+        if i.what is .Pack { id, .. } {
+            if i.sure { out.push(id) }
+        }
+    }
+    out
+}
+
+/// 확실히 읽은 기프트.
+priv fn sure_gifts(screen: vision.screen.Screen) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for i in screen.items {
+        if i.what is .Gift(g) {
+            if i.sure { out.push(g) }
+        }
+    }
+    out
+}
+
+/// 지도에서 확실히 읽은 팩.
+priv fn mapped(screen: vision.screen.Screen) -> Vec<u16> {
+    if screen.kind is .Map { sure_packs(screen) } else { [] }
+}
+
+/// 종류는 그대로 두고 번호만 바꾼다.
+pub fn with(what: vision.screen.What, n: u16) -> vision.screen.What {
+    match what {
+        .Gift(_) => vision.screen.What.Gift(n)
+        .Identity(_) => vision.screen.What.Identity(n)
+        .Pack { bonus, .. } => vision.screen.What.Pack { id: n, bonus: bonus.clone() }
+        .Keyword(_) => vision.screen.What.Keyword(n.to_u8())
+        .Choice { event, .. } => vision.screen.What.Choice { event: event, choice: n }
+    }
+}

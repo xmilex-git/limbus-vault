@@ -1,9 +1,7 @@
-/// 게임 위에 띄우는 표시. 등급만 그린다. 까닭과 설명은 본 창의 「지금 화면」이 보여 준다.
+/// 게임 위에 띄우는 표시를 그린다. 등급만 있다. 까닭과 설명은 본 창의 「지금 화면」이 보여 준다.
 namespace app.marks
 
-priv const MINT: win.paint.Color = app.ui.MINT
 priv const RED: win.paint.Color = app.ui.RED
-priv const TIER_S: win.paint.Color = app.ui.TIER_S
 priv const INK: win.paint.Color = app.ui.INK
 priv const TEXT: win.paint.Color = app.ui.TEXT
 
@@ -11,184 +9,36 @@ priv const SOLID: win.paint.Color = win.paint.Color { rgb: 0x12_1923, alpha: 1.0
 priv const DENSE: win.paint.Color = win.paint.Color { rgb: 0x12_1923, alpha: 0.92 }
 
 /// 등급의 색.
-pub fn tint(look: brief.Look) -> win.paint.Color {
-    match look {
-        .Pick { tier: .S, .. } | .Press => TIER_S
-        .Pick { tier: .A, .. } => app.ui.TIER_A
-        .Pick { tier: .B, .. } => app.ui.TIER_B
-        .Extra | .Plain => app.ui.GREY
+pub fn tint(look: brief.Look) -> win.paint.Color { colour(brief.plan.ink(look)) }
+
+priv fn colour(ink: brief.plan.Ink) -> win.paint.Color {
+    match ink {
+        .S => app.ui.TIER_S
+        .A => app.ui.TIER_A
+        .B => app.ui.TIER_B
+        .Grey => app.ui.GREY
         .Avoid => RED
         .Doubt => app.ui.YELLOW
+        .Good => app.ui.MINT
     }
 }
 
-/// 창 너비에 맞춘 표시 크기.
-pub fn scale(width: i32) -> f32 {
-    std.f32.clamp(width.to_f32() / 2300.0, 0.85, 2.0)
-}
+priv fn at(r: brief.plan.Rect) -> win.paint.Rect { win.paint.Rect.new(r.x, r.y, r.w, r.h) }
 
-/// 카드와 팩처럼 큰 칸, 단추와 진열대처럼 작은 칸의 등급 크기.
-priv const LARGE: f32 = 60.0
-priv const SMALL: f32 = 34.0
-/// 합성 목록 한 줄의 높이.
-priv const ROW: f32 = 34.0
-priv const FUSE_WIDTH: f32 = 230.0
-/// 표시 둘레의 여유.
-priv const ROOM: f32 = 6.0
-
-/// 배율 `s`로 나눈 좌표의 사각형.
-priv fn rect(a: vision.frame.Area, s: f32) -> win.paint.Rect {
-    win.paint.Rect.new(a.x.to_f32() / s, a.y.to_f32() / s, a.width.to_f32() / s, a.height.to_f32() / s)
-}
-
-/// 등급 하나의 자리. 화면마다 글씨와 그림을 안 가리는 곳에 둔다.
-priv fn spot(kind: vision.screen.Kind, tip: brief.Tip, game: win.paint.Rect, s: f32) -> win.paint.Rect {
-    let r = rect(tip.area, s)
-    let middle = r.x + r.w / 2.0
-    let d: f32 = SMALL
-    let x = r.right() - SMALL + 6.0
-    let y = r.y - 6.0
-    if !(tip.look is .Press) {
-        match kind {
-            // 카드 위의 빈자리. 좁으면 카드 위쪽에 걸친다.
-            .Cards => {
-                d = LARGE
-                x = middle - d / 2.0
-                y = r.y - d - 8.0
-            }
-            // 오른쪽 위에는 돋보기가 있다.
-            .Packs | .PackObserve => {
-                d = LARGE.min(r.w * 0.3)
-                x = r.x + 8.0
-                y = r.y + 8.0
-            }
-            // 선택지 글 아래 오른쪽 끝.
-            .Event => {
-                d = 42.0
-                x = r.right() - d - 10.0
-                y = r.y + r.h * 0.765
-            }
-            // 두 스킬 사이의 화살표 자리.
-            .SkillSwap => {
-                d = LARGE
-                x = middle - d / 2.0
-                y = r.y + r.h * 0.51 - d / 2.0
-            }
-            .StartKeyword | .Keyword => {
-                x = r.right() - d - 10.0
-                y = r.y + 10.0
-            }
-            _ => {}
-        }
-    }
-    let right = (game.w - d - 2.0).max(2.0)
-    let bottom = (game.h - d - 2.0).max(2.0)
-    win.paint.Rect.new(std.f32.clamp(x, 2.0, right), std.f32.clamp(y, 2.0, bottom), d, d)
-}
-
-/// 등급 칸에 들어갈 글과 색. 합성 재료에는 조합 번호가 들어간다.
-priv struct Badge {
-    at: win.paint.Rect
-    letter: str
-    color: win.paint.Color
-}
-
-/// 합성창 왼쪽의 한 줄: 번호나 ✕, 그리고 이름.
-priv struct Line {
-    gift: u16
-    letter: str
-    color: win.paint.Color
-}
-
-/// 표시를 다 담는 창의 자리와 배율.
-pub struct Plan {
-    /// 게임 창 안에서의 자리 (픽셀).
-    pub area: vision.frame.Area
-    priv s: f32
-    priv badges: Vec<Badge>
-    priv lines: Vec<Line>
-    priv list: win.paint.Rect
-}
-
-/// 둘을 다 담는 네모.
-priv fn cover(whole: Option<win.paint.Rect>, b: win.paint.Rect) -> win.paint.Rect {
-    let .Some(a) = whole else { return b }
-    let x = a.x.min(b.x)
-    let y = a.y.min(b.y)
-    win.paint.Rect.new(x, y, a.right().max(b.right()) - x, a.bottom().max(b.bottom()) - y)
-}
-
-/// 지금 되는 조합을 번호 순서로, 그 아래에 만들면 안 되는 것을.
-priv fn fuse_lines(tips: brief.Tips) -> Vec<Line> {
-    let out: Vec<Line> = []
-    for r in tips.recipes {
-        if !r.ready() { continue }
-        let .Some(n) = r.number else { continue }
-        out.push(Line { gift: r.gift, letter: "$n", color: if r.local { TIER_S } else { MINT } })
-    }
-    for g in tips.banned { out.push(Line { gift: g, letter: "✕", color: RED }) }
-    out
-}
-
-/// 무엇을 어디에 그릴지 정한다. 그릴 것이 없으면 `None`.
-pub fn plan(tips: brief.Tips, game: (i32, i32)) -> Option<Plan> {
-    let s = scale(game.0)
-    let whole = win.paint.Rect.new(0.0, 0.0, game.0.to_f32() / s, game.1.to_f32() / s)
-    let layout = vision.layout.Layout.new(game.0.to_u32(), game.1.to_u32())
-    let badges: Vec<Badge> = []
-    let bounds: Option<win.paint.Rect> = .None
-    for t in tips.list {
-        if t.look is .Plain { continue }
-        let at = spot(tips.kind, t, whole, s)
-        let letter: str = t.look.letter()
-        let color = tint(t.look)
-        let turn: Option<(u64, bool)> = if t.gift is .Some(g) { tips.number(g) } else { .None }
-        if turn is .Some(n) {
-            letter = "${n.0}"
-            color = if n.1 { TIER_S } else { MINT }
-        }
-        badges.push(Badge { at, letter, color })
-        bounds = .Some(cover(bounds, at.inset(- ROOM)))
-    }
-    let lines = fuse_lines(tips)
-    let list = win.paint.Rect.new(0.0, 0.0, 0.0, 0.0)
-    if !lines.is_empty() {
-        let r = rect(layout.area(vision.layout.FUSE_SPARE), s)
-        // 가로로 긴 창에서는 위쪽 단추가 화면 높이를 따라간다.
-        let top: f32 = if layout.top < 0.0 { 0.185 } else { 0.118 }
-        let y = r.y.max(whole.h * top)
-        let most = ((whole.h - y - 20.0) / ROW).max(1.0).to_u64()
-        lines.truncate(most)
-        list = win.paint.Rect.new(r.x.max(6.0), y, FUSE_WIDTH, lines.len().to_f32() * ROW + 12.0)
-        bounds = .Some(cover(bounds, list.inset(- ROOM)))
-    }
-    let .Some(b) = bounds else { return .None }
-    let x = std.num.clamp((b.x * s).to_i32(), 0, game.0 - 1)
-    let y = std.num.clamp((b.y * s).to_i32(), 0, game.1 - 1)
-    let right = std.num.clamp((b.right() * s).ceil().to_i32(), x + 1, game.0)
-    let bottom = std.num.clamp((b.bottom() * s).ceil().to_i32(), y + 1, game.1)
-    .Some(Plan { area: vision.frame.Area.new(x, y, right - x, bottom - y), s, badges, lines, list })
-}
-
-pub fn Plan.scale(p: Plan) -> f32 { p.s }
-
-/// 그릴 등급의 수.
-pub fn Plan.count(p: Plan) -> u64 { p.badges.len() }
-
-pub fn Plan.paint(p: Plan, mut ui: app.ui.Ui, data: guide.data.Data) needs { std.Unsafe, win.sys.Win, win.com.Com } {
-    let dx = 0.0 - p.area.x.to_f32() / p.s
-    let dy = 0.0 - p.area.y.to_f32() / p.s
-    for b in p.badges { grade(mut ui, b.at.moved(dx, dy), b.letter, b.color) }
+pub fn paint(p: brief.plan.Plan, mut ui: app.ui.Ui, data: guide.data.Data) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let dx = 0.0 - p.area.x.to_f32() / p.scale
+    let dy = 0.0 - p.area.y.to_f32() / p.scale
+    for b in p.badges { grade(mut ui, at(b.at).moved(dx, dy), b.letter, colour(b.color)) }
     if p.lines.is_empty() { return }
-    let plate = p.list.moved(dx, dy)
+    let plate = at(p.list).moved(dx, dy)
     ui.pen.fill(plate, 12.0, .Flat(DENSE))
     let left = win.paint.Rect.new(plate.x + 8.0, plate.y + 6.0, plate.w - 16.0, plate.h)
     for l in p.lines {
-        let row = left.cut_top(ROW)
+        let row = left.cut_top(brief.plan.ROW)
         let side = row.cut_left(24.0)
-        grade(mut ui, win.paint.Rect.new(side.x, row.y + 4.0, 22.0, 22.0), l.letter, l.color)
+        grade(mut ui, win.paint.Rect.new(side.x, row.y + 4.0, 22.0, 22.0), l.letter, colour(l.color))
         let _ = row.cut_left(8.0)
-        ui.text(row, data.gift(l.gift).name, app.ui.STRONG, if l.letter == "✕" { RED } else { TEXT })
+        ui.text(row, data.gift(l.gift).name, app.ui.STRONG, if l.color is .Avoid { RED } else { TEXT })
     }
 }
 

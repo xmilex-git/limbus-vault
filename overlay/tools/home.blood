@@ -88,15 +88,15 @@ priv fn set_up(mut s: app.state.State, page: str, article: u64)
     for i in 0..wants {
         if i % 3 == 0 { owned.push(s.data().guides[DECK].wants[i].gift) }
     }
-    s.progress.lineup = lineup
-    let fits = guide.advise.suggest(s.data(), s.progress.lineup)
-    s.fits = fits
+    s.run.progress.lineup = lineup
+    let fits = guide.advise.suggest(s.data(), s.run.progress.lineup)
+    s.run.fits = fits
     let _ = s.act(app.ui.Act.Choose(DECK), "")
     for _ in 0u64..4 {
         let _ = s.act(app.ui.Act.FloorUp, "")
     }
-    s.progress.visited = [(1, 2), (2, 9), (3, 14)]
-    s.progress.owned = owned
+    s.run.progress.visited = [(1, 2), (2, 9), (3, 14)]
+    s.run.progress.owned = owned
     s.page = if page == "지금" { app.ui.Page.Now } else if page == "등반" { app.ui.Page.Run } else if page == "설정" { app.ui.Page.Settings } else { app.ui.Page.Guides }
     if page == "상세" { s.looking = .Some(DECK) }
     if page == "글" {

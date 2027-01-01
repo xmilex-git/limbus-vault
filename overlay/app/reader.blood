@@ -175,7 +175,7 @@ pub fn Reader.paint(mut r: Reader, mut ui: app.ui.Ui, s: app.state.State, mut ar
 }
 
 priv fn explain(mut ui: app.ui.Ui, s: app.state.State, which: u64, gift: u16, at: win.paint.Rect, room: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
-    let advisor = guide.advise.Advisor { data: s.data(), guide: s.data().guides[which], progress: s.progress }
+    let advisor = guide.advise.Advisor { data: s.data(), guide: s.data().guides[which], progress: s.run.progress }
     app.card.float_gift(mut ui, s.data(), .Some(advisor), gift, at, room)
 }
 

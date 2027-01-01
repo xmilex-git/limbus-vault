@@ -1,4 +1,4 @@
-namespace app.marks
+namespace brief.plan
 
 priv fn tips_of(kind: vision.screen.Kind, looks: [brief.Look], area: vision.frame.Area) -> brief.Tips {
     let list: Vec<brief.Tip> = []

@@ -132,9 +132,9 @@ priv fn read_page(mut ui: app.ui.Ui, s: app.state.State, g: u64, mut area: win.p
 
 /// 마우스를 올린 기프트의 설명.
 priv fn float_gift(mut ui: app.ui.Ui, s: app.state.State, gift: u16, at: win.paint.Rect, pane: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
-    let which: Option<u64> = if s.looking.is_some() { s.looking } else { s.progress.guide }
+    let which: Option<u64> = if s.looking.is_some() { s.looking } else { s.run.progress.guide }
     if which is .Some(g) {
-        let advisor = guide.advise.Advisor { data: s.data(), guide: s.data().guides[g], progress: s.progress }
+        let advisor = guide.advise.Advisor { data: s.data(), guide: s.data().guides[g], progress: s.run.progress }
         app.card.float_gift(mut ui, s.data(), .Some(advisor), gift, at, pane)
     } else {
         app.card.float_gift(mut ui, s.data(), .None, gift, at, pane)
@@ -184,9 +184,9 @@ priv fn sidebar(mut ui: app.ui.Ui, s: app.state.State, area: win.paint.Rect) nee
 }
 
 priv fn seeing(s: app.state.State) -> str {
-    if s.screen.is_none() { return "읽는 중" }
+    if s.run.screen.is_none() { return "읽는 중" }
     if s.kind() is .Other { return "도울 것이 없는 화면" }
-    "${app.panel.floor_label(s.progress)} · ${s.kind().label()}"
+    "${app.panel.floor_label(s.run.progress)} · ${s.kind().label()}"
 }
 
 priv fn page_button(mut ui: app.ui.Ui, s: app.state.State, mut inner: win.paint.Rect, page: app.ui.Page, symbol: str, label: str) needs { std.Unsafe, win.sys.Win, win.com.Com } {
@@ -280,7 +280,7 @@ priv fn header(mut ui: app.ui.Ui, s: app.state.State, room: win.paint.Rect) need
             ui.round(win.paint.Rect.new(back.x - 4.0, back.y + 15.0, 32.0, 32.0), app.ui.sign.BACK, .Page(.Guides))
             let use_it = area.cut_right(116.0)
             let r = win.paint.Rect.new(use_it.x, use_it.y + 14.0, use_it.w, 34.0)
-            if s.progress.guide == .Some(g) {
+            if s.run.progress.guide == .Some(g) {
                 ui.pen.fill(r, 17.0, .Flat(app.ui.MINT.fade(0.14)))
                 ui.pen.text(r, "사용 중", app.ui.STRONG, .Centre, app.ui.MINT)
             } else {
@@ -326,7 +326,7 @@ priv fn card(mut ui: app.ui.Ui, mut area: win.paint.Rect, h: f32) -> win.paint.R
 }
 
 priv fn guides_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
-    let known = !s.progress.lineup.is_empty()
+    let known = !s.run.progress.lineup.is_empty()
     let hint = if known {
         "게임에서 읽은 편성과 잘 맞는 순서. 맨 앞 덱을 자동 선택하고, 직접 고르면 그것을 씀."
     } else {
@@ -336,7 +336,7 @@ priv fn guides_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.R
     skip(mut area, 12.0)
     let order: Vec<(u64, Option<guide.advise.Fit>)> = []
     if known {
-        for f in s.fits { order.push((f.guide, .Some(f))) }
+        for f in s.run.fits { order.push((f.guide, .Some(f))) }
     }
     for g in 0..s.data().guides.len() {
         if !order.any({ o => o.0 == g }) { order.push((g, .None)) }
@@ -358,7 +358,7 @@ priv fn guides_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.R
 priv fn guide_card(mut ui: app.ui.Ui, s: app.state.State, r: win.paint.Rect, id: u64, fit: Option<guide.advise.Fit>) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let g: view guide.data.Guide = s.data().guides[id]
     let over = ui.touch(r, .Look(id))
-    let chosen = s.progress.guide == .Some(id)
+    let chosen = s.run.progress.guide == .Some(id)
     if over { hover(mut ui, r, 18.0) } else { ui.pen.fill(r, 18.0, .Flat(app.ui.WHITE.fade(SHEET))) }
     if chosen {
         ui.pen.fill(r, 18.0, .Flat(app.ui.MINT.fade(0.08)))
@@ -377,12 +377,12 @@ priv fn guide_card(mut ui: app.ui.Ui, s: app.state.State, r: win.paint.Rect, id:
     let w = ui.pen.measure(g.deck, app.ui.HEAD, 400.0).0.min(title.w - 62.0)
     ui.text(win.paint.Rect.new(title.x, title.y, w, title.h), g.deck, app.ui.HEAD, app.ui.TEXT)
     if chosen {
-        let how = if s.progress.by_hand { "사용 중" } else { "자동 선택" }
+        let how = if s.run.progress.by_hand { "사용 중" } else { "자동 선택" }
         let _ = ui.pill(title.x + w + 8.0, title.y + 13.0, how, app.ui.MINT)
     }
     let under: str = g.level.clone()
     if fit is .Some(f) {
-        let text = app.panel.fit_text(mut ui, s.data(), s.progress, f, inner.w - 50.0)
+        let text = app.panel.fit_text(mut ui, s.data(), s.run.progress, f, inner.w - 50.0)
         under.push(" · ")
         under.push(text)
     }
@@ -400,7 +400,7 @@ priv fn guide_card(mut ui: app.ui.Ui, s: app.state.State, r: win.paint.Rect, id:
 
 priv fn guide_page(mut ui: app.ui.Ui, s: app.state.State, id: u64, mut area: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     let g: view guide.data.Guide = s.data().guides[id]
-    let advisor = guide.advise.Advisor { data: s.data(), guide: g, progress: s.progress }
+    let advisor = guide.advise.Advisor { data: s.data(), guide: g, progress: s.run.progress }
     let x = area.x
     let y = area.cut_top(30.0).y
     x += ui.chip(x, y, g.level, app.ui.MINT) + 6.0
@@ -512,7 +512,7 @@ priv fn members(mut ui: app.ui.Ui, s: app.state.State, g: guide.data.Guide, mut 
 priv fn member(mut ui: app.ui.Ui, s: app.state.State, m: guide.data.Member, r: win.paint.Rect) needs { std.Unsafe, win.sys.Win, win.com.Com } {
     let id: view guide.data.Identity = s.data().identities[m.identity]
     sheet(mut ui, r, 12.0)
-    if s.progress.lineup.contains(m.identity) {
+    if s.run.progress.lineup.contains(m.identity) {
         ui.pen.stroke(r.inset(0.5), 12.0, 1.0, .Flat(app.ui.MINT.fade(0.55)))
     }
     let x = r.x + 12.0
@@ -604,12 +604,12 @@ priv fn run_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect
     let r = card(mut ui, mut area, 84.0)
     let fresh = r.cut_right(104.0)
     ui.button(win.paint.Rect.new(fresh.x, r.y + 25.0, fresh.w, 34.0), "새 등반", .NewRun, .Quiet)
-    if s.progress.guide is .Some(g) {
+    if s.run.progress.guide is .Some(g) {
         let read = r.cut_right(100.0)
         ui.button(win.paint.Rect.new(read.x, r.y + 25.0, 92.0, 34.0), "공략 글", .Read(g), .Quiet)
     }
     ui.round(win.paint.Rect.new(r.x, r.y + 27.0, 30.0, 30.0), app.ui.sign.MINUS, .FloorDown)
-    ui.pen.text(win.paint.Rect.new(r.x + 34.0, r.y, 74.0, r.h), app.panel.floor_label(s.progress), BIG, .Centre, app.ui.MINT)
+    ui.pen.text(win.paint.Rect.new(r.x + 34.0, r.y, 74.0, r.h), app.panel.floor_label(s.run.progress), BIG, .Centre, app.ui.MINT)
     ui.round(win.paint.Rect.new(r.x + 112.0, r.y + 27.0, 30.0, 30.0), app.ui.sign.PLUS, .FloorUp)
     let x = r.x + 164.0
     let w = r.right() - x - 12.0
@@ -623,16 +623,16 @@ priv fn run_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect
         if !must.contains(want.gift) { rest.push(want.gift) }
     }
     let others: Vec<u16> = []
-    for g in s.progress.owned {
+    for g in s.run.progress.owned {
         if !must.contains(g) && !rest.contains(g) { others.push(g) }
     }
-    let line = "필수 ${have(s.progress, must)}/${must.len()} · 얻은 기프트 ${s.progress.owned.len()}개"
+    let line = "필수 ${have(s.run.progress, must)}/${must.len()} · 얻은 기프트 ${s.run.progress.owned.len()}개"
     ui.text(win.paint.Rect.new(x, r.y + 43.0, w, 18.0), line, app.ui.SMALL, app.ui.DIM)
 
     if a.guide.plans.len() > 1 {
         section(mut ui, mut area, "관측 세트")
         let row = area.cut_top(34.0)
-        let now: u64 = if s.progress.plan is .Some(p) { p.to_u64() } else { 0 }
+        let now: u64 = if s.run.progress.plan is .Some(p) { p.to_u64() } else { 0 }
         for i in 0..a.guide.plans.len() {
             let name: view str = a.guide.plans[i].name
             let wide = ui.pen.measure(name, app.ui.STRONG, 400.0).0 + 36.0
@@ -642,10 +642,10 @@ priv fn run_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint.Rect
         }
         skip(mut area, 6.0)
     }
-    if !s.progress.visited.is_empty() {
+    if !s.run.progress.visited.is_empty() {
         section(mut ui, mut area, "지나온 팩")
         let row = area.cut_top(26.0)
-        for v in s.progress.visited {
+        for v in s.run.progress.visited {
             let label = "${v.0}층 ${s.data().pack(v.1).name}"
             let wide = ui.pen.measure(label, app.ui.TINY, 400.0).0 + 22.0
             if row.w < wide { row = area.cut_top(26.0) }

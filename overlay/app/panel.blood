@@ -531,7 +531,7 @@ priv fn mend(mut ui: app.ui.Ui, v: View, fix: app.state.Fix, mut area: win.paint
         head(mut ui, mut area, "${app.state.what_name(v.data, item.what)} → 맞는 것 선택")
         for i in 0..std.num.min(fix.options.len(), 12) {
             let n = fix.options[i]
-            mend_row(mut ui, mut area, v.data, app.state.with(item.what, n), .Answer(n))
+            mend_row(mut ui, mut area, v.data, brief.climb.with(item.what, n), .Answer(n))
         }
         last = "여기 없음"
     } else {

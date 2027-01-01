@@ -494,7 +494,7 @@ fn App.hear(mut a: App, move news: app.eye.News) needs { std.Unsafe, win.sys.Win
             a.gone = true
         }
         .Picture(picture) => {
-            let ready = a.state.screen.is_some()
+            let ready = a.state.run.screen.is_some()
             if move picture is .Some(frame) {
                 if ready {
                     a.state.start_fix(move frame)
@@ -649,17 +649,17 @@ fn App.draw(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sql
 fn App.draw_marks(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     let shown = !a.hidden && a.game.is_some() && !a.gone && a.state.settings.marks
     let game = (a.area.width, a.area.height)
-    let plan: Option<app.marks.Plan> = .None
+    let plan: Option<brief.plan.Plan> = .None
     if shown {
-        if a.state.tips is .Some(t) { plan = app.marks.plan(t, game) }
+        if a.state.run.tips is .Some(t) { plan = brief.plan.plan(t, game) }
     }
     let drawn = false
     if plan is .Some(p) {
         if a.take_painter() is .Some(pen) {
             if (try win.gdi.Canvas.new(p.area.width, p.area.height)) is .Ok(canvas) {
-                let _ = try pen.begin(canvas, p.scale())
+                let _ = try pen.begin(canvas, p.scale)
                 let ui = app.ui.Ui.new(move pen, a.state.supply.source, .None)
-                p.paint(mut ui, a.state.supply.data)
+                app.marks.paint(p, mut ui, a.state.supply.data)
                 let left = app.ui.Ui.finish(move ui)
                 pen = left.pen
                 let ended = try pen.end()
@@ -700,7 +700,7 @@ fn App.panel_on(mut a: App, mut pen: win.paint.Painter, canvas: win.gdi.Canvas, 
 
 fn App.paint_band(mut a: App, mut pen: win.paint.Painter) -> bool needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     let game = (a.area.width, a.area.height)
-    let s = app.marks.scale(game.0)
+    let s = brief.plan.scale(game.0)
     // 크기를 알아야 그릴 자리를 잡는다. 먼저 한 점짜리에 그려 재 본다.
     let .Ok(dot) = try win.gdi.Canvas.new(1, 1) else { return false }
     let first = a.panel_on(mut pen, dot, s, .None)
