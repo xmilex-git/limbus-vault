@@ -649,17 +649,26 @@ fn App.draw(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sql
 fn App.draw_marks(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {
     let shown = !a.hidden && a.game.is_some() && !a.gone && a.state.settings.marks
     let game = (a.area.width, a.area.height)
-    let plan: Option<brief.plan.Plan> = .None
+    let sheet: Option<app.board.Sheet> = .None
     if shown {
-        if a.state.run.tips is .Some(t) { plan = brief.plan.plan(t, game) }
+        if a.state.run.tips is .Some(t) {
+            if a.state.run.advisor(a.state.supply.data) is .Some(advisor) {
+                let screen = match a.state.run.screen {
+                    .Some(now) => Option<view vision.screen.Screen>.Some(now),
+                    .None => Option<view vision.screen.Screen>.None,
+                }
+                sheet = app.board.sheet(advisor, t, screen, a.state.run.shelf, game, a.unfolded())
+            }
+        }
     }
     let drawn = false
-    if plan is .Some(p) {
+    if sheet is .Some(whole) {
+        let p = whole.plan
         if a.take_painter() is .Some(pen) {
             if (try win.gdi.Canvas.new(p.area.width, p.area.height)) is .Ok(canvas) {
                 let _ = try pen.begin(canvas, p.scale)
                 let ui = app.ui.Ui.new(move pen, a.state.supply.source, .None)
-                app.marks.paint(p, mut ui, a.state.supply.data)
+                whole.paint(mut ui, a.state.supply.data)
                 let left = app.ui.Ui.finish(move ui)
                 pen = left.pen
                 let ended = try pen.end()
@@ -671,6 +680,17 @@ fn App.draw_marks(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqli
         }
     }
     a.show(a.windows.marks, drawn)
+}
+
+/// 펼친 작은 판의 왼쪽 아래 (점). 접혀 있거나 고치는 중이면 `None`.
+fn App.unfolded(a: App) -> Option<(f32, f32)> {
+    if !a.state.open || a.state.fix.is_some() { return .None }
+    let s = brief.plan.scale(a.area.width)
+    let size = ((app.panel.OPEN * s).ceil().to_i32(), (app.panel.TALL * s).ceil().to_i32())
+    let at = a.state.view().place((a.area.width, a.area.height), size)
+    let wide = a.area.width.to_f32()
+    let moved = a.state.settings.moved
+    .Some(((at.0.to_f32() + moved.0 * wide) / s, (at.1.to_f32() + moved.1 * wide) / s + app.panel.TALL))
 }
 
 fn App.draw_band(mut a: App) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, Procs, std.sys.Fs } {

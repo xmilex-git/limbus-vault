@@ -175,7 +175,7 @@ pub fn marks(raw: u64, width: u32, height: u32, mut out: [u8]) -> i32 {
 
 /// 현황판. 글 설명 없이 이름과 그림 번호만 준다.
 ///
-///     K 화면                         map, shop, fuse, other. 아무 화면도 아니면 none
+///     K 화면                         map, shop, fuse, keyword, other. 아무 화면도 아니면 none
 ///     H 글                           제목
 ///     I 이름표 그림…                 그림 한 줄. 그림은 `번호,상태`이고 상태는 0 먹을 것, 1 먹은 것, 2 꼭 먹을 것
 ///     C 차례 결과 재료…              조합 하나. 지금 안 되면 차례가 비어 있다
@@ -212,7 +212,7 @@ priv fn put(text: str, mut out: [u8]) -> i32 {
     bytes.len().to_i32()
 }
 
-priv fn colour(ink: brief.plan.Ink) -> u32 {
+pub fn colour(ink: brief.plan.Ink) -> u32 {
     match ink {
         .S => 0
         .A => 1
@@ -240,56 +240,13 @@ priv fn drawn(p: Phone, width: u32, height: u32) -> str {
     out
 }
 
-/// 이벤트 선택지마다 고르면 얻는 것과, 판정이면 누가 제일 잘 이기는지. 선택지 글 아래의 빈자리에 둔다.
+/// 이벤트 선택지의 설명.
 priv fn notes(p: Phone, mut out: str) {
     let .Some(s) = p.run.screen else { return }
     let .Some(a) = p.run.advisor(p.data) else { return }
-    if !(s.kind is .Event) { return }
-    let team = a.team(s.sanity)
-    for item in s.items {
-        if !item.sure { continue }
-        if item.what is .Choice { event, choice } {
-            let c = p.data.events[event].choices[choice]
-            let case = guide.odds.Case.read(p.data, team, c)
-            let have = !c.gifts.is_empty()
-            for g in c.gifts {
-                if !p.run.progress.owned.contains(g) { have = false }
-            }
-            let win = case.win.clone()
-            if have { win.push(" (보유 중)") }
-            let r = item.area
-            let x = r.x + r.width / 50
-            let y = r.y + r.height * 765 / 1000
-            // 오른쪽 끝은 등급 자리다.
-            let width = r.width * 89 / 100
-            let height = if c.check is .Some(_) { r.height / 2 } else { r.height * 3 / 10 }
-            out.push("N\t$x\t$y\t$width\t$height\t${colour(shade(case.safety))}\t${case.safety.name()}\t$win\t${verdict(p.data, case, c)}\n")
-        }
-    }
-}
-
-/// 수감자 이름과 확률, 지면 어떻게 되는지. 판정이 없으면 비어 있다.
-priv fn verdict(data: guide.data.Data, case: guide.odds.Case, c: guide.data.Choice) -> str {
-    if c.check is .None { return "" }
-    let out = "확률 모름"
-    let certain = false
-    if case.odds is .Some(o) {
-        certain = o.low == 100
-        let n = data.identities[o.who.to_u64()].sinner.to_u64()
-        out = if o.high == 0 { "이길 사람 없음" } else { "${guide.data.SINNERS[n]} $o" }
-    }
-    if case.lose is .Some(lose) {
-        if !certain { out.push(if lose == case.win { " · 져도 같음" } else { " · 지면 $lose" }) }
-    }
-    out
-}
-
-priv fn shade(s: guide.odds.Safety) -> brief.plan.Ink {
-    match s {
-        .Safe | .Likely => .Good
-        .Fight => .Grey
-        .Care | .Loss => .Doubt
-        .Danger => .Avoid
+    for n in brief.board.notes(a, s) {
+        let r = n.area
+        out.push("N\t${r.x}\t${r.y}\t${r.width}\t${r.height}\t${colour(n.ink)}\t${n.safety}\t${n.win}\t${n.verdict}\n")
     }
 }
 

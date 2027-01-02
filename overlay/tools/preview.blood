@@ -77,7 +77,13 @@ priv fn run(out: std.os.Fd, args: [str])
     let size = (picture.width.to_i32(), picture.height.to_i32())
     let pen = win.paint.Painter.new()?
     if tips is .Some(t) {
-        pen = draw_marks(move pen, supply, t, size, seconds, mut picture, out)?
+        if progress.guide is .Some(at) {
+            let advisor = guide.advise.Advisor { data: supply.data, guide: supply.data.guides[at], progress: progress }
+            let under: Option<(f32, f32)> = if word(args, 6).is_empty() { .None } else { .Some((300.0, 130.0)) }
+            if app.board.sheet(advisor, t, .Some(screen), shelf, size, under) is .Some(sheet) {
+                pen = draw_marks(move pen, supply, sheet, mut picture)?
+            }
+        }
     }
 
     let tab = word(args, 6)
@@ -222,20 +228,18 @@ priv fn blend(mut under: vision.frame.Frame, over: vision.frame.Frame, x: i32, y
     }
 }
 
-/// 등급을 얹는다. 펜은 다시 쓰게 돌려준다.
+/// 등급과 현황판을 얹는다. 펜은 다시 쓰게 돌려준다.
 priv fn draw_marks(
-    move brush: win.paint.Painter, supply: app.supply.Supply, tips: brief.Tips, size: (i32, i32), seconds: f32,
-    mut picture: vision.frame.Frame, out: std.os.Fd,
+    move brush: win.paint.Painter, supply: app.supply.Supply, sheet: app.board.Sheet, mut picture: vision.frame.Frame,
 ) -> win.paint.Painter
     needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, app.pixels.Rows, std.sys.Fs }
     fails { win.com.Failed, std.sys.IoError }
 {
-    let planned = brief.plan.plan(tips, size)
-    let .Some(plan) = planned else { return brush }
+    let plan = sheet.plan
     let canvas = win.gdi.Canvas.new(plan.area.width, plan.area.height)?
     brush.begin(canvas, plan.scale)?
     let ui = app.ui.Ui.new(move brush, supply.source, .None)
-    app.marks.paint(plan, mut ui, supply.data)
+    sheet.paint(mut ui, supply.data)
     let app.ui.Drawn { pen, .. } = app.ui.Ui.finish(move ui)
     pen.end()?
 

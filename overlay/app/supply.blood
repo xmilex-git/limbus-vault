@@ -21,7 +21,7 @@ priv const TITLES: str = "titles.bin"
 priv const LOGO: str = "logo.png"
 /// 어느 앱 버전이 어떤 데이터를 받았는지. 앱이 바뀌면 앱에 든 것이 더 새것일 수 있다.
 priv const STAMP: str = "받은 데이터"
-pub const VERSION: str = "0.2.1"
+pub const VERSION: str = "0.2.2"
 pub const RELEASES: str = "https://github.com/xmilex-git/limbus-vault/releases"
 
 priv const MAGIC: [u8; 8] = b"MEPHPACK"

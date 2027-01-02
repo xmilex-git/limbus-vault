@@ -18,7 +18,7 @@ pub struct Climb {
     /// 그중 방금 누른 것.
     priv asked: Option<u8>
     /// 상점에서 마지막으로 본, 안 산 기프트. 키워드 새로고침 창에서는 가려진다.
-    priv shelf: Vec<u16>
+    pub shelf: Vec<u16>
     /// 고를 때 본 팩마다의 클리어 보너스.
     pub bonuses: Vec<(u16, Vec<u16>)>
     /// 이상한 층을 한 번 봤다. 또 보이면 믿는다.

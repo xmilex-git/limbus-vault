@@ -6,12 +6,12 @@ priv const INK: win.paint.Color = app.ui.INK
 priv const TEXT: win.paint.Color = app.ui.TEXT
 
 priv const SOLID: win.paint.Color = win.paint.Color { rgb: 0x12_1923, alpha: 1.0 }
-priv const DENSE: win.paint.Color = win.paint.Color { rgb: 0x12_1923, alpha: 0.92 }
+pub const DENSE: win.paint.Color = win.paint.Color { rgb: 0x12_1923, alpha: 0.92 }
 
 /// 등급의 색.
 pub fn tint(look: brief.Look) -> win.paint.Color { colour(brief.plan.ink(look)) }
 
-priv fn colour(ink: brief.plan.Ink) -> win.paint.Color {
+pub fn colour(ink: brief.plan.Ink) -> win.paint.Color {
     match ink {
         .S => app.ui.TIER_S
         .A => app.ui.TIER_A

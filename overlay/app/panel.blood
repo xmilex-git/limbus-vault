@@ -22,7 +22,9 @@ priv const SYMBOL: win.paint.Font = app.ui.SYMBOL
 
 /// 접었을 때의 한 변.
 priv const BUTTON: f32 = 44.0
-priv const OPEN: f32 = 300.0
+pub const OPEN: f32 = 300.0
+/// 펼친 판의 높이.
+pub const TALL: f32 = 92.0
 priv const PAD: f32 = 12.0
 
 /// 패널이 보여 줄 것.

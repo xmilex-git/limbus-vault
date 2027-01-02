@@ -28,7 +28,14 @@ test "eaten and missing gifts of the pack share a row" {
         let local = text.split("\n")[2].clone()
         assert local.contains("\t$eaten,1") && local.contains("\t$left,2")
         assert text.contains("I\t클리어\t$reward,")
-        assert text.contains("H\t조합\n") && text.contains("H\t키워드\n") && text.contains("H\t3층 갈 팩\n")
+        assert text.contains("H\t조합\n") && text.contains("H\t3층 갈 팩\n")
+        // 키워드는 새로고침 창에만 있다.
+        assert !text.contains("찾을 것")
+        let shop = vision.screen.Screen.empty()
+        shop.kind = .Keyword
+        shop.size = (2400, 1080)
+        let _ = run.seen(data, shop)
+        assert write(data, run).starts_with("K\tkeyword\nH\t찾을 것\nI\t")
         // 화면이 사라지면 판도 치운다.
         run.leave()
         assert write(data, run) == "K\tnone\n"

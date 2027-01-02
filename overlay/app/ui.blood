@@ -287,6 +287,11 @@ pub fn Ui.rim(mut ui: Ui, area: win.paint.Rect, radius: f32) needs { std.Unsafe,
 
 /// 기프트 그림. `faded`면 흐리게.
 pub fn Ui.gift(mut ui: Ui, area: win.paint.Rect, id: u16, faded: bool) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
+    ui.picture(area, id, if faded { 0.35 } else { 1.0 })
+}
+
+/// 기프트 그림을 그 짙기로.
+pub fn Ui.picture(mut ui: Ui, area: win.paint.Rect, id: u16, opacity: f32) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
     ui.pen.fill(area, area.h * 0.2, .Flat(win.paint.Color { rgb: 0x05_070B, alpha: 0.75 }))
     let key = id.to_u32()
     if !ui.pen.has_picture(key) {
@@ -294,7 +299,7 @@ pub fn Ui.gift(mut ui: Ui, area: win.paint.Rect, id: u16, faded: bool) needs { s
         let frame: Option<vision.frame.Frame> = try { .Some(win.image.unpack(bytes)?) } catch { _ => .None }
         if frame is .Some(f) { ui.pen.keep_picture(key, f) }
     }
-    ui.pen.picture(key, area.inset(1.0), if faded { 0.35 } else { 1.0 })
+    ui.pen.picture(key, area.inset(1.0), opacity)
 }
 
 /// 그림 글자 (Segoe MDL2 Assets).

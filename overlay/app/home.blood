@@ -690,8 +690,8 @@ priv fn settings_page(mut ui: app.ui.Ui, s: app.state.State, mut area: win.paint
         ui.para(mut inside, text, app.ui.BODY, app.ui.YELLOW)
     }
     section(mut ui, mut area, "오버레이")
-    on_off(mut ui, mut area, "선택지 표시", "카드·테마팩·선택지에 등급 붙임. 이유는 「지금 화면」에 나옴", s.settings.marks, .ShowMarks)
-    on_off(mut ui, mut area, "작은 단추", "층 표시. 누르면 층 수정과 숨기기. 끌어서 이동 가능", s.settings.panel, .ShowPanel)
+    on_off(mut ui, mut area, "선택지 표시", "등급, 현황판, 선택지 결과를 게임 위에 띄움. 이유는 「지금 화면」에 나옴", s.settings.marks, .ShowMarks)
+    on_off(mut ui, mut area, "작은 단추", "층 표시. 누르면 층 수정과 숨기기, 어느 화면에서나 현황판. 끌어서 이동 가능", s.settings.panel, .ShowPanel)
     on_off(
         mut ui,
         mut area,

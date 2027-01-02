@@ -364,7 +364,7 @@ public final class Overlay extends AccessibilityService {
         windows.updateViewLayout(panel, place);
     }
 
-    /** 현황판을 화면마다 비어 있는 곳에 둔다. 지도와 상점, 합성창에서는 저절로 뜨고, 다른 데서는 단추를 펼쳤을 때 뜬다. */
+    /** 현황판을 화면마다 비어 있는 곳에 둔다. 지도와 상점, 키워드 새로고침, 합성창에서는 저절로 뜨고, 다른 데서는 단추를 펼쳤을 때 뜬다. */
     private void spread() {
         if (board == null) return;
         String kind = boardText.isEmpty() ? "none" : boardText.substring(0, boardText.indexOf('\n')).split("\t")[1];
@@ -397,6 +397,10 @@ public final class Overlay extends AccessibilityService {
             case "shop" -> {
                 float y = Math.max(field.top + gap, top + 240 * s);
                 return new RectF(field.left + 240 * s, y, field.left + 920 * s, y + 440 * s);
+            }
+            // 창 오른쪽의 어두운 바탕.
+            case "keyword" -> {
+                return new RectF(field.left + 2184 * s, field.top + gap, field.left + 2552 * s, top + 1120 * s);
             }
             case "fuse" -> {
                 // 지금 되는 합성 목록의 바로 아래.

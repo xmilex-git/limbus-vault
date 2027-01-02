@@ -1,148 +1,48 @@
-/// 게임 옆에 띄우는 현황판: 이 층 한정, 클리어 보상, 조합, 키워드, 갈 팩. 먹은 것과 먹을 것을 같이 보여 준다.
+/// 현황판(`brief.board`)을 Java에 줄 글로 적는다. 줄의 모양은 `phone.board`에 있다.
 namespace phone.board
-
-priv const RECIPES: u64 = 6
-priv const FUSING: u64 = 12
-priv const KEYWORDS: u64 = 3
-priv const SOUGHT: u64 = 6
-priv const PACKS: u64 = 3
 
 pub fn write(data: guide.data.Data, run: brief.climb.Climb) -> str {
     let .Some(a) = run.advisor(data) else { return "K\tnone\n" }
     let .Some(tips) = run.tips else { return "K\tnone\n" }
-    let kind = tips.kind
-    let word: str = match kind {
+    let word: str = match tips.kind {
         .Map => "map"
         .Shop => "shop"
         .Fuse => "fuse"
+        .Keyword => "keyword"
         .Other => "none"
         _ => "other"
     }
     let out = "K\t$word\n"
-    let choosing = kind is .Packs | .PackObserve
-    if !(kind is .Fuse) {
-        if !choosing && !(kind is .Formation) { here(a, mut out) }
-        row(a, "클리어", a.progress.bonus, mut out)
-    }
-    recipes(a, kind is .Fuse, mut out)
-    if kind is .Fuse { return out }
-    if a.progress.floor > 0 && !choosing { keywords(a, mut out) }
-    if kind is .Shop {
-        let whole: Vec<u16> = []
-        for g in tips.goals { whole.push(g.gift) }
-        row(a, "4단계", whole, mut out)
-    }
-    let floor: u8 = if choosing { a.progress.floor } else { a.progress.floor + 1 }
-    if floor >= 1 && floor <= 15 { packs(a, floor, choosing, mut out) }
-    if tips.skill is .Some(k) {
-        if k.now is .Some(now) {
-            if k.goal is .Some(goal) { out.push("T\t6\t${k.name} ${counts(now)} → ${counts(goal)}\n") }
+    for r in brief.board.read(a, tips, run.shelf) {
+        match r {
+            .Head { text } => out.push("H\t$text")
+            .Icons { label, icons } => {
+                out.push("I\t$label")
+                put(icons, mut out)
+            }
+            .Recipe { turn, gift, parts } => {
+                let n: str = if turn is .Some(t) { "$t" } else { "" }
+                out.push("C\t$n\t$gift,0")
+                put(parts, mut out)
+            }
+            .Pack { ink, name, icons } => {
+                out.push("P\t${phone.colour(ink)}\t$name")
+                put(icons, mut out)
+            }
+            .Text { ink, text } => out.push("T\t${phone.colour(ink)}\t$text")
         }
+        out.push("\n")
     }
-    if kind is .Map | .Packs | .Cards { limits(data, run, floor, mut out) }
     out
 }
 
-priv fn counts(n: [u8; 3]) -> str { "${n[0]}-${n[1]}-${n[2]}" }
-
-priv fn icon(a: guide.advise.Advisor, id: u16, mut out: str) {
-    let state: u32 = if a.progress.owned.contains(id) { 1 } else if a.is_must(id) { 2 } else { 0 }
-    out.push("\t$id,$state")
-}
-
-priv fn row(a: guide.advise.Advisor, label: str, ids: [u16], mut out: str) {
-    if ids.len() == 0 { return }
-    out.push("I\t$label")
-    for id in ids { icon(a, id, mut out) }
-    out.push("\n")
-}
-
-/// 지금 있는 팩에서만 나오는 것. 먹을 것이 앞이고, 먹은 것이 뒤다.
-priv fn here(a: guide.advise.Advisor, mut out: str) {
-    let .Some(pack) = a.here() else { return }
-    let ids: Vec<u16> = []
-    for g in a.local_goals() { ids.push(g.0) }
-    for at in 0..a.data.gifts.len() {
-        let id = at.to_u16()
-        if a.data.gift(id).packs.contains(pack) && a.progress.owned.contains(id) && !ids.contains(id) { ids.push(id) }
-    }
-    if ids.is_empty() { return }
-    out.push("H\t${a.data.pack(pack).name}\n")
-    row(a, "한정", ids, mut out)
-}
-
-/// 이 층 한정이 먼저고, 그다음은 모자란 것이 적은 차례다. 합성창에서는 지금 되는 것이 옆에 따로 나온다.
-priv fn recipes(a: guide.advise.Advisor, fusing: bool, mut out: str) {
-    let most: u64 = if fusing { FUSING } else { RECIPES }
-    let count: u64 = 0
-    for r in a.recipes() {
-        if count == most { break }
-        if fusing && r.ready() { continue }
-        if count == 0 { out.push("H\t조합\n") }
-        count += 1
-        let turn: str = if r.number is .Some(n) { "$n" } else { "" }
-        out.push("C\t$turn\t${r.gift},0")
-        for p in r.parts {
-            let state: u32 = if p.1 { 1 } else { 0 }
-            out.push("\t${p.0},$state")
+priv fn put(icons: [brief.board.Icon], mut out: str) {
+    for i in icons {
+        let state: u32 = match i.state {
+            .Want => 0
+            .Have => 1
+            .Must => 2
         }
-        out.push("\n")
-    }
-}
-
-/// 새로고침할 키워드와 그걸로 찾을 것. 나은 것부터.
-priv fn keywords(a: guide.advise.Advisor, mut out: str) {
-    let none: Vec<u16> = []
-    let count: u64 = 0
-    for r in a.rerolls(none) {
-        if count == KEYWORDS { break }
-        let ids: Vec<u16> = []
-        for id in r.seek() {
-            if ids.len() < SOUGHT { ids.push(id) }
-        }
-        if ids.is_empty() { continue }
-        if count == 0 { out.push("H\t키워드\n") }
-        count += 1
-        row(a, r.keyword, ids, mut out)
-    }
-}
-
-/// 그 층에서 갈 팩. 꼭 가야 할 팩이 있으면 그것만.
-priv fn packs(a: guide.advise.Advisor, floor: u8, choosing: bool, mut out: str) {
-    let must: Vec<u16> = []
-    if a.quarry(floor) is .Some(q) { must = q.packs.clone() }
-    let inside: Option<u16> = if choosing { .None } else { a.here() }
-    let count: u64 = 0
-    for s in a.stops(floor) {
-        if count == PACKS { break }
-        let goes: Option<u16> = s.pack
-        if !must.is_empty() {
-            let listed = goes is .Some(p) && must.contains(p)
-            if !listed { continue }
-        }
-        if goes.is_some() && goes == inside { continue }
-        if count == 0 { out.push("H\t${floor}층 갈 팩\n") }
-        count += 1
-        let ink: u32 = if s.spare { 2 } else { 0 }
-        out.push("P\t$ink\t${s.name(a.data)}")
-        for g in s.gifts { icon(a, g, mut out) }
-        out.push("\n")
-    }
-    if floor == 15 { out.push("T\t4\t✕ 나머지 팩 전부\n") }
-    if floor > 10 && floor < 15 {
-        for p in a.guide.avoid_packs {
-            if p.floors.contains(floor) { out.push("T\t4\t✕ ${a.data.pack(p.pack).name}\n") }
-        }
-    }
-}
-
-/// 11층부터 고르는 제약. 합에 덜 불리한 것부터.
-priv fn limits(data: guide.data.Data, run: brief.climb.Climb, floor: u8, mut out: str) {
-    let list = guide.trial.limits(data.identities, run.progress.lineup, floor)
-    if list.is_empty() { return }
-    out.push("H\t${floor}층 제약\n")
-    for l in list {
-        let ink: u32 = if l.1 < 0.05 { 6 } else if l.1 < 1.05 { 2 } else { 4 }
-        out.push("T\t$ink\t${l.0.name} ${l.0.points}점\n")
+        out.push("\t${i.gift},$state")
     }
 }

@@ -1,0 +1,48 @@
+namespace app.board
+
+priv fn icons(n: u16) -> Vec<brief.board.Icon> {
+    let out: Vec<brief.board.Icon> = []
+    for i in 0..n { out.push(brief.board.Icon { gift: i, state: .Want }) }
+    out
+}
+
+// 그림이 많아도 너비를 안 넘고, 줄이 늘면 그만큼 높아진다.
+// 너비 280은 합성창 옆, 가장 좁은 자리다.
+test "a board keeps its icons inside" {
+    let rows: Vec<brief.board.Row> = [
+        brief.board.Row.Head { text: "조합" },
+        brief.board.Row.Recipe { turn: .Some(1), gift: 1, parts: icons(3) },
+        brief.board.Row.Recipe { turn: .None, gift: 2, parts: icons(3) },
+        brief.board.Row.Icons { label: "한정", icons: icons(20) },
+    ]
+    for width in [280.0f32, 320.0] {
+        let (marks, tall) = place(rows, width)
+        for m in marks {
+            let r = match m {
+                .Word { area, .. } => area
+                .Gift { area, .. } => area
+            }
+            assert r.x >= 0.0 && r.y >= 0.0 && r.right() <= width && r.bottom() <= tall
+        }
+    }
+    let more: Vec<brief.board.Row> = [brief.board.Row.Icons { label: "한정", icons: icons(40) }]
+    let less: Vec<brief.board.Row> = [brief.board.Row.Icons { label: "한정", icons: icons(4) }]
+    assert place(more, 280.0).1 > place(less, 280.0).1
+}
+
+// 어느 창에서도 자리가 게임 창 안에 있다.
+test "every spare place is inside the game" {
+    let sizes: Vec<(i32, i32)> = [(2560, 1440), (2560, 1369), (1920, 1080), (3440, 1440)]
+    let kinds: Vec<vision.screen.Kind> = [.Map, .Shop, .Keyword, .Fuse, .Cards]
+    for size in sizes {
+        let s = brief.plan.scale(size.0)
+        for kind in kinds {
+            if spare(kind, size, s, .None, .None) is .Some(r) {
+                assert r.x >= 0.0 && r.y >= 0.0 && r.h > 0.0
+                assert r.right() * s <= size.0.to_f32() && r.bottom() * s <= size.1.to_f32()
+            }
+        }
+        assert spare(.Cards, size, s, .None, .None) is .None
+        assert spare(.Cards, size, s, .None, .Some((100.0, 120.0))) is .Some(_)
+    }
+}

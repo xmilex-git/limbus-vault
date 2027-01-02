@@ -1,0 +1,271 @@
+/// 게임 위의 현황판(`brief.board`)과 이벤트 선택지의 설명을 그린다. 등급과 같은 창에 들어간다.
+namespace app.board
+
+priv const ICON: f32 = 30.0
+priv const HEAD: f32 = 20.0
+priv const LINE: f32 = 20.0
+priv const PAD: f32 = 10.0
+priv const LABEL: f32 = 48.0
+priv const SMALLEST: f32 = 0.55
+/// 화면 옆 빈자리가 넓어도 이보다 넓게 쓰지 않는다.
+priv const WIDE: f32 = 320.0
+
+/// 그릴 것 하나. 자리는 판의 왼쪽 위에서 잰다.
+priv enum Mark {
+    Word { area: win.paint.Rect, text: str, bold: bool, color: win.paint.Color }
+    Gift { area: win.paint.Rect, gift: u16, faint: bool, edge: Option<win.paint.Color> }
+}
+
+/// 게임 위에 그릴 것 전부.
+pub struct Sheet {
+    pub plan: brief.plan.Plan
+    priv board: Option<win.paint.Rect>
+    priv marks: Vec<Mark>
+    /// 판을 자리에 맞춰 줄인 배율.
+    priv small: f32
+    priv notes: Vec<brief.board.Note>
+}
+
+/// 펼친 작은 판이 있으면 그 왼쪽 아래(`under`, 점)에 현황판을 붙인다. 그릴 것이 없으면 `None`.
+pub fn sheet(
+    a: guide.advise.Advisor, tips: brief.Tips, screen: Option<view vision.screen.Screen>, shelf: [u16], game: (i32, i32),
+    under: Option<(f32, f32)>,
+) -> Option<Sheet> {
+    let s = brief.plan.scale(game.0)
+    let planned = brief.plan.plan(tips, game)
+    let list: Option<brief.plan.Rect> = .None
+    if planned is .Some(p) {
+        if !p.lines.is_empty() { list = .Some(p.list) }
+    }
+    let notes: Vec<brief.board.Note> = []
+    if screen is .Some(now) { notes = brief.board.notes(a, now) }
+    let board: Option<win.paint.Rect> = .None
+    let marks: Vec<Mark> = []
+    let small: f32 = 1.0
+    if spare(tips.kind, game, s, list, under) is .Some(room) {
+        let rows = brief.board.read(a, tips, shelf)
+        if !rows.is_empty() {
+            let (made, tall) = place(rows, room.w)
+            while tall * small > room.h && small > SMALLEST {
+                small -= 0.05
+                let again = place(rows, room.w / small)
+                made = again.0
+                tall = again.1
+            }
+            marks = made
+            board = .Some(win.paint.Rect.new(room.x, room.y, room.w, (tall * small).min(room.h)))
+        }
+    }
+    let plan = planned ?? brief.plan.Plan {
+        area: vision.frame.Area.new(0, 0, 0, 0)
+        scale: s
+        badges: []
+        lines: []
+        list: brief.plan.Rect.new(0.0, 0.0, 0.0, 0.0)
+    }
+    if board is .Some(b) {
+        plan.area = join(plan.area, vision.frame.Area.new(
+            (b.x * s).to_i32(), (b.y * s).to_i32(), (b.w * s).ceil().to_i32() + 1, (b.h * s).ceil().to_i32() + 1,
+        ), game)
+    }
+    for n in notes { plan.area = join(plan.area, n.area, game) }
+    if plan.area.width <= 0 || plan.area.height <= 0 { return .None }
+    .Some(Sheet { plan, board, marks, small, notes })
+}
+
+/// 둘을 다 담는 자리. 게임 창을 넘지 않는다.
+priv fn join(a: vision.frame.Area, b: vision.frame.Area, game: (i32, i32)) -> vision.frame.Area {
+    let x = b.x
+    let y = b.y
+    let right = b.x + b.width
+    let bottom = b.y + b.height
+    if a.width > 0 {
+        x = std.num.min(x, a.x)
+        y = std.num.min(y, a.y)
+        right = std.num.max(right, a.x + a.width)
+        bottom = std.num.max(bottom, a.y + a.height)
+    }
+    x = std.num.max(x, 0)
+    y = std.num.max(y, 0)
+    vision.frame.Area.new(x, y, std.num.min(right, game.0) - x, std.num.min(bottom, game.1) - y)
+}
+
+/// 화면마다 비어 있는 자리 (점). 정해 둔 곳이 없는 화면에서는 작은 판을 펼쳤을 때만 그 아래에 둔다.
+priv fn spare(
+    kind: vision.screen.Kind, game: (i32, i32), s: f32, list: Option<brief.plan.Rect>, under: Option<(f32, f32)>,
+) -> Option<win.paint.Rect> {
+    let k = game.0.to_f32() / vision.layout.WIDTH / s
+    let tall = game.1.to_f32() / s
+    let top = (tall - vision.layout.HEIGHT * k) / 2.0
+    match kind {
+        .Shop => {
+            let y = (top + 240.0 * k).max(6.0)
+            return .Some(win.paint.Rect.new(240.0 * k, y, (680.0 * k).min(WIDE), 440.0 * k))
+        }
+        // 창 오른쪽의 어두운 바탕.
+        .Keyword => return .Some(win.paint.Rect.new(2184.0 * k, (top + 250.0 * k).max(6.0), 368.0 * k, 860.0 * k))
+        // 지금 되는 합성 목록의 바로 아래.
+        .Fuse => {
+            let y = (top + 141.0 * k).max(tall * if top < 0.0 { 0.185 } else { 0.118 })
+            if list is .Some(l) { y = l.bottom() + 8.0 }
+            let room = tall - y - 8.0
+            return if room < 80.0 { .None } else { .Some(win.paint.Rect.new(14.0 * k, y, 320.0 * k, room)) }
+        }
+        _ => {}
+    }
+    if under is .Some(u) {
+        let y = u.1 + 6.0
+        let x = u.0.min(game.0.to_f32() / s - WIDE - 4.0).max(4.0)
+        let room = tall - y - 8.0
+        return if room < 80.0 { .None } else { .Some(win.paint.Rect.new(x, y, WIDE, room)) }
+    }
+    // 층과 팩 이름, 작은 단추의 아래.
+    if kind is .Map {
+        let y = 312.0 * k + 52.0
+        return .Some(win.paint.Rect.new(80.0 * k, y, WIDE, tall - y - 8.0))
+    }
+    .None
+}
+
+/// 줄들을 너비에 맞춰 놓고, 그릴 것과 높이를 준다.
+priv fn place(rows: [brief.board.Row], width: f32) -> (Vec<Mark>, f32) {
+    let out: Vec<Mark> = []
+    let right = width - PAD
+    let x = PAD
+    let y = PAD
+    let flowing = false
+    for r in rows {
+        if flowing && !(r is .Recipe { .. }) {
+            y += ICON + 4.0
+            x = PAD
+            flowing = false
+        }
+        match r {
+            .Head { text } => {
+                out.push(word(PAD, y, right - PAD, HEAD, text, false, app.ui.DIM))
+                y += HEAD
+            }
+            .Text { ink, text } => {
+                out.push(word(PAD, y, right - PAD, LINE, text, true, app.marks.colour(ink)))
+                y += LINE
+            }
+            .Icons { label, icons } => {
+                out.push(word(PAD, y, LABEL - 4.0, ICON, label, true, app.ui.TEXT))
+                y = icons_at(icons, PAD + LABEL, y, right, mut out)
+            }
+            .Pack { ink, name, icons } => {
+                let w = (name.char_count().to_f32() * 13.0 + 6.0).min((right - PAD) * 0.6)
+                out.push(word(PAD, y, w, ICON, name, true, app.marks.colour(ink)))
+                y = icons_at(icons, PAD + w + 4.0, y, right, mut out)
+            }
+            .Recipe { turn, gift, parts } => {
+                let lead: f32 = if turn is .Some(_) { 16.0 } else { 0.0 }
+                let step = ICON - 2.0
+                let wide = lead + (parts.len().to_f32() + 1.0) * step + 16.0
+                if flowing && x + wide > right {
+                    y += ICON + 4.0
+                    x = PAD
+                }
+                flowing = true
+                let at = x
+                if turn is .Some(n) {
+                    out.push(word(at, y, lead, ICON, "$n", true, app.ui.MINT))
+                    at += lead
+                }
+                for p in parts {
+                    out.push(picture(p, at, y, step - 2.0))
+                    at += step
+                }
+                out.push(word(at + 1.0, y, 15.0, ICON, "→", false, app.ui.DIM))
+                at += 16.0
+                let edge: Option<win.paint.Color> = if turn is .Some(_) { .Some(app.ui.MINT) } else { .None }
+                out.push(Mark.Gift { area: win.paint.Rect.new(at, y, step - 2.0, step - 2.0), gift, faint: false, edge })
+                x += wide + 12.0
+            }
+        }
+    }
+    if flowing { y += ICON + 4.0 }
+    (out, y + PAD - 4.0)
+}
+
+priv fn word(x: f32, y: f32, w: f32, h: f32, text: str, bold: bool, color: win.paint.Color) -> Mark {
+    Mark.Word { area: win.paint.Rect.new(x, y, w, h), text: text.clone(), bold, color }
+}
+
+/// 먹은 것은 밝게, 먹을 것은 어둡게. 꼭 먹을 것에는 주황 테두리를 두른다.
+priv fn picture(i: brief.board.Icon, x: f32, y: f32, d: f32) -> Mark {
+    let edge: Option<win.paint.Color> = match i.state {
+        .Want => .None
+        .Have => .Some(app.ui.MINT)
+        .Must => .Some(app.ui.TIER_S)
+    }
+    Mark.Gift { area: win.paint.Rect.new(x, y, d, d), gift: i.gift, faint: !(i.state is .Have), edge }
+}
+
+/// 그림을 늘어놓고 다음 줄의 높이를 준다.
+priv fn icons_at(icons: [brief.board.Icon], left: f32, top: f32, right: f32, mut out: Vec<Mark>) -> f32 {
+    let x = left
+    let y = top
+    for i in icons {
+        if x + ICON > right + 2.0 && x > left {
+            x = left
+            y += ICON
+        }
+        out.push(picture(i, x, y, ICON - 2.0))
+        x += ICON
+    }
+    y + ICON + 2.0
+}
+
+pub fn Sheet.paint(s: Sheet, mut ui: app.ui.Ui, data: guide.data.Data) needs { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.Fs } {
+    app.marks.paint(s.plan, mut ui, data)
+    let scale = s.plan.scale
+    let dx = 0.0 - s.plan.area.x.to_f32() / scale
+    let dy = 0.0 - s.plan.area.y.to_f32() / scale
+    for n in s.notes { note(mut ui, n, scale, dx, dy) }
+    let .Some(b) = s.board else { return }
+    let plate = b.moved(dx, dy)
+    ui.pen.fill(plate, 12.0, .Flat(app.marks.DENSE))
+    ui.pen.push_clip(plate)
+    let k = s.small
+    for m in s.marks {
+        match m {
+            .Word { area, text, bold, color } => {
+                let size = ((if bold { 13.0 } else { 12.0 }) * k).round().max(8.0).to_u16()
+                let font = win.paint.Font { size, weight: if bold { .Medium } else { .Regular } }
+                ui.text(shrunk(area, k, plate), text, font, color)
+            }
+            .Gift { area, gift, faint, edge } => {
+                let r = shrunk(area, k, plate)
+                ui.picture(r, gift, if faint { 0.5 } else { 1.0 })
+                if edge is .Some(c) { ui.pen.stroke(r.inset(0.5), r.h * 0.2, 1.5, .Flat(c)) }
+            }
+        }
+    }
+    ui.pen.pop_clip()
+}
+
+priv fn shrunk(r: win.paint.Rect, k: f32, plate: win.paint.Rect) -> win.paint.Rect {
+    win.paint.Rect.new(plate.x + r.x * k, plate.y + r.y * k, r.w * k, r.h * k)
+}
+
+/// 선택지 설명: 첫 줄에 안전한지와 결과, 둘째 줄에 누가 몇 퍼센트인지.
+priv fn note(mut ui: app.ui.Ui, n: brief.board.Note, scale: f32, dx: f32, dy: f32) needs { std.Unsafe, win.sys.Win, win.com.Com } {
+    let r = win.paint.Rect.new(
+        n.area.x.to_f32() / scale + dx, n.area.y.to_f32() / scale + dy, n.area.width.to_f32() / scale,
+        n.area.height.to_f32() / scale,
+    )
+    let color = app.marks.colour(n.ink)
+    let two = !n.verdict.is_empty()
+    ui.pen.fill(r, 10.0, .Flat(app.marks.DENSE))
+    ui.pen.fill(win.paint.Rect.new(r.x + 4.0, r.y + 7.0, 3.0, r.h - 14.0), 1.5, .Flat(color))
+    let line: f32 = if two { r.h / 2.0 } else { r.h }
+    let size = std.f32.clamp(line * 0.52, 11.0, 18.0).round().to_u16()
+    let bold = win.paint.Font { size, weight: .Bold }
+    let plain = win.paint.Font { size, weight: .Medium }
+    let x = r.x + 14.0
+    let used = ui.pen.measure(n.safety, bold, 400.0).0 + 2.0
+    ui.text(win.paint.Rect.new(x, r.y, used, line), n.safety, bold, color)
+    ui.text(win.paint.Rect.new(x + used + 8.0, r.y, r.w - used - 30.0, line), n.win, plain, app.ui.TEXT)
+    if two { ui.text(win.paint.Rect.new(x, r.y + line, r.w - 22.0, line), n.verdict, plain, app.ui.YELLOW) }
+}
