@@ -60,6 +60,9 @@ priv struct Phone {
     seer: vision.screen.Seer
     run: brief.climb.Climb
     watch: phone.watch.Watch
+    /// 띄워 둔 것이 있다. 제목 없는 화면이 이어지면 한 번만 치운다.
+    up: bool
+    blank: u8
 }
 
 /// 묶음이 `head`에 적힌 것과 같고 읽히는지 보고 만든다.
@@ -75,7 +78,7 @@ priv fn make(head: [u8], data: [u8], icons: [u8], cards: [u8], titles: [u8], sav
     let .Some(c) = vision.card.Cards.parse(cards, { name => d.pack_id(name) }) else { return .None }
     let seer = vision.screen.Seer.new(d, move i, move c, vision.title.Titles.parse(titles))
     let run = brief.climb.Climb.new(d, std.text.from_utf8_lossy(saved))
-    .Some(Phone { data: d, seer, run, watch: phone.watch.Watch.new() })
+    .Some(Phone { data: d, seer, run, watch: phone.watch.Watch.new(), up: false, blank: 0 })
 }
 
 /// 못 만들면 0.
@@ -103,21 +106,34 @@ pub fn look(raw: u64, pixels: [u8], width: u32, height: u32, now: u64, mut next:
 }
 
 priv fn see(mut p: Phone, frame: vision.frame.Frame, now: u64) -> bool needs { vision.screen.Ocr } {
-    match p.watch.add(frame, p.seer.glance(frame), now) {
-        .Keep => false
+    let seen = p.seer.glance(frame)
+    p.blank = if seen == .Some(vision.screen.Kind.Other) { p.blank.saturating_add(1) } else { 0 }
+    match p.watch.add(frame, seen, now) {
+        .Keep => {
+            if !p.up || p.blank < 2 { return false }
+            // 전투나 로딩이다. 현황판까지 치운다.
+            p.run.leave()
+            p.up = false
+            true
+        }
         .Clear => {
             p.run.leave()
+            p.up = false
             true
         }
         .Read { clear } => {
             let screen = p.seer.see(frame)
             p.seer.rest()
             if !p.watch.take(screen, now) {
-                if clear { p.run.leave() }
+                if clear {
+                    p.run.leave()
+                    p.up = false
+                }
                 return clear
             }
             if p.run.seen(p.data, move screen) { p.watch.again() }
             p.run.restarted = false
+            p.up = true
             true
         }
     }
@@ -155,6 +171,19 @@ pub fn act(raw: u64, what: i32, n: i32) {
 @export("phone_marks")
 pub fn marks(raw: u64, width: u32, height: u32, mut out: [u8]) -> i32 {
     put(std.hot.with_box<Phone, str>(raw, { p => drawn(p, width, height) }), mut out)
+}
+
+/// 현황판. 글 설명 없이 이름과 그림 번호만 준다.
+///
+///     K 화면                         map, shop, fuse, other. 아무 화면도 아니면 none
+///     H 글                           제목
+///     I 이름표 그림…                 그림 한 줄. 그림은 `번호,상태`이고 상태는 0 먹을 것, 1 먹은 것, 2 꼭 먹을 것
+///     C 차례 결과 재료…              조합 하나. 지금 안 되면 차례가 비어 있다
+///     P 색 이름 그림…                갈 팩과 거기서 먹을 것
+///     T 색 글                        글 한 줄
+@export("phone_board")
+pub fn board(raw: u64, mut out: [u8]) -> i32 {
+    put(std.hot.with_box<Phone, str>(raw, { p => phone.board.write(p.data, p.run) }), mut out)
 }
 
 /// 저장해 둘 진행.

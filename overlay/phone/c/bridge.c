@@ -21,6 +21,7 @@ int32_t phone_look(uint64_t, const uint8_t *, size_t, uint32_t, uint32_t, uint64
 void phone_rest(uint64_t);
 void phone_act(uint64_t, int32_t, int32_t);
 int32_t phone_marks(uint64_t, uint32_t, uint32_t, uint8_t *, size_t);
+int32_t phone_board(uint64_t, uint8_t *, size_t);
 int32_t phone_saved(uint64_t, uint8_t *, size_t);
 int32_t phone_gifts(uint64_t, uint8_t *, size_t);
 int32_t phone_heard(uint64_t, uint8_t *, size_t);
@@ -114,6 +115,7 @@ static jbyteArray J(marks)(JNIEnv *e, jclass c, jlong h, jint w, jint height) {
     (void)c;
     return bytes(e, phone_marks((uint64_t)h, (uint32_t)w, (uint32_t)height, text_out, sizeof text_out));
 }
+static jbyteArray J(board)(JNIEnv *e, jclass c, jlong h) { (void)c; return bytes(e, phone_board((uint64_t)h, text_out, sizeof text_out)); }
 static jbyteArray J(saved)(JNIEnv *e, jclass c, jlong h) { (void)c; return bytes(e, phone_saved((uint64_t)h, text_out, sizeof text_out)); }
 static jbyteArray J(gifts)(JNIEnv *e, jclass c, jlong h) { (void)c; return bytes(e, phone_gifts((uint64_t)h, text_out, sizeof text_out)); }
 static jbyteArray J(heard)(JNIEnv *e, jclass c, jlong h) { (void)c; return bytes(e, phone_heard((uint64_t)h, text_out, sizeof text_out)); }
@@ -134,6 +136,7 @@ int32_t phone_attach(uint64_t raw) {
         {"rest", "(J)V", (void *)java_rest},
         {"act", "(JII)V", (void *)java_act},
         {"marks", "(JII)[B", (void *)java_marks},
+        {"board", "(J)[B", (void *)java_board},
         {"saved", "(J)[B", (void *)java_saved},
         {"gifts", "(J)[B", (void *)java_gifts},
         {"heard", "(J)[B", (void *)java_heard},

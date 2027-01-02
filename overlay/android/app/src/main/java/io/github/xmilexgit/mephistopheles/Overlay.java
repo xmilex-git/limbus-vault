@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -56,6 +57,10 @@ public final class Overlay extends AccessibilityService {
 
     // 화면 스레드의 것.
     private Marks marks;
+    private Board board;
+    private String boardText = "", markText = "";
+    /** 게임 화면의 자리. */
+    private final Rect field = new Rect();
     private LinearLayout panel;
     private volatile TextView button;
     private WindowManager.LayoutParams place;
@@ -234,11 +239,16 @@ public final class Overlay extends AccessibilityService {
     private void publish(int wide, int height, int x, int y) {
         lastWide = wide; lastHeight = height; lastX = x; lastY = y;
         String text = Engine.text(Engine.marks(engine, wide, height));
+        String now = Engine.text(Engine.board(engine));
         byte[] progress = Engine.saved(engine);
         if (!Arrays.equals(progress, saved)) { supply.save(progress); saved = progress; }
         long seen = shot;
         // 찍은 뒤에 눌렀으면 이미 지난 화면의 표시다.
-        main.post(() -> show(seen < touched ? "" : text, x, y, height));
+        main.post(() -> {
+            boardText = now;
+            field.set(x, y, x + wide, y + height);
+            show(seen < touched ? "" : text, x, y, height);
+        });
     }
 
     /** 게임 화면을 눌렀다. 옛 표시가 새 화면에 남지 않게 먼저 치우고 바로 다시 읽는다. */
@@ -279,6 +289,8 @@ public final class Overlay extends AccessibilityService {
         if (marks == null) {
             marks = new Marks(windowContext());
             windows.addView(marks, layout(-1, -1, WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE));
+            board = new Board(windowContext());
+            windows.addView(board, layout(-1, -1, WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE));
             addButton(x, y, height);
         }
         for (String row : text.split("\n")) {
@@ -286,16 +298,19 @@ public final class Overlay extends AccessibilityService {
             if (v[0].equals("F")) { floor = v[1]; deck = v[2]; }
         }
         marks.show(hidden ? "" : text, x, y);
+        if (!text.isEmpty()) markText = text;
         label();
         inside();
+        spread();
     }
 
     private Context windowContext() { return this; }
 
     private void hide() {
         if (marks != null) windows.removeView(marks);
+        if (board != null) windows.removeView(board);
         if (panel != null) windows.removeView(panel);
-        marks = null; panel = null; button = null; open = false;
+        board = null; boardText = ""; marks = null; panel = null; button = null; open = false;
     }
 
     private GradientDrawable plate(int color, float radius) {
@@ -311,8 +326,9 @@ public final class Overlay extends AccessibilityService {
         t.setTextSize(14);
         t.setTextColor(color);
         t.setGravity(Gravity.CENTER);
+        t.setSingleLine(true);
         int p = (int) (10 * dp);
-        t.setPadding(p, p, p, p);
+        t.setPadding(p * 8 / 10, p, p * 8 / 10, p);
         if (tap != null) t.setOnClickListener(v -> tap.run());
         return t;
     }
@@ -341,11 +357,60 @@ public final class Overlay extends AccessibilityService {
     private void inside() {
         Rect whole = windows.getCurrentWindowMetrics().getBounds();
         int x = Math.max(0, Math.min(place.x, whole.width() - Math.max(panel.getWidth(), (int) (44 * dp))));
-        int y = Math.max(0, Math.min(place.y, whole.height() - Math.max(panel.getHeight(), (int) (44 * dp))));
+        int y = Math.max(0, Math.min(place.y, whole.height() - Math.max(panel.getHeight(), (int) (44 * dp)) - (open ? (int) (26 * dp) : 0)));
         if (x == place.x && y == place.y) return;
         place.x = x;
         place.y = y;
         windows.updateViewLayout(panel, place);
+    }
+
+    /** 현황판을 화면마다 비어 있는 곳에 둔다. 지도와 상점, 합성창에서는 저절로 뜨고, 다른 데서는 단추를 펼쳤을 때 뜬다. */
+    private void spread() {
+        if (board == null) return;
+        String kind = boardText.isEmpty() ? "none" : boardText.substring(0, boardText.indexOf('\n')).split("\t")[1];
+        boolean listing = open && panel.getChildCount() > 2;
+        RectF at = hidden || listing || field.isEmpty() ? null : open ? beside() : kept.getBoolean("board", true) ? spare(kind) : null;
+        board.show(boardText, supply == null ? null : supply.icons, at);
+    }
+
+    /** 펼친 단추의 위나 아래 중 넓은 쪽. */
+    private RectF beside() {
+        float gap = 6 * dp, wide = Math.min(250 * dp, field.width() * 0.4f);
+        float left = Math.max(field.left, Math.min(place.x, field.right - wide));
+        float under = place.y + panel.getHeight() + gap;
+        return place.y - field.top > field.bottom - under
+            ? new RectF(left, field.top + gap, left + wide, place.y - gap)
+            : new RectF(left, under, left + wide, field.bottom - gap);
+    }
+
+    /** 화면마다 그림이나 바탕뿐인 자리. 없으면 null. 숫자는 너비 2560, 높이 1369로 잰 화면의 것이다. */
+    private RectF spare(String kind) {
+        float s = field.width() / 2560f, top = field.top + (field.height() - 1369 * s) / 2, gap = 6 * dp;
+        float edge = place.x + panel.getWidth() + gap;
+        boolean left = place.x < field.left + field.width() * 0.25f;
+        switch (kind) {
+            case "map" -> {
+                // 층과 팩 이름은 맨 위에 붙어 있다.
+                float x = left ? edge : field.left + gap, y = field.top + 300 * s;
+                return new RectF(x, y, Math.min(x + 250 * dp, field.left + 800 * s), field.bottom - gap);
+            }
+            case "shop" -> {
+                float y = Math.max(field.top + gap, top + 240 * s);
+                return new RectF(field.left + 240 * s, y, field.left + 920 * s, y + 440 * s);
+            }
+            case "fuse" -> {
+                // 지금 되는 합성 목록의 바로 아래.
+                float y = Math.max(field.top + field.height() * 0.185f, top + 141 * s), x = field.left + 14 * s, scale = 1;
+                for (String row : markText.split("\n")) {
+                    String[] v = row.split("\t", -1);
+                    if (v[0].equals("S")) scale = Float.parseFloat(v[1]);
+                    if (v[0].equals("P")) y = field.top + (Float.parseFloat(v[2]) + Float.parseFloat(v[4])) * scale + gap;
+                }
+                float right = x + 330 * s, bottom = left && place.y > y ? place.y - gap : field.bottom - gap;
+                return bottom - y < 60 * dp ? null : new RectF(x, y, right, bottom);
+            }
+            default -> { return null; }
+        }
     }
 
     private void label() {
@@ -373,6 +438,7 @@ public final class Overlay extends AccessibilityService {
                     windows.updateViewLayout(panel, place);
                 }
                 case MotionEvent.ACTION_UP -> {
+                    if (moved) spread();
                     if (moved) kept.edit().putInt("x", place.x).putInt("y", place.y).apply();
                     else if (hidden) setHidden(false);
                     else unfold(!open);
@@ -399,16 +465,31 @@ public final class Overlay extends AccessibilityService {
             row.addView(cell("층 −", 0xFFF2F5F8, () -> act(0, 0)));
             row.addView(cell("층 +", 0xFFF2F5F8, () -> act(1, 0)));
             row.addView(cell("기프트", 0xFFF2F5F8, this::gifts));
+            boolean auto = kept.getBoolean("board", true);
+            row.addView(cell(auto ? "판 끄기" : "판 켜기", 0xFFF2F5F8, () -> {
+                kept.edit().putBoolean("board", !auto).apply();
+                unfold(false);
+            }));
             row.addView(cell("새 등반", 0xFFF2F5F8, () -> act(3, 0)));
             row.addView(cell("숨기기", 0xFFF2F5F8, () -> setHidden(true)));
             panel.addView(row);
         }
         label();
+        settle();
+    }
+
+    /** 단추의 새 크기가 정해진 다음에 화면 안으로 넣고 현황판을 옮긴다. */
+    private void settle() {
+        panel.post(() -> {
+            if (panel == null) return;
+            inside();
+            spread();
+        });
     }
 
     /** 가진 기프트 고치기. 누르면 가졌다, 안 가졌다가 바뀐다. */
     private void gifts() {
-        if (panel.getChildCount() > 2) { panel.removeViewAt(2); return; }
+        if (panel.getChildCount() > 2) { panel.removeViewAt(2); settle(); return; }
         work.post(() -> {
             if (engine == 0) return;
             String all = Engine.text(Engine.gifts(engine));
@@ -435,6 +516,7 @@ public final class Overlay extends AccessibilityService {
                 s.addView(list);
                 int tall = Math.min((int) (260 * dp), windows.getCurrentWindowMetrics().getBounds().height() / 2);
                 panel.addView(s, new LinearLayout.LayoutParams(-1, tall));
+                settle();
             });
         });
     }

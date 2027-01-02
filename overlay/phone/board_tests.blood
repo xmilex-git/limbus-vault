@@ -1,0 +1,36 @@
+/// 실제 묶음으로 현황판을 본다. `overlay`에서 돌린다.
+namespace phone.board
+
+priv fn map(floor: u8) -> vision.screen.Screen {
+    let s = vision.screen.Screen.empty()
+    s.kind = .Map
+    s.floor = .Some(floor)
+    s.size = (2400, 1080)
+    s
+}
+
+// 먹은 것은 1, 꼭 먹을 것은 2로 같은 줄에 남는다. 글 설명은 없다.
+test "eaten and missing gifts of the pack share a row" {
+    provide { std.Unsafe, sqlite.Sqlite, std.sys.SystemFs } {
+        let data = guide.db.open(std.sys.Fs.read("pack/data.db")?)?
+        let level: str = ""
+        for g in data.guides {
+            if g.deck == "중지덱" { level = g.level.clone() }
+        }
+        let saved = "공략\t중지덱\t$level\n직접\n안\t0\n층\t2\n팩\t2\t헬스 치킨\n보너스\t안식처\n기프트\t탱고 닭양념장\n"
+        let run = brief.climb.Climb.new(data, saved)
+        let _ = run.seen(data, map(2))
+        let .Some(eaten) = data.gift_id("탱고 닭양념장") else { fail std.NotFound {} }
+        let .Some(left) = data.gift_id("뜨거운 육즙 다리살") else { fail std.NotFound {} }
+        let .Some(reward) = data.gift_id("안식처") else { fail std.NotFound {} }
+        let text = write(data, run)
+        assert text.starts_with("K\tmap\nH\t헬스 치킨\nI\t한정\t")
+        let local = text.split("\n")[2].clone()
+        assert local.contains("\t$eaten,1") && local.contains("\t$left,2")
+        assert text.contains("I\t클리어\t$reward,")
+        assert text.contains("H\t조합\n") && text.contains("H\t키워드\n") && text.contains("H\t3층 갈 팩\n")
+        // 화면이 사라지면 판도 치운다.
+        run.leave()
+        assert write(data, run) == "K\tnone\n"
+    }
+}

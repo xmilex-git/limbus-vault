@@ -18,6 +18,9 @@ final class Supply {
 
     private final Context context;
 
+    /** 지금 연 데이터의 그림들. */
+    volatile Icons icons;
+
     Supply(Context context) { this.context = context; }
 
     private byte[] asset(String name) throws IOException {
@@ -34,11 +37,14 @@ final class Supply {
         byte[] cards = asset("cards.bin"), titles = asset("titles.bin");
         if (fresher()) {
             try {
-                long h = Engine.open(new byte[][] {kept("head"), kept("data.db"), kept("icons.bin"), cards, titles, saved});
-                if (h != 0) return h;
+                byte[] pictures = kept("icons.bin");
+                long h = Engine.open(new byte[][] {kept("head"), kept("data.db"), pictures, cards, titles, saved});
+                if (h != 0) { icons = new Icons(pictures); return h; }
             } catch (IOException e) { /* 앱에 든 것을 쓴다 */ }
         }
-        return Engine.open(new byte[][] {asset("head"), asset("data.db"), asset("icons.bin"), cards, titles, saved});
+        byte[] pictures = asset("icons.bin");
+        icons = new Icons(pictures);
+        return Engine.open(new byte[][] {asset("head"), asset("data.db"), pictures, cards, titles, saved});
     }
 
     /** 앱을 새로 깔았으면 앱에 든 것이 더 새것일 수 있다. */

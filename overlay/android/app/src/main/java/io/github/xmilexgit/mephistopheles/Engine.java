@@ -25,6 +25,7 @@ final class Engine {
     static native void rest(long h);
     static native void act(long h, int what, int n);
     static native byte[] marks(long h, int width, int height);
+    static native byte[] board(long h);
     static native byte[] saved(long h);
     static native byte[] gifts(long h);
     static native byte[] heard(long h);
