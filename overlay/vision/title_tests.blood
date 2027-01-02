@@ -73,3 +73,26 @@ test "every spot has a pattern" {
         for known in titles.known { assert known }
     }
 }
+
+test "an observe title at the very top of a phone screen is known" {
+    provide { std.sys.SystemFs } {
+        let titles = built_in()?
+        let at: u64 = 0
+        while !(SPOTS[at].kind is .Observe) { at += 1 }
+        let known: [f32] = titles.patterns[at * SIZE..(at + 1) * SIZE]
+        let layout = vision.layout.Layout.new(2400, 1080)
+        let area = place(layout, SPOTS[at], (0, (-layout.top / layout.scale).round().to_i32()))
+        let pixels: Vec<u8> = Vec.filled<u8>(2400 * 1080 * 4, 10)
+        for v in 0i32..area.height {
+            for u in 0i32..area.width {
+                let i: u64 = u.to_u64() * W / area.width.to_u64()
+                let j: u64 = v.to_u64() * H / area.height.to_u64()
+                let shade: u8 = std.f32.clamp(known[j * W + i] * 2000.0 + 60.0, 1.0, 255.0).to_u8()
+                let p: u64 = ((area.y + v) * 2400 + area.x + u).to_u64() * 4
+                for c in 0u64..3 { pixels[p + c] = shade }
+            }
+        }
+        let frame = vision.frame.Frame { width: 2400, height: 1080, pixels: move pixels }
+        assert titles.find(frame, layout) == Guess.Sure(vision.screen.Kind.Observe)
+    }
+}

@@ -102,7 +102,7 @@ priv fn alike(
     let area = place(layout, spot, by)
     if spot.kind is .Observe && by.1 != 0 {
         let clear: u64 = above_tabs(spot, by)
-        if clear < H / 2 || clear >= H || !look_into(frame, area, mut p) { return .None }
+        if clear < H / 2 || !look_into(frame, area, mut p) { return .None }
         return .Some(compare_rows(known, p, 0, clear))
     }
     let best: Option<f32> = .None

@@ -46,12 +46,16 @@ pub fn Watch.again(mut w: Watch) {
     w.wait = SOON
 }
 
+/// 화면을 눌렀다. 표시는 이미 치웠으니, 멈추는 대로 처음 보는 화면처럼 읽는다.
+pub fn Watch.touched(mut w: Watch) { w = Watch.new() }
+
 /// 다음에 볼 때까지 쉴 시간(밀리초).
 pub fn Watch.pace(w: Watch) -> u32 {
     if w.screen is .Some(s) {
         if w.settled && s.kind == vision.screen.Kind.Other { return 900 }
     }
-    400
+    // 더 자주는 찍을 수 없다.
+    if w.read is .None { 350 } else { 400 }
 }
 
 pub fn Watch.add(mut w: Watch, frame: vision.frame.Frame, seen: Option<vision.screen.Kind>, now: u64) -> Step {

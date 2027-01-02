@@ -139,6 +139,13 @@ priv fn kind_by_title(look: Look) -> Option<Kind> {
 priv fn is_behind(look: Look, kind: Kind) -> bool {
     if kind == Kind.Map { return false }
     let places = places_of(kind)
+    if kind == Kind.Observe {
+        // 제목이 창 맨 위에 붙었는지 가운데에 있는지 모른다. 한쪽이라도 밝으면 그 자리다.
+        for p in places {
+            if spot(look, p).height > 0 && !is_dimmed(look, p) { return false }
+        }
+        return true
+    }
     for p in places {
         if spot(look, p).height > 0 { return is_dimmed(look, p) }
     }

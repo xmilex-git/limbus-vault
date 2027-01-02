@@ -47,6 +47,34 @@ final class Marks extends View {
         c.drawText(letter, x + d / 2, y + d / 2 - (paint.ascent() + paint.descent()) / 2, paint);
     }
 
+    /** 선택지 설명: 첫 줄에 안전한지와 결과, 둘째 줄에 누가 몇 퍼센트인지. */
+    private void note(Canvas c, String[] v) {
+        float x = f(v[1]), y = f(v[2]), w = f(v[3]), h = f(v[4]), pad = w * 0.015f;
+        int color = INK[Integer.parseInt(v[5])];
+        boolean two = !v[8].isEmpty();
+        float line = h / (two ? 2 : 1), size = Math.min(line * 0.74f, w / 24);
+        round(c, x, y, w, h, h * 0.14f, 0xF0121923);
+        round(c, x, y, pad * 0.6f, h, pad * 0.3f, color);
+        paint.setTextAlign(Paint.Align.LEFT);
+        float used = words(c, v[6], x + pad * 1.6f, y + line / 2, size * 0.86f, w * 0.3f, color);
+        words(c, v[7], x + pad * 3 + used, y + line / 2, size, w - used - pad * 4, 0xFFEEF3F6);
+        if (two) words(c, v[8], x + pad * 1.6f, y + line * 1.5f, size, w - pad * 2.6f, 0xFFFFE066);
+    }
+
+    /** 너비에 맞게 줄여 적고, 그래도 길면 끝을 자른다. 쓴 너비를 돌려준다. */
+    private float words(Canvas c, String text, float x, float middle, float size, float room, int color) {
+        paint.setColor(color);
+        paint.setTextSize(size);
+        float long_ = paint.measureText(text);
+        if (long_ > room) paint.setTextSize(size * Math.max(0.72f, room / long_));
+        if (paint.measureText(text) > room) {
+            int n = paint.breakText(text, true, room - paint.measureText("…"), null);
+            text = text.substring(0, Math.max(0, n)) + "…";
+        }
+        c.drawText(text, x, middle - (paint.ascent() + paint.descent()) / 2, paint);
+        return paint.measureText(text);
+    }
+
     @Override protected void onDraw(Canvas c) {
         int[] at = new int[2];
         getLocationOnScreen(at);
@@ -55,6 +83,7 @@ final class Marks extends View {
         for (String row : rows) {
             String[] v = row.split("\t", -1);
             switch (v[0]) {
+                case "N" -> note(c, v);
                 case "S" -> c.scale(f(v[1]), f(v[1]));
                 case "B" -> grade(c, f(v[1]), f(v[2]), f(v[3]), Integer.parseInt(v[4]), v[5]);
                 case "P" -> {

@@ -35,6 +35,8 @@ pub struct Climb {
     priv rolls: u8
     /// 공략을 이번 등반에서 골랐다. 새 등반으로 넘어가도 남긴다.
     priv fresh: bool
+    /// 관측을 마치고 얻는 창까지 봤다. 이 뒤에 관측이 또 나오면 새 등반이다.
+    priv looked: bool
     /// 새 등반으로 넘어갔다. 알린 쪽에서 끈다.
     pub restarted: bool
 }
@@ -60,6 +62,7 @@ pub fn Climb.new(data: guide.data.Data, saved: str) -> Climb {
         rolled: [],
         rolls: 0,
         fresh: false,
+        looked: false,
         restarted: false,
     }
     recognise(mut s, data)
@@ -126,6 +129,7 @@ pub fn start_over(mut s: Climb, data: guide.data.Data) {
     s.rolled.clear()
     s.rolls = 0
     s.bonuses.clear()
+    s.looked = false
     s.restarted = true
 }
 
@@ -193,6 +197,10 @@ pub fn Climb.seen(mut s: Climb, data: guide.data.Data, move screen: vision.scree
     let floor = screen.floor
     // 등반을 시작하는 화면이 나왔는데 이미 몇 층에 있다고 알고 있으면 새 등반이다.
     if (kind is .StartKeyword | .Observe) && s.progress.floor > 0 { floor = .Some(0) }
+    // 1층에 가기 전에 관둔 등반. 시작 키워드를 고르는 때에는 아직 아무것도 없어야 한다.
+    if (kind is .StartKeyword) && s.progress.started() { floor = .Some(0) }
+    if (kind is .Observe) && s.looked { floor = .Some(0) }
+    if (kind is .Acquired) && s.before == vision.screen.Kind.Observe { s.looked = true }
     if (kind is .Formation) && screen.entry && s.progress.started() { floor = .Some(0) }
     // 지도의 길 선이 "1층" 앞을 지나가면 "11층"으로 읽힌다. 팩이 그대로면 층도 그대로다.
     if (kind is .Map) && stays(s, data, screen) { floor = .Some(s.progress.floor) }

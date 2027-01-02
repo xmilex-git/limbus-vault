@@ -39,3 +39,16 @@ test "a doubtful screen is read again" {
     assert w.add(grey(90), .Some(.Map), 2400) is .Read { .. }
     assert w.take(screen(.Map), 2450)
 }
+
+// 그대로인 화면도 누르면 기다리지 않고 다시 읽어 알린다.
+test "a touch reads again at once" {
+    let w = Watch.new()
+    let _ = w.add(grey(90), .Some(.Observe), 1000)
+    assert w.add(grey(90), .Some(.Observe), 1400) is .Read { .. }
+    assert w.take(screen(.Observe), 1450)
+    assert w.add(grey(90), .Some(.Observe), 1800) is .Keep
+    w.touched()
+    assert w.add(grey(120), .Some(.Observe), 2200) is .Keep
+    assert w.add(grey(120), .Some(.Observe), 2550) is .Read { clear: false }
+    assert w.take(screen(.Observe), 2600)
+}

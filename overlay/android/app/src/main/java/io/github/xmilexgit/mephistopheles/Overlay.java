@@ -28,8 +28,8 @@ import java.util.Arrays;
 
 /** 림버스가 앞에 있는 동안 그 창만 찍어 읽고, 등급과 작은 단추를 띄운다. */
 public final class Overlay extends AccessibilityService {
-    private static final String GAME = "com.ProjectMoon.LimbusCompany", TAG = "mephisto";
-    private static final long NEWS = 5 * 60_000;
+    private static final String GAME = "com.ProjectMoon.LimbusCompany", TITLE = "LimbusCompany", TAG = "mephisto";
+    private static final long NEWS = 5 * 60_000, LOST = 5000;
     /** 게임은 이보다 긴 화면에서 양옆을 비운다. */
     private static final int LONG = 20, SHORT = 9;
 
@@ -46,13 +46,18 @@ public final class Overlay extends AccessibilityService {
     private ByteBuffer pixels;
     private byte[] saved = {};
     private long asked;
+    /** 찍어 달라고 하고 답을 기다리는 중이다. */
+    private boolean waiting;
     private volatile boolean playing;
     private volatile boolean hidden;
+    /** 게임 화면을 마지막으로 누른 때와, 지금 보는 화면을 찍은 때. */
+    private volatile long touched;
+    private long shot;
 
     // 화면 스레드의 것.
     private Marks marks;
     private LinearLayout panel;
-    private TextView button;
+    private volatile TextView button;
     private WindowManager.LayoutParams place;
     private boolean open;
     private String floor = "0", deck = "";
@@ -72,7 +77,7 @@ public final class Overlay extends AccessibilityService {
         work.post(() -> {
             supply = new Supply(this);
             load();
-            main.post(this::check);
+            check();
         });
     }
 
@@ -84,7 +89,7 @@ public final class Overlay extends AccessibilityService {
         Log.i(TAG, "data " + (engine != 0));
     }
 
-    @Override public void onAccessibilityEvent(AccessibilityEvent e) { check(); }
+    @Override public void onAccessibilityEvent(AccessibilityEvent e) { recheck(0); }
     @Override public void onInterrupt() {}
 
     @Override public void onDestroy() {
@@ -98,27 +103,54 @@ public final class Overlay extends AccessibilityService {
         super.onDestroy();
     }
 
-    /** 지금 보이는 림버스 창. 그 위에 다른 앱이 있으면 없는 것으로 친다. */
+    /** 마지막으로 본 림버스 창의 번호. 게임이 멈춰 있어도 이것으로 알아본다. */
+    private int known = -1;
+    /** 앞에 있는 앱이 대답을 안 해서 림버스인지 아직 모른다. */
+    private boolean unsure;
+
+    /** 지금 보이는 림버스 창. 그 위에 다른 앱이 있으면 없는 것으로 친다. 게임이 멈춰 있으면 몇 초 걸릴 수 있다. */
     private AccessibilityWindowInfo game() {
+        unsure = false;
         for (AccessibilityWindowInfo w : getWindows()) {
             if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+            if (w.getId() == known) return w;
             AccessibilityNodeInfo root = w.getRoot();
-            if (root != null && GAME.contentEquals(root.getPackageName() == null ? "" : root.getPackageName())) return w;
+            CharSequence owner = root == null ? null : root.getPackageName();
+            // 게임이 대답을 안 하면 창 이름으로 알아본다.
+            if (owner != null ? GAME.contentEquals(owner) : w.getTitle() != null && TITLE.contentEquals(w.getTitle())) {
+                Log.i(TAG, "window " + w.getId() + (owner == null ? " by title" : ""));
+                known = w.getId();
+                // 게임을 새로 켰으면 숨겨 둔 것도 푼다.
+                hidden = false;
+                return w;
+            }
+            if (owner == null) unsure = true;
             if (w.isActive()) return null;
         }
         return null;
     }
 
-    private void check() {
+    private final Runnable check = this::check;
+
+    private void recheck(long ms) {
         if (work == null) return;
+        work.removeCallbacks(check);
+        work.postDelayed(check, ms);
+    }
+
+    /** 읽는 스레드에서 부른다. */
+    private void check() {
         boolean now = game() != null;
+        // 창 소식은 바뀔 때만 온다. 모르는 채로 두면 다시 물어볼 계기가 없다.
+        if (!now && unsure) recheck(1000);
         if (now == playing) return;
         playing = now;
+        Log.i(TAG, now ? "game" : "no game");
         if (now) {
-            work.post(this::tick);
+            later(0);
         } else {
-            hide();
-            work.post(() -> { if (engine != 0) Engine.rest(engine); });
+            main.post(this::hide);
+            if (engine != 0) Engine.rest(engine);
         }
     }
 
@@ -139,20 +171,33 @@ public final class Overlay extends AccessibilityService {
             // 인터넷이 느려도 읽기를 막지 않는다.
             new Thread(() -> { if (supply.fetch()) work.post(this::load); }).start();
         }
-        if (hidden) { later(1000); return; }
         AccessibilityWindowInfo w = game();
-        if (w == null) { main.post(this::check); return; }
+        if (w == null) { check(); later(500); return; }
         Rect at = new Rect();
         w.getBoundsInScreen(at);
+        if (hidden) {
+            // 숨긴 채로 다른 앱에 다녀와도 「보기」 단추는 있어야 한다.
+            if (button == null) main.post(() -> show("", at.left, at.top, at.height()));
+            later(1000);
+            return;
+        }
+        // 게임이 꺼지는 중이면 답이 안 올 수 있다. 그래도 멈추지 않게 미리 걸어 둔다.
+        later(LOST);
+        if (waiting) Log.w(TAG, "shot lost");
+        waiting = true;
+        shot = SystemClock.elapsedRealtime();
         // 창만 찍으므로 우리가 띄운 것은 안 찍힌다.
         takeScreenshotOfWindow(w.getId(), work::post, new TakeScreenshotCallback() {
             @Override public void onSuccess(ScreenshotResult r) {
+                waiting = false;
+                if (engine == 0) { r.getHardwareBuffer().close(); return; }
                 long next = 500;
                 try { next = look(r, at); } catch (RuntimeException e) { Log.w(TAG, e); }
                 later(next);
             }
             @Override public void onFailure(int code) {
-                if (code != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) Log.w(TAG, "shot " + code);
+                waiting = false;
+                Log.w(TAG, "shot " + code);
                 later(500);
             }
         });
@@ -191,13 +236,27 @@ public final class Overlay extends AccessibilityService {
         String text = Engine.text(Engine.marks(engine, wide, height));
         byte[] progress = Engine.saved(engine);
         if (!Arrays.equals(progress, saved)) { supply.save(progress); saved = progress; }
-        main.post(() -> show(text, x, y, height));
+        long seen = shot;
+        // 찍은 뒤에 눌렀으면 이미 지난 화면의 표시다.
+        main.post(() -> show(seen < touched ? "" : text, x, y, height));
+    }
+
+    /** 게임 화면을 눌렀다. 옛 표시가 새 화면에 남지 않게 먼저 치우고 바로 다시 읽는다. */
+    private void touch() {
+        touched = SystemClock.elapsedRealtime();
+        if (marks != null) marks.show("", 0, 0);
+        work.post(() -> {
+            if (engine == 0 || hidden) return;
+            Engine.act(engine, 4, 0);
+            later(350);
+        });
     }
 
     private void act(int what, int n) {
         work.post(() -> {
             if (engine == 0) return;
             Engine.act(engine, what, n);
+            shot = SystemClock.elapsedRealtime();
             publish(lastWide, lastHeight, lastX, lastY);
         });
     }
@@ -261,7 +320,12 @@ public final class Overlay extends AccessibilityService {
     private void addButton(int x, int y, int height) {
         panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        place = layout(-2, -2, 0);
+        place = layout(-2, -2, WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH);
+        // 어디를 눌렀는지는 모르고, 눌렀다는 것만 안다. 누른 것은 그대로 게임으로 간다.
+        panel.setOnTouchListener((v, e) -> {
+            if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE) touch();
+            return false;
+        });
         place.x = kept.getInt("x", x + (int) (8 * dp));
         // 왼쪽 위에는 합성 목록이 뜬다.
         place.y = kept.getInt("y", y + height * 55 / 100);
@@ -321,6 +385,7 @@ public final class Overlay extends AccessibilityService {
 
     private void setHidden(boolean on) {
         hidden = on;
+        Log.i(TAG, on ? "hidden" : "shown");
         unfold(false);
         if (on) marks.show("", 0, 0); else act(-1, 0);
         label();
@@ -334,6 +399,7 @@ public final class Overlay extends AccessibilityService {
             row.addView(cell("층 −", 0xFFF2F5F8, () -> act(0, 0)));
             row.addView(cell("층 +", 0xFFF2F5F8, () -> act(1, 0)));
             row.addView(cell("기프트", 0xFFF2F5F8, this::gifts));
+            row.addView(cell("새 등반", 0xFFF2F5F8, () -> act(3, 0)));
             row.addView(cell("숨기기", 0xFFF2F5F8, () -> setHidden(true)));
             panel.addView(row);
         }

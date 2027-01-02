@@ -540,6 +540,35 @@ test "entering the dungeon again clears the old run" {
     }
 }
 
+test "a run left before the first floor is not carried over" {
+    provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
+        // 관측까지 하고 관뒀다가 다른 편성으로 다시 시작한다.
+        let s = state()?
+        let first = lineup(s, "중지덱", 12)
+        let _ = s.seen(screen(.Formation, .None, first))
+        assert s.run.progress.guide == .Some(deck(s, "중지덱"))
+        let one = picking(s, .Observe, ["프레스티지 카드"])
+        let _ = s.seen(one.clone())
+        let card = gifts(s, ["프레스티지 카드"])
+        let _ = s.seen(screen(.Acquired, .None, card))
+        assert s.run.progress.owned.len() == 1 && s.run.progress.floor == 0
+        // 입장 화면인 줄 못 알아봤어도 시작 키워드에서 비운다.
+        let other = lineup(s, "르루주", 12)
+        let _ = s.seen(screen(.Formation, .None, other))
+        assert s.seen(bare(.StartKeyword, .None))
+        assert !s.seen(bare(.StartKeyword, .None))
+        assert s.run.progress.owned.is_empty()
+        assert s.run.progress.guide == .Some(deck(s, "르루주"))
+        // 시작 키워드도 놓쳤으면 관측에서 비운다.
+        let _ = s.seen(one.clone())
+        let again = gifts(s, ["프레스티지 카드"])
+        let _ = s.seen(screen(.Acquired, .None, again))
+        assert s.seen(one.clone())
+        assert !s.seen(one.clone())
+        assert s.run.progress.owned.is_empty()
+    }
+}
+
 test "a fading pack screen does not take gifts away" {
     provide { std.Unsafe, win.sys.Win, win.com.Com, sqlite.Sqlite, std.sys.SystemFs } {
         // 테마팩 화면이 나타나는 중이면 「보유 중」이 안 보여도 가진 것을 지우지 않는다.
