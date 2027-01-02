@@ -2,6 +2,7 @@ package io.github.xmilexgit.mephistopheles;
 
 import android.accessibilityservice.AccessibilityService;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
@@ -57,6 +58,10 @@ public final class Overlay extends AccessibilityService {
     private String floor = "0", deck = "";
 
     @Override protected void onServiceConnected() {
+        if (Setup.sent) {
+            startActivity(new Intent(this, Setup.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        }
         windows = (WindowManager) createDisplayContext(getSystemService(android.hardware.display.DisplayManager.class)
             .getDisplay(0)).getSystemService(Context.WINDOW_SERVICE);
         kept = getSharedPreferences("place", MODE_PRIVATE);
